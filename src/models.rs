@@ -58,9 +58,10 @@ pub fn list_players(conn: &rusqlite::Connection) -> Result<Vec<Player>> {
 /// Insert a session with its players and (optional) matches.
 /// `duration_s` may be `None` when the session is created before its
 /// length is known; it can be set later via `update_session_duration`.
-/// 
+///
 /// `team1` and `team2` are the default team compositions for the session.
-/// If provided, players are automatically added to session_players as well.
+/// They are stored in `session_players` (tagged with the team) and used as
+/// the default when adding matches without specifying teams.
 pub fn insert_session(
     conn: &mut rusqlite::Connection,
     started_at: &str,
@@ -88,16 +89,20 @@ pub fn insert_session(
     rows?;
     let session_id = tx.last_insert_rowid();
 
-    // Collect all unique players from both teams
-    let mut all_players = std::collections::HashSet::new();
-    for name in team1.iter().chain(team2) {
-        all_players.insert(name.clone());
-    }
-
-    for name in all_players {
-        let p = get_or_create_player(&tx, &name)?;
+    // Store the default team composition: every player is recorded in
+    // session_players together with the team (1 or 2) they were created in.
+    // This is later used as the default when adding matches without teams.
+    for name in team1 {
+        let p = get_or_create_player(&tx, name)?;
         tx.execute(
-            "INSERT OR IGNORE INTO session_players (session_id, player_id) VALUES (?1, ?2)",
+            "INSERT OR IGNORE INTO session_players (session_id, player_id, team) VALUES (?1, ?2, 1)",
+            (session_id, p.id),
+        )?;
+    }
+    for name in team2 {
+        let p = get_or_create_player(&tx, name)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO session_players (session_id, player_id, team) VALUES (?1, ?2, 2)",
             (session_id, p.id),
         )?;
     }

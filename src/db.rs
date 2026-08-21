@@ -7,6 +7,7 @@ pub fn open(path: &str) -> Result<Connection> {
     let conn = Connection::open(path)?;
     init_schema(&conn)?;
     migrate_make_duration_nullable(&conn)?;
+    migrate_add_session_players_team(&conn)?;
     Ok(conn)
 }
 
@@ -27,7 +28,8 @@ fn init_schema(conn: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS session_players (
             session_id INTEGER NOT NULL,
             player_id  INTEGER NOT NULL,
-            PRIMARY KEY (session_id, player_id),
+            team        INTEGER NOT NULL,  -- 1 or 2 (default team composition)
+            PRIMARY KEY (session_id, player_id, team),
             FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
             FOREIGN KEY (player_id)  REFERENCES players(id)
         );
@@ -49,6 +51,51 @@ fn init_schema(conn: &Connection) -> Result<()> {
             FOREIGN KEY (match_id)  REFERENCES matches(id) ON DELETE CASCADE,
             FOREIGN KEY (player_id) REFERENCES players(id)
         );
+        "#,
+    )
+}
+
+/// Migrate `session_players` to carry a `team` column (default team
+/// composition for a session). Existing rows had no team info, so we backfill
+/// each session's players from its FIRST match's match_players assignment
+/// (team 1 / team 2). Sessions with no matches are left unassigned (team 0),
+/// which `get_session_teams` treats as "no known composition yet".
+fn migrate_add_session_players_team(conn: &Connection) -> Result<()> {
+    let has_column: bool = conn
+        .query_row(
+            "SELECT 1 FROM pragma_table_info('session_players') WHERE name = 'team'",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+    if has_column {
+        return Ok(());
+    }
+    conn.execute_batch(
+        r#"
+        BEGIN;
+        ALTER TABLE session_players ADD COLUMN team INTEGER NOT NULL DEFAULT 0;
+        -- Rebuild so the primary key includes team (a player can't be on both teams).
+        CREATE TABLE session_players_new (
+            session_id INTEGER NOT NULL,
+            player_id  INTEGER NOT NULL,
+            team        INTEGER NOT NULL,
+            PRIMARY KEY (session_id, player_id, team),
+            FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
+            FOREIGN KEY (player_id)  REFERENCES players(id)
+        );
+        INSERT INTO session_players_new (session_id, player_id, team)
+            SELECT sp.session_id, sp.player_id,
+                   COALESCE(
+                       (SELECT mp.team FROM match_players mp
+                        JOIN matches m ON m.id = mp.match_id
+                        WHERE m.session_id = sp.session_id
+                          AND mp.player_id = sp.player_id
+                        ORDER BY m.id LIMIT 1), 0)
+            FROM session_players sp;
+        DROP TABLE session_players;
+        ALTER TABLE session_players_new RENAME TO session_players;
+        COMMIT;
         "#,
     )
 }
@@ -97,58 +144,32 @@ pub fn get_session_teams(
     conn: &Connection,
     session_id: i64,
 ) -> Result<(Vec<Player>, Vec<Player>)> {
-    // Team composition is stored per-match in match_players. The session's
-    // teams are taken from the FIRST match of the session (the authoritative
-    // source for who played on which side).
-    let mut first_match_stmt = conn.prepare(
-        "SELECT id FROM matches WHERE session_id = ?1 ORDER BY id LIMIT 1",
-    )?;
-    let first_match_id: Option<i64> = first_match_stmt
-        .query_row([session_id], |r| r.get(0))
-        .ok();
-
-    if let Some(match_id) = first_match_id {
-        let team1 = players_in_match(conn, match_id, 1)?;
-        let team2 = players_in_match(conn, match_id, 2)?;
-        if !team1.is_empty() || !team2.is_empty() {
-            return Ok((team1, team2));
-        }
-    }
-
-    // Fallback: no matches yet. Split session_players into two halves so the
-    // session at least shows its participants. This is a last resort.
-    let mut players_stmt = conn.prepare(
+    // The session's default team composition is stored in session_players,
+    // tagged with the team (1 or 2) it was created with. This is the source
+    // of truth for default teams when adding matches without explicit teams.
+    let mut team1_stmt = conn.prepare(
         "SELECT p.id, p.name FROM session_players sp
          JOIN players p ON p.id = sp.player_id
-         WHERE sp.session_id = ?1 ORDER BY sp.player_id",
+         WHERE sp.session_id = ?1 AND sp.team = 1
+         ORDER BY p.id",
     )?;
-    let all_players: Vec<Player> = players_stmt
+    let team1 = team1_stmt
         .query_map([session_id], |row| {
             Ok(Player { id: row.get(0)?, name: row.get(1)? })
         })?
         .collect::<Result<Vec<_>>>()?;
 
-    let mid = all_players.len() / 2;
-    let team1: Vec<Player> = all_players[..mid.min(all_players.len())].to_vec();
-    let team2: Vec<Player> = all_players[mid.min(all_players.len())..].to_vec();
-    Ok((team1, team2))
-}
-
-/// Players on a given team within a match, in insertion order.
-fn players_in_match(
-    conn: &Connection,
-    match_id: i64,
-    team: i64,
-) -> Result<Vec<Player>> {
-    let mut stmt = conn.prepare(
-        "SELECT p.id, p.name FROM match_players mp
-         JOIN players p ON p.id = mp.player_id
-         WHERE mp.match_id = ?1 AND mp.team = ?2 ORDER BY mp.rowid",
+    let mut team2_stmt = conn.prepare(
+        "SELECT p.id, p.name FROM session_players sp
+         JOIN players p ON p.id = sp.player_id
+         WHERE sp.session_id = ?1 AND sp.team = 2
+         ORDER BY p.id",
     )?;
-    let players = stmt
-        .query_map((match_id, team), |row| {
+    let team2 = team2_stmt
+        .query_map([session_id], |row| {
             Ok(Player { id: row.get(0)?, name: row.get(1)? })
         })?
         .collect::<Result<Vec<_>>>()?;
-    Ok(players)
+
+    Ok((team1, team2))
 }
