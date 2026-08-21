@@ -1,9 +1,47 @@
 use rusqlite::{Connection, Result};
 use crate::models::Player;
+use std::fs;
+use std::path::Path;
+use std::sync::Once;
+
+/// Guards the auto-backup so it runs at most once per process. `open()` is
+/// called on every binary start (server, `cargo test`, CLI), so without this
+/// guard a long-running server would snapshot the DB on *every* API call that
+/// reconnects. One snapshot per process start is the right granularity.
+static BACKUP_GUARD: Once = Once::new();
+
+/// Before `open()` does anything that could mutate `tftimer.db` (schema init,
+/// migrations, or the caller's subsequent writes), take a timestamped copy
+/// of the existing file. This is a safety net: it guarantees a recoverable
+/// prior state exists no matter how the database gets touched (tests, the
+/// server, API writes, a schema rebuild). The copy is best-effort — if it
+/// fails (e.g. the file is locked by another process), we warn and continue
+/// rather than breaking the application.
+///
+/// Runs at most once per process. No-op when the database file does not yet
+/// exist (a fresh `Connection::open` will create it).
+fn backup_before_open(path: &str) {
+    BACKUP_GUARD.call_once(|| {
+        let src = Path::new(path);
+        if !src.exists() {
+            return;
+        }
+        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let dest = format!("{}.bak.{}", path, ts);
+        match fs::copy(src, &dest) {
+            Ok(_) => eprintln!("tftimer: backed up {} -> {}", path, dest),
+            Err(e) => eprintln!(
+                "tftimer: WARNING could not back up {} before open ({}). Proceeding without a snapshot.",
+                path, e
+            ),
+        }
+    });
+}
 
 /// Open (and create if needed) the SQLite database at the given path,
 /// ensuring the schema exists.
 pub fn open(path: &str) -> Result<Connection> {
+    backup_before_open(path);
     let conn = Connection::open(path)?;
     init_schema(&conn)?;
     migrate_make_duration_nullable(&conn)?;

@@ -6,6 +6,8 @@
 
 # Local database (generated at runtime)
 *.db
+# Auto-snapshots taken by src/db.rs before opening/migrating tftimer.db
+*.db.bak.*
 
 # OS / editor cruft
 .DS_Store
