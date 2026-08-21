@@ -1,6 +1,11 @@
-/target
+# IDE
+.idea/
 
-# SQLite database (runtime data)
-tftimer.db
+# Rust build artifacts
+/target/
+
+# Local database (generated at runtime)
 *.db
 
+# OS / editor cruft
+.DS_Store
