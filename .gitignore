@@ -1,0 +1,6 @@
+/target
+
+# SQLite database (runtime data)
+tftimer.db
+*.db
+

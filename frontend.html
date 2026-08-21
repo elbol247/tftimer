@@ -1,0 +1,830 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>tftimer - Table Football Timer</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        h1, h2, h3 { margin-top: 0; color: #333; }
+        .nav {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+            padding-bottom: 10px;
+            border-bottom: 1px solid #ddd;
+        }
+        .nav button {
+            padding: 10px 20px;
+            border: none;
+            background: #e0e0e0;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        .nav button.active {
+            background: #007bff;
+            color: white;
+        }
+        .hidden { display: none; }
+        .card {
+            background: white;
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 20px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .form-row {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 10px;
+            flex-wrap: wrap;
+        }
+        .form-row label {
+            font-weight: 500;
+            width: 100%;
+            margin-bottom: 4px;
+        }
+        .form-row input, .form-row select, .form-row textarea {
+            padding: 8px 12px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            flex: 1;
+            min-width: 150px;
+        }
+        button.primary {
+            background: #007bff;
+            color: white;
+            padding: 10px 20px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        button.primary:hover { background: #0056b3; }
+        button.danger {
+            background: #dc3545;
+            color: white;
+            padding: 8px 16px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        button.secondary {
+            background: #6c757d;
+            color: white;
+            padding: 8px 16px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        .loading { display: inline-block; width: 16px; height: 16px; border: 2px solid #fff; border-radius: 50%; border-top-color: transparent; animation: spin 1s linear infinite; margin-right: 8px; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .match-form { padding: 15px; background: #f8f9fa; border-radius: 6px; margin: 15px 0; border: 1px solid #ddd; }
+        .match-form h4 { margin: 0 0 12px 0; color: #555; }
+        .match-form .form-row { margin-bottom: 8px; }
+        .match-form .form-row input { font-size: 14px; }
+        .match-form .score-row { background: #e9ecef; padding: 10px; border-radius: 4px; margin-top: 10px; }
+        .match-form .score-row .form-row { align-items: center; }
+        .match-form .score-row label { font-weight: 600; }
+        .match-form .score-input { width: 60px; text-align: center; font-size: 16px; font-weight: bold; }
+        .finish-session { margin-top: 20px; padding: 12px; background: #28a745; border-radius: 4px; cursor: pointer; transition: all 0.2s; }
+        .finish-session:hover:not(.disabled) { background: #218838; transform: translateY(-1px); }
+        .finish-session.disabled { background: #6c757d; cursor: not-allowed; opacity: 0.7; }
+        .finish-session .finish-duration-input { margin-top: 8px; width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; }
+        .finish-session .finish-duration-input::placeholder { color: #999; }
+        .player-list {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .player-chip {
+            background: #e9ecef;
+            padding: 4px 10px;
+            border-radius: 16px;
+            font-size: 14px;
+        }
+        .session-list {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+            gap: 15px;
+        }
+        .session-card {
+            padding: 15px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: border-color 0.2s;
+        }
+        .session-card:hover { border-color: #007bff; }
+        .session-card h3 { margin: 0 0 10px 0; font-size: 16px; }
+        .session-meta {
+            display: flex;
+            justify-content: space-between;
+            font-size: 12px;
+            color: #666;
+            margin-bottom: 10px;
+        }
+        .match-list {
+            margin-top: 15px;
+        }
+        .match-item {
+            padding: 10px;
+            background: #f8f9fa;
+            border-radius: 4px;
+            margin-bottom: 8px;
+            font-size: 14px;
+        }
+        .score {
+            font-weight: bold;
+            font-size: 18px;
+        }
+        .team-score { margin-right: 15px; }
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(6, 1fr);
+            gap: 15px;
+        }
+        .stat-box {
+            background: #f8f9fa;
+            padding: 10px 8px;
+            border-radius: 6px;
+            text-align: center;
+        }
+        .stat-value {
+            font-size: 18px;
+            font-weight: bold;
+            color: #007bff;
+        }
+        .stat-label { font-size: 11px; color: #666; }
+        .error { color: #dc3545; margin-bottom: 10px; padding: 10px; background: #f8d7da; border-radius: 4px; }
+        .success { color: #155724; margin-bottom: 10px; padding: 10px; background: #d4edda; border-radius: 4px; }
+        .player-stats-table { width: 100%; border-collapse: collapse; }
+        .player-stats-table th, .player-stats-table td { padding: 8px; text-align: left; border-bottom: 1px solid #ddd; }
+        .player-stats-table th { background: #f8f9fa; }
+    </style>
+</head>
+<body>
+    <h1>⚽ tftimer</h1>
+    
+    <!-- Global Stats at the top -->
+    <div class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+            <h2>Global Statistics</h2>
+            <div class="form-row" style="margin-bottom: 0; align-items: center;">
+                <div>
+                    <label style="margin-right: 5px;">Range:</label>
+                    <select id="global-range" onchange="app.loadGlobalStats()">
+                        <option value="">All Time</option>
+                        <option value="this-month">This Month</option>
+                        <option value="this-year">This Year</option>
+                        <option value="past-30">Last 30 Days</option>
+                        <option value="past-7">Last 7 Days</option>
+                    </select>
+                </div>
+                <button onclick="app.loadGlobalStats()" class="primary">Refresh</button>
+            </div>
+        </div>
+        <div id="global-error" class="error hidden"></div>
+        <div id="global-stats-content"></div>
+    </div>
+    
+    <div class="nav">
+        <button onclick="app.show('create')" class="active">Create Session</button>
+        <button onclick="app.show('sessions')">Sessions</button>
+        <button onclick="app.show('stats')">Stats</button>
+    </div>
+
+    <!-- Create Session -->
+    <div id="create" class="card">
+        <h2>Create New Session</h2>
+        <div id="create-error" class="error hidden"></div>
+        <div id="create-success" class="success hidden"></div>
+        <form onsubmit="app.createSession(event)">
+            <div class="form-row">
+                <div>
+                    <label>Team 1 Players (comma-separated)</label>
+                    <input type="text" id="team1-input" placeholder="e.g., Alice, Bob, Charlie">
+                </div>
+            </div>
+            <div class="form-row">
+                <div>
+                    <label>Team 2 Players (comma-separated)</label>
+                    <input type="text" id="team2-input" placeholder="e.g., Dave, Eve, Frank">
+                </div>
+            </div>
+            <div class="form-row">
+                <div>
+                    <label>Duration (optional)</label>
+                    <input type="text" id="duration-input" placeholder="e.g., 45m, 1h30m, 90">
+                </div>
+            </div>
+            <div class="form-row">
+                <button type="submit" class="primary">Start Session</button>
+            </div>
+        </form>
+    </div>
+
+    <!-- Sessions List -->
+    <div id="sessions" class="hidden">
+        <div class="card">
+            <h2>Sessions</h2>
+            <div id="sessions-list" class="session-list"></div>
+        </div>
+    </div>
+
+    <!-- Session Detail Modal -->
+    <div id="session-modal" class="hidden" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; border-radius: 8px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); z-index: 1000; max-width: 90%; max-height: 90vh; overflow-y: auto;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px;">
+            <h2 id="session-modal-title">Session Details</h2>
+            <button onclick="document.getElementById('session-modal').classList.add('hidden');" style="background: none; border: none; font-size: 24px; cursor: pointer; color: #666; line-height: 1;">&times;</button>
+        </div>
+        <div id="session-modal-content"></div>
+        <div id="match-form-container" class="hidden" style="margin-top: 20px;">
+            <h3 style="margin-top: 20px;">Add Match</h3>
+            <div id="match-error" class="error hidden" style="margin-bottom: 15px;"></div>
+            <div class="match-form">
+                <form onsubmit="app.addMatch(event)">
+                    <div class="form-row">
+                        <div>
+                            <label>Team 1 Players (comma-separated)</label>
+                            <input type="text" id="match-team1" placeholder="e.g., Alice, Bob">
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div>
+                            <label>Team 2 Players (comma-separated)</label>
+                            <input type="text" id="match-team2" placeholder="e.g., Dave, Eve">
+                        </div>
+                    </div>
+                    <div class="match-form score-row">
+                        <div class="form-row">
+                            <label>Score:</label>
+                            <input type="number" id="match-score-team1" class="score-input" min="0" placeholder="?">
+                            <span style="margin: 0 10px; font-weight: bold;">-</span>
+                            <input type="number" id="match-score-team2" class="score-input" min="0" placeholder="?">
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div>
+                            <label>Winner (optional)</label>
+                            <select id="match-winner">
+                                <option value="">Draw / Unknown</option>
+                                <option value="1">Team 1</option>
+                                <option value="2">Team 2</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <button type="submit" class="primary">Add Match</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+        <div style="margin-top: 20px; display: flex; gap: 10px;">
+            <div style="flex: 1;">
+                <div id="finish-error" class="error hidden" style="margin-bottom: 10px;"></div>
+                <button id="finish-session-btn" onclick="app.finishSession()" class="finish-session disabled" data-tooltip="Session is ongoing - click to finish">
+                    <span>✓ Finish Session</span>
+                    <input type="text" id="finish-duration" class="finish-duration-input" placeholder="Duration (e.g., 45m, 1h30m)">
+                </button>
+            </div>
+            <button onclick="document.getElementById('session-modal').classList.add('hidden');" class="secondary">Close</button>
+        </div>
+    </div>
+
+    <!-- Stats -->
+    <div id="stats" class="hidden">
+        <div class="card">
+            <h2>Player Statistics</h2>
+            <div class="form-row">
+                <div>
+                    <label>Range</label>
+                    <select id="stats-range">
+                        <option value="">All Time</option>
+                        <option value="this-month">This Month</option>
+                        <option value="this-year">This Year</option>
+                        <option value="past-30">Last 30 Days</option>
+                        <option value="past-7">Last 7 Days</option>
+                    </select>
+                </div>
+                <div>
+                    <label>Sort By</label>
+                    <select id="stats-sort">
+                        <option value="wins">Wins</option>
+                        <option value="time">Play Time</option>
+                    </select>
+                </div>
+                <button onclick="app.loadStats()" class="primary">Refresh</button>
+            </div>
+            <div id="stats-error" class="error hidden"></div>
+            <div id="stats-content"></div>
+        </div>
+    </div>
+
+    <script>
+    const app = {
+        currentView: 'create',
+        sessions: [],
+        
+        async init() {
+            await this.loadSessions();
+            this.show('create');
+        },
+        
+        show(view) {
+            document.querySelectorAll('.nav button').forEach(b => b.classList.remove('active'));
+            document.querySelectorAll('.nav button').forEach(b => {
+                if (b.getAttribute('onclick').includes(view)) b.classList.add('active');
+            });
+            
+            document.querySelectorAll('.nav button').forEach(b => {
+                const v = b.getAttribute('onclick').match(/show\('([^']+)'/)?.[1];
+                if (v) document.getElementById(v).classList.add('hidden');
+            });
+            document.getElementById(view).classList.remove('hidden');
+            
+            this.currentView = view;
+            
+            if (view === 'sessions') this.loadSessions();
+            if (view === 'stats') this.loadStats();
+            if (view === 'global') this.loadGlobalStats();
+        },
+        
+        async createSession(e) {
+            e.preventDefault();
+            
+            const team1Input = document.getElementById('team1-input').value;
+            const team2Input = document.getElementById('team2-input').value;
+            const durationInput = document.getElementById('duration-input').value;
+            
+            const team1 = team1Input.split(',').map(s => s.trim()).filter(s => s.length > 0);
+            const team2 = team2Input.split(',').map(s => s.trim()).filter(s => s.length > 0);
+            
+            if (team1.length === 0 || team2.length === 0) {
+                this.showError('create-error', 'Both teams need at least one player.');
+                return;
+            }
+            
+            const payload = { team1, team2 };
+            if (durationInput.trim()) payload.duration = durationInput.trim();
+            
+            try {
+                const res = await fetch('/sessions', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                
+                if (!res.ok) {
+                    const err = await res.json();
+                    this.showError('create-error', err.error || 'Failed to create session');
+                    return;
+                }
+                
+                document.getElementById('create-success').textContent = 'Session created successfully!';
+                document.getElementById('create-success').classList.remove('hidden');
+                document.getElementById('team1-input').value = '';
+                document.getElementById('team2-input').value = '';
+                document.getElementById('duration-input').value = '';
+                
+                setTimeout(() => {
+                    document.getElementById('create-success').classList.add('hidden');
+                }, 3000);
+                
+                await this.loadSessions();
+            } catch (err) {
+                this.showError('create-error', err.message);
+            }
+        },
+        
+        async loadSessions() {
+            try {
+                const res = await fetch('/sessions');
+                this.sessions = await res.json();
+                
+                const container = document.getElementById('sessions-list');
+                if (this.sessions.length === 0) {
+                    container.innerHTML = '<p>No sessions yet. Create one to get started!</p>';
+                    return;
+                }
+                
+                container.innerHTML = this.sessions.map(s => this.renderSessionCard(s)).join('');
+            } catch (err) {
+                console.error('Failed to load sessions:', err);
+            }
+        },
+        
+        renderSessionCard(session) {
+            const started = new Date(session.started_at).toLocaleString();
+            const duration = session.duration || 'Ongoing';
+            const team1Str = session.team1.map(p => p.name).join(', ');
+            const team2Str = session.team2.map(p => p.name).join(', ');
+            
+            return `<div class="session-card" onclick="app.showSessionDetail(${session.id})">
+                <h3>Session #${session.id}</h3>
+                <div class="session-meta">
+                    <span>📅 ${started}</span>
+                    <span>⏱️ ${duration}</span>
+                </div>
+                <div class="player-list">
+                    <span class="player-chip" style="background: #e3f2fd;">Team 1: ${team1Str}</span>
+                    <span class="player-chip" style="background: #ffebee;">Team 2: ${team2Str}</span>
+                </div>
+            </div>`;
+        },
+        
+        async showSessionDetail(id) {
+            const session = this.sessions.find(s => s.id === id);
+            if (!session) return;
+            
+            const started = new Date(session.started_at).toLocaleString();
+            const duration = session.duration || 'Ongoing';
+            const team1Str = session.team1.map(p => p.name).join(', ');
+            const team2Str = session.team2.map(p => p.name).join(', ');
+            
+            let matchesHtml = '';
+            if (session.matches && session.matches.length > 0) {
+                matchesHtml = `<div class="match-list">
+                    <h3>Matches (${session.matches.length})</h3>
+                    ${session.matches.map(m => this.renderMatch(m)).join('')}
+                </div>`;
+            }
+            
+            document.getElementById('session-modal-title').textContent = `Session #${id}`;
+            document.getElementById('session-modal-content').innerHTML = `
+                <div class="session-meta">
+                    <span>📅 Started: ${started}</span>
+                    <span>⏱️ Duration: ${duration}</span>
+                </div>
+                <div style="margin: 15px 0; padding: 15px; background: #f8f9fa; border-radius: 6px;">
+                    <div style="margin-bottom: 10px;"><strong>Team 1:</strong> ${team1Str}</div>
+                    <div><strong>Team 2:</strong> ${team2Str}</div>
+                </div>
+                ${matchesHtml}
+            `;
+            
+            // Show match form for all sessions (can add matches to finished sessions)
+            // Only show finish button for ongoing sessions
+            const finishBtn = document.getElementById('finish-session-btn');
+            const matchFormContainer = document.getElementById('match-form-container');
+            const finishTooltip = finishBtn.getAttribute('data-tooltip') || 'Session is ongoing - click to finish';
+            
+            if (session.duration === 'Ongoing') {
+                // Session is ongoing - show finish button
+                finishBtn.classList.remove('disabled');
+                finishBtn.setAttribute('title', finishTooltip);
+                finishBtn.setAttribute('aria-label', 'Finish Session - click to set duration');
+            } else {
+                // Session is finished - hide finish button
+                finishBtn.classList.add('disabled');
+                finishBtn.setAttribute('title', 'Session is already finished');
+                finishBtn.setAttribute('aria-label', 'Finished Session - cannot finish again');
+            }
+            
+            // Always show match form (can add matches to finished sessions)
+            matchFormContainer.classList.remove('hidden');
+            
+            // Remove any existing error messages
+            const existingErrors = document.querySelectorAll('.match-error, .finish-error');
+            existingErrors.forEach(err => err.remove());
+            
+            document.getElementById('session-modal').classList.remove('hidden');
+        },
+        
+        async addMatch(e) {
+            e.preventDefault();
+            
+            const modal = document.getElementById('session-modal');
+            const sessionId = parseInt(modal.querySelector('#session-modal-title').textContent.replace('Session #', ''));
+            
+            // Clear previous errors
+            this.clearErrors();
+            
+            const team1Input = document.getElementById('match-team1').value;
+            const team2Input = document.getElementById('match-team2').value;
+            const scoreTeam1 = document.getElementById('match-score-team1').value;
+            const scoreTeam2 = document.getElementById('match-score-team2').value;
+            const winner = document.getElementById('match-winner').value;
+            
+            // Parse team players
+            const team1 = team1Input.split(',').map(s => s.trim()).filter(s => s.length > 0);
+            const team2 = team2Input.split(',').map(s => s.trim()).filter(s => s.length > 0);
+            
+            // Validate at least one player per team
+            if (team1.length === 0 || team2.length === 0) {
+                this.showError('match-error', 'Both teams need at least one player.');
+                return;
+            }
+            
+            // Build score object
+            let score = null;
+            if (scoreTeam1 || scoreTeam2) {
+                score = {
+                    team1: scoreTeam1 ? parseInt(scoreTeam1) : null,
+                    team2: scoreTeam2 ? parseInt(scoreTeam2) : null
+                };
+                // Validate that at least one score is provided
+                if (score.team1 === null && score.team2 === null) {
+                    score = null;
+                }
+            }
+            
+            // Build payload
+            const payload = { team1, team2 };
+            if (score) payload.score = score;
+            if (winner) payload.winner = parseInt(winner);
+            
+            try {
+                const res = await fetch(`/sessions/${sessionId}/matches`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                
+                if (!res.ok) {
+                    const err = await res.json();
+                    this.showError('match-error', err.error || 'Failed to create match');
+                    return;
+                }
+                
+                // Show success
+                const successMsg = document.createElement('div');
+                successMsg.className = 'success';
+                successMsg.textContent = 'Match added successfully!';
+                successMsg.style.marginBottom = '15px';
+                
+                const matchForm = document.querySelector('#match-form-container form');
+                matchForm.insertBefore(successMsg, matchForm.firstChild);
+                
+                // Clear form
+                document.getElementById('match-team1').value = '';
+                document.getElementById('match-team2').value = '';
+                document.getElementById('match-score-team1').value = '';
+                document.getElementById('match-score-team2').value = '';
+                document.getElementById('match-winner').value = '';
+                
+                setTimeout(() => {
+                    successMsg.remove();
+                }, 3000);
+                
+                // Reload sessions to get updated matches
+                await this.loadSessions();
+                
+                // Reopen modal with updated data
+                await this.showSessionDetail(sessionId);
+            } catch (err) {
+                this.showError('match-error', err.message);
+            }
+        },
+        
+        async finishSession() {
+            const modal = document.getElementById('session-modal');
+            const sessionId = parseInt(modal.querySelector('#session-modal-title').textContent.replace('Session #', ''));
+            
+            // Clear previous errors
+            this.clearErrors();
+            
+            const durationInput = document.getElementById('finish-duration');
+            const duration = durationInput.value.trim();
+            
+            if (!duration) {
+                this.showError('finish-error', 'Please enter the session duration (e.g., 45m, 1h30m, 90)');
+                return;
+            }
+            
+            try {
+                const res = await fetch(`/sessions/${sessionId}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ duration })
+                });
+                
+                if (!res.ok) {
+                    const err = await res.json();
+                    this.showError('finish-error', err.error || 'Failed to finish session');
+                    return;
+                }
+                
+                // Show success message
+                const successMsg = document.createElement('div');
+                successMsg.className = 'success';
+                successMsg.textContent = 'Session finished successfully!';
+                successMsg.style.marginBottom = '15px';
+                
+                const finishBtn = document.getElementById('finish-session-btn');
+                finishBtn.parentNode.insertBefore(successMsg, finishBtn);
+                
+                // Reload sessions
+                await this.loadSessions();
+                
+                // Close modal
+                document.getElementById('session-modal').classList.add('hidden');
+                
+                setTimeout(() => {
+                    successMsg.remove();
+                }, 3000);
+                
+                // Update current session in modal
+                const updatedSession = this.sessions.find(s => s.id === sessionId);
+                if (updatedSession) {
+                    await this.showSessionDetail(sessionId);
+                }
+            } catch (err) {
+                this.showError('finish-error', err.message);
+            }
+        },
+        
+        renderMatch(match) {
+            let scoreHtml = '';
+            if (match.score && match.score.team1 !== null && match.score.team2 !== null) {
+                scoreHtml = `<div class="score">
+                    <span class="team-score">${match.team1.map(p => p.name).join(', ')}: ${match.score.team1}</span>
+                    <span class="team-score">${match.score.team2} : ${match.team2.map(p => p.name).join(', ')}</span>
+                </div>`;
+            }
+            
+            let winnerHtml = '';
+            if (match.winner) {
+                winnerHtml = `<span style="color: #28a745;">🏆 Team ${match.winner} wins!</span>`;
+            } else {
+                winnerHtml = '<span style="color: #6c757d;">🤝 Draw</span>';
+            }
+            
+            return `<div class="match-item">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <div>
+                        <span>${match.team1.map(p => p.name).join(', ')}</span> vs 
+                        <span>${match.team2.map(p => p.name).join(', ')}</span>
+                    </div>
+                    <div style="text-align: right;">
+                        ${scoreHtml}
+                        <div style="font-size: 12px; margin-top: 4px;">${winnerHtml}</div>
+                    </div>
+                </div>
+            </div>`;
+        },
+        
+        async loadStats() {
+            const range = document.getElementById('stats-range').value;
+            const sort = document.getElementById('stats-sort').value;
+            
+            let url = '/stats';
+            const params = new URLSearchParams();
+            if (range) params.append('range', range);
+            params.append('by', sort);
+            if (range) url += '?' + params.toString();
+            
+            try {
+                const res = await fetch(url);
+                const data = await res.json();
+                
+                if (!res.ok) {
+                    this.showError('stats-error', data.error || 'Failed to load stats');
+                    return;
+                }
+                
+                this.renderStats(data);
+            } catch (err) {
+                console.error('Failed to load stats:', err);
+                document.getElementById('stats-error').textContent = err.message;
+                document.getElementById('stats-error').classList.remove('hidden');
+            }
+        },
+        
+        renderStats(data) {
+            document.getElementById('stats-error').classList.add('hidden');
+            
+            let html = '';
+            if (data.range) {
+                html += `<p style="color: #666; margin-bottom: 15px;">Showing: ${data.range}</p>`;
+            }
+            
+            if (data.players.length === 0) {
+                html += '<p>No stats available for the selected criteria.</p>';
+            } else {
+                html += `
+                    <table class="player-stats-table">
+                        <thead>
+                            <tr>
+                                <th>Player</th>
+                                <th>Sessions</th>
+                                <th>Play Time</th>
+                                <th>Matches</th>
+                                <th>Wins</th>
+                                <th>Losses</th>
+                                <th>Draws</th>
+                                <th>Win %</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${data.players.map(p => this.renderPlayerStat(p)).join('')}
+                        </tbody>
+                    </table>
+                `;
+            }
+            
+            document.getElementById('stats-content').innerHTML = html;
+        },
+        
+        renderPlayerStat(p) {
+            return `<tr>
+                <td style="font-weight: 500;">${p.player.name}</td>
+                <td>${p.sessions}</td>
+                <td>${p.play_time}</td>
+                <td>${p.matches}</td>
+                <td style="color: #28a745;">${p.wins}</td>
+                <td style="color: #dc3545;">${p.losses}</td>
+                <td>${p.draws}</td>
+                <td>${p.win_pct}%</td>
+            </tr>`;
+        },
+        
+        async loadGlobalStats() {
+            this.clearErrors();
+            
+            const range = document.getElementById('global-range').value;
+            
+            let url = '/stats/global';
+            const params = new URLSearchParams();
+            if (range) params.append('range', range);
+            if (range) url += '?' + params.toString();
+            
+            try {
+                const res = await fetch(url);
+                const data = await res.json();
+                
+                if (!res.ok) {
+                    this.showError('global-error', data.error || 'Failed to load stats');
+                    return;
+                }
+                
+                this.renderGlobalStats(data);
+            } catch (err) {
+                console.error('Failed to load global stats:', err);
+            }
+        },
+        
+        renderGlobalStats(data) {
+            document.getElementById('global-error').classList.add('hidden');
+            
+            let rangeHtml = '';
+            if (data.range) {
+                rangeHtml = `<p style="color: #666; margin-bottom: 15px;">Showing: ${data.range}</p>`;
+            }
+            
+            document.getElementById('global-stats-content').innerHTML = `
+                ${rangeHtml}
+                <div class="stats-grid">
+                    <div class="stat-box">
+                        <div class="stat-value">${data.sessions}</div>
+                        <div class="stat-label">Sessions</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-value">${data.matches}</div>
+                        <div class="stat-label">Matches</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-value">${data.players}</div>
+                        <div class="stat-label">Players</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-value">${data.total_play_time}</div>
+                        <div class="stat-label">Total Play Time</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-value">${data.avg_session_time}</div>
+                        <div class="stat-label">Avg Session</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-value">${data.longest_session_time}</div>
+                        <div class="stat-label">Longest Session</div>
+                    </div>
+                </div>
+            `;
+        },
+        
+        showError(id, msg) {
+            const el = document.getElementById(id);
+            if (el && msg) {
+                el.textContent = msg;
+                el.classList.remove('hidden');
+            }
+        },
+        
+        clearErrors() {
+            document.querySelectorAll('.error').forEach(el => el.classList.add('hidden'));
+        }
+    };
+    
+    app.init();
+    </script>
+</body>
+</html>

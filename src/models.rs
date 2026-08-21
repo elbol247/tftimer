@@ -1,0 +1,475 @@
+use crate::db;
+use rusqlite::{types::{ToSql, Value}, params, Result};
+
+#[derive(Debug, Clone)]
+pub struct Player {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub id: i64,
+    pub started_at: String,
+    pub duration_s: Option<i64>,
+    pub team1: Vec<Player>,
+    pub team2: Vec<Player>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Match {
+    pub id: i64,
+    #[allow(dead_code)]
+    pub session_id: i64,
+    pub team1_score: Option<i64>,
+    pub team2_score: Option<i64>,
+    pub winner: Option<i64>,
+    pub team1: Vec<Player>,
+    pub team2: Vec<Player>,
+}
+
+/// Get or create a player by name (case-insensitive lookup, keeps original casing).
+pub fn get_or_create_player(conn: &rusqlite::Connection, name: &str) -> Result<Player> {
+    let lower = name.to_lowercase();
+    // try to find existing (case-insensitive)
+    if let Some(p) = conn
+        .query_row(
+            "SELECT id, name FROM players WHERE lower(name) = ?1",
+            [lower],
+            |row| Ok(Player { id: row.get(0)?, name: row.get(1)? }),
+        )
+        .ok()
+    {
+        return Ok(p);
+    }
+    conn.execute("INSERT INTO players (name) VALUES (?1)", [name])?;
+    let id = conn.last_insert_rowid();
+    Ok(Player { id, name: name.to_string() })
+}
+
+pub fn list_players(conn: &rusqlite::Connection) -> Result<Vec<Player>> {
+    let mut stmt = conn.prepare("SELECT id, name FROM players ORDER BY name")?;
+    let rows = stmt.query_map([], |row| {
+        Ok(Player { id: row.get(0)?, name: row.get(1)? })
+    })?;
+    rows.collect()
+}
+
+/// Insert a session with its players and (optional) matches.
+/// `duration_s` may be `None` when the session is created before its
+/// length is known; it can be set later via `update_session_duration`.
+/// 
+/// `team1` and `team2` are the default team compositions for the session.
+/// If provided, players are automatically added to session_players as well.
+pub fn insert_session(
+    conn: &mut rusqlite::Connection,
+    started_at: &str,
+    duration_s: Option<i64>,
+    team1: &[String],
+    team2: &[String],
+) -> Result<i64> {
+    let tx = conn.transaction()?;
+    let duration_val = match duration_s {
+        Some(v) => {
+            eprintln!("DEBUG: duration_s is Some({})", v);
+            Value::Integer(v)
+        }
+        None => {
+            eprintln!("DEBUG: duration_s is None");
+            Value::Null
+        }
+    };
+    eprintln!("DEBUG: About to execute INSERT with params: {:?}, {:?}", started_at, duration_val);
+    let rows = tx.execute(
+        "INSERT INTO sessions (started_at, duration_s) VALUES (?1, ?2)",
+        params![started_at, duration_val],
+    );
+    eprintln!("DEBUG: rows affected: {:?}", rows);
+    rows?;
+    let session_id = tx.last_insert_rowid();
+
+    // Collect all unique players from both teams
+    let mut all_players = std::collections::HashSet::new();
+    for name in team1.iter().chain(team2) {
+        all_players.insert(name.clone());
+    }
+
+    for name in all_players {
+        let p = get_or_create_player(&tx, &name)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO session_players (session_id, player_id) VALUES (?1, ?2)",
+            (session_id, p.id),
+        )?;
+    }
+
+    tx.commit()?;
+    Ok(session_id)
+}
+
+/// Set or update the duration of an existing session.
+/// Returns the number of rows updated (0 if the session does not exist).
+pub fn update_session_duration(
+    conn: &mut rusqlite::Connection,
+    session_id: i64,
+    duration_s: i64,
+) -> Result<usize> {
+    let n = conn.execute(
+        "UPDATE sessions SET duration_s = ?1 WHERE id = ?2",
+        (duration_s, session_id),
+    )?;
+    Ok(n)
+}
+
+/// Insert a match into a session.
+/// 
+/// If `team1` or `team2` is empty or not provided, the function uses the
+/// session's default team composition (derived from the session's first match).
+/// Partial team specification is allowed - players not specified will be filled
+/// from defaults.
+pub fn insert_match(
+    conn: &mut rusqlite::Connection,
+    session_id: i64,
+    team1: &[String],
+    team2: &[String],
+    team1_score: Option<i64>,
+    team2_score: Option<i64>,
+    winner: Option<i64>,
+) -> Result<i64> {
+    let tx = conn.transaction()?;
+    
+    // Get default teams for this session
+    let (default_team1, default_team2) = match db::get_session_teams(&tx, session_id) {
+        Ok((t1, t2)) => (t1, t2),
+        Err(_) => return Err(rusqlite::Error::StatementChangedRows(0)),
+    };
+
+    // Resolve team1: use provided players or defaults
+    let resolved_team1 = if team1.is_empty() {
+        default_team1.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
+    } else {
+        team1.to_vec()
+    };
+
+    // Resolve team2: use provided players or defaults
+    let resolved_team2 = if team2.is_empty() {
+        default_team2.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
+    } else {
+        team2.to_vec()
+    };
+
+    tx.execute(
+        "INSERT INTO matches (session_id, team1_score, team2_score, winner) VALUES (?1, ?2, ?3, ?4)",
+        (session_id, team1_score, team2_score, winner),
+    )?;
+    let match_id = tx.last_insert_rowid();
+
+    // Insert match players for team1
+    for name in &resolved_team1 {
+        let p = get_or_create_player(&tx, name)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO match_players (match_id, player_id, team) VALUES (?1, ?2, 1)",
+            (match_id, p.id),
+        )?;
+    }
+
+    // Insert match players for team2
+    for name in &resolved_team2 {
+        let p = get_or_create_player(&tx, name)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO match_players (match_id, player_id, team) VALUES (?1, ?2, 2)",
+            (match_id, p.id),
+        )?;
+    }
+
+    tx.commit()?;
+    Ok(match_id)
+}
+
+pub fn get_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Option<Session>> {
+    let meta = conn
+        .query_row(
+            "SELECT id, started_at, duration_s FROM sessions WHERE id = ?1",
+            [session_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            },
+        )
+        .ok();
+
+    let Some((id, started_at, duration_s)) = meta else {
+        return Ok(None);
+    };
+
+    let (team1, team2) = db::get_session_teams(conn, id).unwrap_or_default();
+
+    Ok(Some(Session { id, started_at, duration_s, team1, team2 }))
+}
+
+pub fn list_sessions(conn: &rusqlite::Connection) -> Result<Vec<Session>> {
+    let mut stmt = conn.prepare("SELECT id, started_at, duration_s FROM sessions ORDER BY id DESC")?;
+    let metas = stmt.query_map([], |row| {
+        let dur: Option<i64> = row.get(2).ok().flatten();
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            dur,
+        ))
+    })?.collect::<Result<Vec<_>>>()?;
+
+    let mut out = Vec::new();
+    for (id, started_at, duration_s) in metas {
+        let (team1, team2) = db::get_session_teams(conn, id).unwrap_or_default();
+        out.push(Session { id, started_at, duration_s, team1, team2 });
+    }
+    Ok(out)
+}
+
+pub fn get_matches_for_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Vec<Match>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, team1_score, team2_score, winner FROM matches WHERE session_id = ?1 ORDER BY id",
+    )?;
+    let rows = stmt.query_map([session_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, Option<i64>>(2)?,
+            row.get::<_, Option<i64>>(3)?,
+            row.get::<_, Option<i64>>(4)?,
+        ))
+    })?.collect::<Result<Vec<_>>>()?;
+
+    let mut out = Vec::new();
+    for (id, session_id, t1, t2, w) in rows {
+        let team1 = players_in_match(conn, id, 1)?;
+        let team2 = players_in_match(conn, id, 2)?;
+        out.push(Match { id, session_id, team1_score: t1, team2_score: t2, winner: w, team1, team2 });
+    }
+    Ok(out)
+}
+
+fn players_in_match(conn: &rusqlite::Connection, match_id: i64, team: i64) -> Result<Vec<Player>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.name FROM match_players mp
+         JOIN players p ON p.id = mp.player_id
+         WHERE mp.match_id = ?1 AND mp.team = ?2 ORDER BY mp.rowid",
+    )?;
+    let players = stmt.query_map((match_id, team), |row| {
+        Ok(Player { id: row.get(0)?, name: row.get(1)? })
+    })?.collect::<Result<Vec<_>>>()?;
+    Ok(players)
+}
+
+pub fn session_exists(conn: &rusqlite::Connection, session_id: i64) -> Result<bool> {
+    db::session_exists(conn, session_id)
+}
+
+#[derive(Debug, Clone)]
+pub struct PlayerStat {
+    pub player: Player,
+    pub sessions: i64,
+    pub total_s: i64,
+    pub matches: i64,
+    pub wins: i64,
+    pub losses: i64,
+    pub draws: i64,
+}
+
+/// Resolve a date-range filter string into (from, to) SQL timestamps.
+/// Supported forms:
+///   - "" / "all"            -> no filter
+///   - "this-month"          -> start of current month .. now
+///   - "this-year"           -> start of current year .. now
+///   - "past-30" / "past-7"  -> N days ago .. now
+///   - "2026-01-01..2026-03-31"  explicit range
+///   - "2026-01-01.."        -> from date .. now
+pub fn resolve_range(spec: &str) -> Option<(String, String)> {
+    use chrono::{Datelike, Duration, Local};
+    let now = Local::now();
+    let end = now.format("%Y-%m-%d %H:%M:%S").to_string();
+    let s = spec.trim().to_lowercase();
+    if s.is_empty() || s == "all" {
+        return None;
+    }
+    if s == "this-month" {
+        let start = now.with_day(1).unwrap().date_naive().and_hms_opt(0, 0, 0).unwrap();
+        return Some((start.format("%Y-%m-%d %H:%M:%S").to_string(), end));
+    }
+    if s == "this-year" {
+        let start = chrono::NaiveDate::from_ymd_opt(now.year(), 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
+        return Some((start.format("%Y-%m-%d %H:%M:%S").to_string(), end));
+    }
+    if let Some(days) = s.strip_prefix("past-") {
+        if let Ok(n) = days.parse::<i64>() {
+            let start = (now - Duration::days(n)).format("%Y-%m-%d %H:%M:%S").to_string();
+            return Some((start, end));
+        }
+    }
+    if let Some((from, to)) = s.split_once("..") {
+        let from = if from.is_empty() { "0000-01-01 00:00:00".to_string() } else { from.trim().to_string() };
+        let to = if to.is_empty() { end } else { to.trim().to_string() };
+        return Some((from, to));
+    }
+    None
+}
+
+/// Build a `PlayerStat` per player that combines play time with match win/loss/draw
+/// records, optionally filtered by a date range on session start.
+///
+/// Win/loss logic: a match has `winner` 1 or 2 (the winning team). A player on the
+/// winning team gets a win; on the losing team a loss; if `winner` is NULL the match
+/// is counted as a draw for everyone who played it.
+pub fn player_full_stats(
+    conn: &rusqlite::Connection,
+    range: Option<(String, String)>,
+    name: Option<&str>,
+) -> Result<Vec<PlayerStat>> {
+    // NOTE: The session join (players -> session_players -> sessions) and the
+    // match join (players -> match_players -> matches) are TWO INDEPENDENT
+    // one-to-many relationships. Combining them in a single GROUP BY produces
+    // a Cartesian product: every session row is duplicated once per match the
+    // player took part in. That silently multiplies SUM(s.duration_s) and the
+    // win/loss SUMs (COUNT(DISTINCT ...) survives, but plain SUMs do not).
+    //
+    // To avoid the fan-out, we compute the session-based aggregates and the
+    // match-based aggregates in SEPARATE CTEs (each with its own GROUP BY) and
+    // join the per-player results together afterwards.
+    let has_range = range.is_some();
+
+    // Date range constrains the session (for play time) and the match's parent
+    // session (for records). Both are applied inside their own CTE.
+    let s_range = if has_range {
+        "AND s.started_at BETWEEN ?1 AND ?2"
+    } else {
+        ""
+    };
+    let m_range = if has_range {
+        "AND m.session_id IN (SELECT id FROM sessions WHERE started_at BETWEEN ?1 AND ?2)"
+    } else {
+        ""
+    };
+
+    // Keep the name filter parameter index stable regardless of whether the
+    // range parameters (?1, ?2) are present.
+    let name_idx = if has_range { 3 } else { 1 };
+    let name_sql = if name.is_some() {
+        format!("AND lower(p.name) = ?{name_idx}")
+    } else {
+        String::new()
+    };
+
+    let sql = format!(
+        "WITH pss AS (\n\
+           SELECT p.id AS pid,\n\
+                  COUNT(DISTINCT s.id) AS sessions,\n\
+                  COALESCE(SUM(s.duration_s), 0) AS total_s\n\
+           FROM players p\n\
+           LEFT JOIN session_players sp ON sp.player_id = p.id\n\
+           LEFT JOIN sessions s ON s.id = sp.session_id\n\
+                {s_range}\n\
+           GROUP BY p.id\n\
+         ),\n\
+         pms AS (\n\
+           SELECT p.id AS pid,\n\
+                  COUNT(DISTINCT m.id) AS matches,\n\
+                  SUM(CASE WHEN m.winner = mp.team THEN 1 ELSE 0 END) AS wins,\n\
+                  SUM(CASE WHEN m.winner IS NOT NULL AND m.winner <> mp.team THEN 1 ELSE 0 END) AS losses,\n\
+                  SUM(CASE WHEN m.winner IS NULL THEN 1 ELSE 0 END) AS draws\n\
+           FROM players p\n\
+           LEFT JOIN match_players mp ON mp.player_id = p.id\n\
+           LEFT JOIN matches m ON m.id = mp.match_id\n\
+                {m_range}\n\
+           GROUP BY p.id\n\
+         )\n\
+         SELECT p.id, p.name,\n\
+                COALESCE(pss.sessions, 0) AS sessions,\n\
+                COALESCE(pss.total_s, 0) AS total_s,\n\
+                COALESCE(pms.matches, 0) AS matches,\n\
+                COALESCE(pms.wins, 0) AS wins,\n\
+                COALESCE(pms.losses, 0) AS losses,\n\
+                COALESCE(pms.draws, 0) AS draws\n\
+         FROM players p\n\
+         LEFT JOIN pss ON pss.pid = p.id\n\
+         LEFT JOIN pms ON pms.pid = p.id\n\
+         WHERE (COALESCE(pss.sessions, 0) > 0 OR COALESCE(pss.total_s, 0) > 0 OR COALESCE(pms.matches, 0) > 0)\n\
+           {name_sql}\n\
+         ORDER BY wins DESC, (wins * 1.0 / NULLIF(wins + losses, 0)) DESC, total_s DESC, p.name"
+    );
+
+    let mut stmt = conn.prepare(&sql)?;
+    let mut params: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some((f, t)) = &range {
+        params.push(f.clone().into());
+        params.push(t.clone().into());
+    }
+    if let Some(n) = name {
+        params.push(n.to_lowercase().into());
+    }
+    let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
+        Ok(PlayerStat {
+            player: Player { id: row.get(0)?, name: row.get(1)? },
+            sessions: row.get(2)?,
+            total_s: row.get(3)?,
+            matches: row.get(4)?,
+            wins: row.get(5)?,
+            losses: row.get(6)?,
+            draws: row.get(7)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Overall aggregate metrics (ignoring the per-player breakdown).
+pub struct GlobalStats {
+    pub sessions: i64,
+    pub matches: i64,
+    pub total_play_s: i64,
+    pub avg_session_s: f64,
+    pub longest_session_s: i64,
+    pub players: i64,
+}
+
+pub fn global_stats(
+    conn: &rusqlite::Connection,
+    range: Option<(String, String)>,
+) -> Result<GlobalStats> {
+    let mut sql = String::from(
+        "SELECT COUNT(DISTINCT s.id) AS sessions,\n\
+         (SELECT COUNT(*) FROM matches m2\n",
+    );
+    let mut params: Vec<rusqlite::types::Value> = Vec::new();
+    let range_filter = if range.is_some() {
+        "WHERE m2.session_id IN (SELECT id FROM sessions WHERE started_at BETWEEN ?1 AND ?2)"
+    } else {
+        ""
+    };
+    sql.push_str(&format!(
+        "  {range_filter}) AS matches,\n\
+         COALESCE(SUM(s.duration_s), 0) AS total_play_s,\n\
+         COALESCE(AVG(s.duration_s), 0) AS avg_session_s,\n\
+         COALESCE(MAX(s.duration_s), 0) AS longest_session_s,\n\
+         (SELECT COUNT(*) FROM players) AS players\n\
+         FROM sessions s"
+    ));
+    if let Some((from, to)) = &range {
+        sql.push_str("\nWHERE s.started_at BETWEEN ?1 AND ?2");
+        params.push(from.clone().into());
+        params.push(to.clone().into());
+    }
+
+    let mut stmt = conn.prepare(&sql)?;
+    let row = stmt.query_row(rusqlite::params_from_iter(params), |r| {
+        Ok(GlobalStats {
+            sessions: r.get(0)?,
+            matches: r.get(1)?,
+            total_play_s: r.get(2)?,
+            avg_session_s: r.get(3)?,
+            longest_session_s: r.get(4)?,
+            players: r.get(5)?,
+        })
+    })?;
+    Ok(row)
+}
