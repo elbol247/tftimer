@@ -1,5 +1,5 @@
 use crate::db;
-use rusqlite::{types::{ToSql, Value}, params, Result};
+use rusqlite::{params, types::Value, Result};
 
 #[derive(Debug, Clone)]
 pub struct Player {
