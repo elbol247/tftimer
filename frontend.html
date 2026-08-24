@@ -518,11 +518,9 @@
             const team1 = team1Input.split(',').map(s => s.trim()).filter(s => s.length > 0);
             const team2 = team2Input.split(',').map(s => s.trim()).filter(s => s.length > 0);
             
-            // Validate at least one player per team
-            if (team1.length === 0 || team2.length === 0) {
-                this.showError('match-error', 'Both teams need at least one player.');
-                return;
-            }
+            // Teams are optional: if left blank, the backend falls back to the
+            // session's default team composition. So empty inputs are allowed.
+            // (When provided, they must be non-empty, but blank = use defaults.)
             
             // Build score object
             let score = null;
