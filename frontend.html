@@ -323,9 +323,7 @@
                     <input type="text" id="finish-duration" class="finish-duration-input" placeholder="Duration (e.g., 45m, 1h30m)">
                 </button>
             </div>
-            <button onclick="document.getElementById('session-modal').classList.add('hidden');" class="secondary">Close</button>
         </div>
-    </div>
 
     <!-- Stats -->
     <div id="stats" class="hidden">
@@ -577,17 +575,23 @@
             const matchesTab = document.getElementById('tab-matches');
             const overviewContent = document.getElementById('overview-content');
             const matchesContent = document.getElementById('matches-content');
+            const finishBtn = document.getElementById('finish-session-btn');
+            const finishError = document.getElementById('finish-error');
             
             if (tabName === 'overview') {
                 overviewTab.classList.add('active');
                 matchesTab.classList.remove('active');
                 overviewContent.classList.remove('hidden');
                 matchesContent.classList.add('hidden');
+                finishBtn.classList.remove('hidden');
+                finishError.classList.remove('hidden');
             } else {
                 overviewTab.classList.remove('active');
                 matchesTab.classList.add('active');
                 overviewContent.classList.add('hidden');
                 matchesContent.classList.remove('hidden');
+                finishBtn.classList.add('hidden');
+                finishError.classList.add('hidden');
             }
         },
         
