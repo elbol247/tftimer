@@ -433,6 +433,7 @@ pub struct GlobalStats {
     pub matches: i64,
     pub total_play_s: i64,
     pub avg_session_s: f64,
+    pub avg_match_s: f64,
     pub longest_session_s: i64,
     pub players: i64,
 }
@@ -466,15 +467,23 @@ pub fn global_stats(
     }
 
     let mut stmt = conn.prepare(&sql)?;
-    let row = stmt.query_row(rusqlite::params_from_iter(params), |r| {
+    let mut row = stmt.query_row(rusqlite::params_from_iter(params), |r| {
         Ok(GlobalStats {
             sessions: r.get(0)?,
             matches: r.get(1)?,
             total_play_s: r.get(2)?,
             avg_session_s: r.get(3)?,
+            avg_match_s: 0.0,
             longest_session_s: r.get(4)?,
             players: r.get(5)?,
         })
     })?;
+    // Average match length is derived from total play time divided by the
+    // number of matches (individual matches don't store their own duration).
+    row.avg_match_s = if row.matches > 0 {
+        row.total_play_s as f64 / row.matches as f64
+    } else {
+        0.0
+    };
     Ok(row)
 }

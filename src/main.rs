@@ -22,6 +22,7 @@ async fn main() -> std::io::Result<()> {
                 match fs::read_to_string("frontend.html") {
                     Ok(content) => HttpResponse::Ok()
                         .content_type("text/html; charset=utf-8")
+                        .insert_header(("Cache-Control", "no-store"))
                         .body(content),
                     Err(e) => HttpResponse::InternalServerError()
                         .content_type("text/plain")

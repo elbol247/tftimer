@@ -263,12 +263,24 @@ pub async fn get_session(path: web::Path<i64>) -> impl Responder {
     let id = path.into_inner();
     let conn = connect();
     match get_session_model(&conn, id) {
-        Ok(Some(s)) => HttpResponse::Ok().json(serde_json::json!({
-            "session": session_view(&s),
-            "matches": get_matches_for_session(&conn, id)
-                .map(|ms| ms.iter().map(match_view).collect::<Vec<_>>())
-                .unwrap_or_default(),
-        })),
+        Ok(Some(s)) => {
+            let matches = get_matches_for_session(&conn, id).unwrap_or_default();
+            let match_count = matches.len() as i64;
+            // Average match length is derived from the session duration
+            // divided by the number of matches (individual matches don't
+            // store their own duration).
+            let avg_match_s = match (s.duration_s, match_count) {
+                (Some(dur), n) if n > 0 => dur as f64 / n as f64,
+                _ => 0.0,
+            };
+            HttpResponse::Ok().json(serde_json::json!({
+                "session": session_view(&s),
+                "matches": matches.iter().map(match_view).collect::<Vec<_>>(),
+                "match_count": match_count,
+                "avg_match_s": avg_match_s.round() as i64,
+                "avg_match_time": fmt_duration(avg_match_s.round() as i64),
+            }))
+        }
         Ok(None) => HttpResponse::NotFound().json(serde_json::json!({
             "error": format!("Session #{id} not found.")
         })),
@@ -396,6 +408,8 @@ pub async fn global_stats(query: web::Query<StatsQuery>) -> impl Responder {
                 "total_play_time": fmt_duration(g.total_play_s),
                 "avg_session_s": g.avg_session_s.round() as i64,
                 "avg_session_time": fmt_duration(g.avg_session_s.round() as i64),
+                "avg_match_s": g.avg_match_s.round() as i64,
+                "avg_match_time": fmt_duration(g.avg_match_s.round() as i64),
                 "longest_session_s": g.longest_session_s,
                 "longest_session_time": fmt_duration(g.longest_session_s),
             }))
@@ -480,7 +494,10 @@ pub async fn openapi_json() -> impl Responder {
                                             "matches": {
                                                 "type": "array",
                                                 "items": { "$ref": "#/components/schemas/Match" }
-                                            }
+                                            },
+                                            "match_count": { "type": "integer", "description": "Number of matches in the session" },
+                                            "avg_match_s": { "type": "integer", "description": "Average match length in seconds (session duration / match count)" },
+                                            "avg_match_time": { "type": "string", "description": "Average match length, human-readable" }
                                         }
                                     }
                                 }
@@ -629,6 +646,8 @@ pub async fn openapi_json() -> impl Responder {
                                             "total_play_time": { "type": "string" },
                                             "avg_session_s": { "type": "integer" },
                                             "avg_session_time": { "type": "string" },
+                                            "avg_match_s": { "type": "integer" },
+                                            "avg_match_time": { "type": "string" },
                                             "longest_session_s": { "type": "integer" },
                                             "longest_session_time": { "type": "string" }
                                         }

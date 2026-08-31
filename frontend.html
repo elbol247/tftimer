@@ -169,8 +169,14 @@
         .team-score { margin-right: 15px; }
         .stats-grid {
             display: grid;
-            grid-template-columns: repeat(6, 1fr);
+            grid-template-columns: repeat(7, 1fr);
             gap: 15px;
+        }
+        @media (max-width: 900px) {
+            .stats-grid { grid-template-columns: repeat(4, 1fr); }
+        }
+        @media (max-width: 600px) {
+            .stats-grid { grid-template-columns: repeat(2, 1fr); }
         }
         .stat-box {
             background: #f8f9fa;
@@ -324,6 +330,7 @@
                 </button>
             </div>
         </div>
+    </div>
 
     <!-- Stats -->
     <div id="stats" class="hidden">
@@ -360,8 +367,14 @@
         sessions: [],
         
         async init() {
-            await this.loadSessions();
+            // Set the initial view synchronously, BEFORE any async work. Otherwise
+            // the later `show('create')` (after `await loadSessions()`) can run
+            // AFTER the user has already clicked a tab (e.g. Stats) and silently
+            // override/hide it, making the tab appear to show nothing.
             this.show('create');
+            await this.loadSessions();
+            // Populate the always-visible global stats card on load.
+            this.loadGlobalStats();
         },
         
         show(view) {
@@ -469,6 +482,8 @@
         async showSessionDetail(id) {
             // Fetch full session details with matches from the server
             let session;
+            let avgMatchTime = null;
+            let matchCount = 0;
             try {
                 const res = await fetch(`/sessions/${id}`);
                 const data = await res.json();
@@ -478,6 +493,9 @@
                 if (data.matches && !session.matches) {
                     session.matches = data.matches;
                 }
+                // Average match length (derived from session duration / match count)
+                avgMatchTime = data.avg_match_time || null;
+                matchCount = data.match_count != null ? data.match_count : (session.matches ? session.matches.length : 0);
             } catch (err) {
                 console.error('Failed to load session details:', err);
                 this.showError('sessions-error', 'Failed to load session details');
@@ -495,11 +513,16 @@
             const matchesCount = session.matches ? session.matches.length : 0;
             document.getElementById('matches-count').textContent = matchesCount;
             
+            // Average match length badge for the overview tab
+            const avgMatchHtml = (avgMatchTime && matchCount > 0) ? `
+                <span>⚡ Avg Match: ${avgMatchTime}</span>
+            ` : '';
+            
             // Overview tab content
             const overviewHtml = `
                 <div class="session-meta">
                     <span>📅 Started: ${started}</span>
-                    <span>⏱️ Duration: ${duration}</span>
+                    <span>⏱️ Duration: ${duration}</span>${avgMatchHtml}
                 </div>
                 <div style="margin: 15px 0; padding: 15px; background: #f8f9fa; border-radius: 6px;">
                     <div style="margin-bottom: 10px;">
@@ -775,7 +798,8 @@
             const params = new URLSearchParams();
             if (range) params.append('range', range);
             params.append('by', sort);
-            if (range) url += '?' + params.toString();
+            const qs = params.toString();
+            if (qs) url += '?' + qs;
             
             try {
                 const res = await fetch(url);
@@ -897,6 +921,10 @@
                     <div class="stat-box">
                         <div class="stat-value">${data.avg_session_time}</div>
                         <div class="stat-label">Avg Session</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-value">${data.avg_match_time}</div>
+                        <div class="stat-label">Avg Match</div>
                     </div>
                     <div class="stat-box">
                         <div class="stat-value">${data.longest_session_time}</div>
