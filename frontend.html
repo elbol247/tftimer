@@ -326,7 +326,7 @@
                 <div id="finish-error" class="error hidden" style="margin-bottom: 10px;"></div>
                 <button id="finish-session-btn" onclick="app.finishSession()" class="finish-session disabled" data-tooltip="Session is ongoing - click to finish">
                     <span>✓ Finish Session</span>
-                    <input type="text" id="finish-duration" class="finish-duration-input" placeholder="Duration (e.g., 45m, 1h30m)">
+                    <input type="text" id="finish-duration" class="finish-duration-input" placeholder="Duration (optional — auto-fills if empty, e.g. 45m, 1h30m)">
                 </button>
             </div>
         </div>
@@ -711,11 +711,8 @@
             
             const durationInput = document.getElementById('finish-duration');
             const duration = durationInput.value.trim();
-            
-            if (!duration) {
-                this.showError('finish-error', 'Please enter the session duration (e.g., 45m, 1h30m, 90)');
-                return;
-            }
+            // Duration is optional: if left empty, the server computes
+            // now - started_at (floored to whole minutes).
             
             try {
                 const res = await fetch(`/sessions/${sessionId}`, {

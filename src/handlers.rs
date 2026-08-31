@@ -1,6 +1,6 @@
 use crate::models::*;
 use actix_web::{web, HttpResponse, Responder};
-use chrono::Local;
+use chrono::{Local, NaiveDateTime, TimeZone};
 use rusqlite::Connection;
 use serde::Deserialize;
 
@@ -47,6 +47,54 @@ fn parse_duration(arg: &str) -> Option<i64> {
     } else {
         Some(total)
     }
+}
+
+/// Compute a session's duration as `now - started_at`, floored to whole minutes.
+///
+/// Used when a `PATCH /sessions/{id}` request omits the duration: the server
+/// (which owns the authoritative start timestamp and clock) derives the
+/// elapsed time instead of trusting the client.
+fn compute_elapsed_duration(conn: &Connection, session_id: i64) -> Result<i64, HttpResponse> {
+    let session = match get_session_model(conn, session_id) {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            return Err(HttpResponse::NotFound().json(serde_json::json!({
+                "error": format!("Session #{session_id} does not exist.")
+            })))
+        }
+        Err(e) => {
+            return Err(HttpResponse::InternalServerError().json(serde_json::json!({
+                "error": format!("Failed to load session: {e}")
+            })))
+        }
+    };
+
+    let naive = match NaiveDateTime::parse_from_str(&session.started_at, "%Y-%m-%d %H:%M:%S") {
+        Ok(dt) => dt,
+        Err(e) => {
+            return Err(HttpResponse::InternalServerError().json(serde_json::json!({
+                "error": format!("Could not parse started_at '{}': {e}", session.started_at)
+            })))
+        }
+    };
+    let started = match Local.from_local_datetime(&naive).single() {
+        Some(dt) => dt,
+        None => {
+            return Err(HttpResponse::InternalServerError().json(serde_json::json!({
+                "error": format!("Ambiguous local time for started_at '{}'.", session.started_at)
+            })))
+        }
+    };
+
+    let elapsed_secs = (Local::now() - started).num_seconds();
+    if elapsed_secs <= 0 {
+        return Err(HttpResponse::BadRequest().json(serde_json::json!({
+            "error": "Session has not started yet (started_at is in the future), so its duration cannot be computed."
+        })));
+    }
+
+    // Floor to whole minutes and return as seconds (a multiple of 60).
+    Ok((elapsed_secs / 60) * 60)
 }
 
 fn fmt_duration(secs: i64) -> String {
@@ -101,8 +149,11 @@ pub struct CreateSession {
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateSession {
-    /// Duration string to set, e.g. "70m", "1h30m", or "90" (minutes).
-    pub duration: String,
+    /// Optional duration string to set, e.g. "70m", "1h30m", or "90" (minutes).
+    /// If omitted or empty, the duration is auto-computed as `now - started_at`,
+    /// floored to whole minutes.
+    #[serde(default)]
+    pub duration: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -218,20 +269,35 @@ pub async fn update_session(
     data: web::Json<UpdateSession>,
 ) -> impl Responder {
     let session_id = path.into_inner();
-    let dur = match parse_duration(&data.duration) {
-        Some(d) => d,
-        None => {
-            return HttpResponse::BadRequest().json(serde_json::json!({
-                "error": "Invalid duration. Examples: '45m', '1h30m', '90' (minutes)."
-            }))
-        }
-    };
     let mut conn = connect();
+
     if !session_exists(&conn, session_id).unwrap_or(false) {
         return HttpResponse::NotFound().json(serde_json::json!({
             "error": format!("Session #{session_id} does not exist.")
         }));
     }
+
+    // Explicit duration wins; if omitted/empty, fall back to now - started_at.
+    let dur = match data
+        .duration
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(d) => match parse_duration(d) {
+            Some(v) => v,
+            None => {
+                return HttpResponse::BadRequest().json(serde_json::json!({
+                    "error": "Invalid duration. Examples: '45m', '1h30m', '90' (minutes)."
+                }))
+            }
+        },
+        None => match compute_elapsed_duration(&conn, session_id) {
+            Ok(d) => d,
+            Err(resp) => return resp,
+        },
+    };
+
     match crate::models::update_session_duration(&mut conn, session_id, dur) {
         Ok(_) => HttpResponse::Ok().json(serde_json::json!({
             "id": session_id,
@@ -508,7 +574,7 @@ pub async fn openapi_json() -> impl Responder {
                     }
                 },
                 "patch": {
-                    "summary": "Set the session duration (when the session is done)",
+                    "summary": "Set the session duration (when the session is done); auto-computed from started_at if omitted",
                     "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UpdateSession" } } } },
                     "responses": {
                         "200": {
@@ -674,8 +740,7 @@ pub async fn openapi_json() -> impl Responder {
                 },
                 "UpdateSession": {
                     "type": "object",
-                    "required": ["duration"],
-                    "properties": { "duration": { "type": "string", "description": "e.g. '70m', '1h30m', '90' (minutes)." } }
+                    "properties": { "duration": { "type": "string", "description": "Optional duration, e.g. '70m', '1h30m', '90' (minutes). If omitted or empty, the server computes now - started_at, floored to whole minutes." } }
                 },
                 "CreateMatch": {
                     "type": "object",
