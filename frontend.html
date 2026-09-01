@@ -228,7 +228,7 @@
         <button onclick="app.show('stats')">Stats</button>
     </div>
 
-    <!-- Create Session -->
+    <!-- Create Session with Player List -->
     <div id="create" class="card">
         <h2>Create New Session</h2>
         <div id="create-error" class="error hidden"></div>
@@ -256,6 +256,18 @@
                 <button type="submit" class="primary">Start Session</button>
             </div>
         </form>
+
+        <!-- Existing Players List Card (inside create card to hide with it) -->
+        <div style="margin-top: 20px; padding-top: 20px; border-top: 1px solid #eee;">
+            <h2 style="margin-top: 0; font-size: 16px; color: #666;">Existing Players</h2>
+            <div id="existing-players-container" style="min-height: 100px; padding: 10px 0;">
+                <p style="color: #666; margin: 0;">Loading players...</p>
+            </div>
+            <div style="font-size: 11px; color: #999; margin-top: 5px;">
+                <div><span style="color: #28a745;">✓</span> Click to add to Team 1</div>
+                <div><span style="color: #dc3545;">✓</span> Right-click to add to Team 2</div>
+            </div>
+        </div>
     </div>
 
     <!-- Sessions List -->
@@ -373,6 +385,7 @@
             // override/hide it, making the tab appear to show nothing.
             this.show('create');
             await this.loadSessions();
+            await this.loadPlayers();
             // Populate the always-visible global stats card on load.
             this.loadGlobalStats();
         },
@@ -455,9 +468,114 @@
                 }
                 
                 container.innerHTML = this.sessions.map(s => this.renderSessionCard(s)).join('');
+                
+                // Reload players after sessions to keep the list up-to-date
+                await this.loadPlayers();
             } catch (err) {
                 console.error('Failed to load sessions:', err);
             }
+        },
+        
+        async loadPlayers() {
+            try {
+                const res = await fetch('/players');
+                const players = await res.json();
+                
+                const container = document.getElementById('existing-players-container');
+                if (!players || players.length === 0) {
+                    container.innerHTML = '<p style="color: #666; margin: 0;">No players yet. Create a session to add players!</p>';
+                    return;
+                }
+                
+                container.innerHTML = this.renderPlayers(players);
+            } catch (err) {
+                console.error('Failed to load players:', err);
+                const container = document.getElementById('existing-players-container');
+                container.innerHTML = '<p style="color: #dc3545; margin: 0;">Failed to load players</p>';
+            }
+        },
+        
+        renderPlayers(players) {
+            // Collect all unique players from sessions and stats
+            const playerNames = new Set();
+            
+            // Add players from sessions
+            this.sessions.forEach(session => {
+                session.team1.forEach(p => playerNames.add(p.name));
+                session.team2.forEach(p => playerNames.add(p.name));
+            });
+            
+            // Add players from the players endpoint
+            players.forEach(p => playerNames.add(p.name));
+            
+            const uniquePlayers = Array.from(playerNames).sort();
+            
+            // Get currently selected players from inputs
+            const team1Players = document.getElementById('team1-input').value
+                .split(',').map(s => s.trim()).filter(s => s.length > 0);
+            const team2Players = document.getElementById('team2-input').value
+                .split(',').map(s => s.trim()).filter(s => s.length > 0);
+            
+            if (uniquePlayers.length === 0) {
+                return '<p style="color: #666; margin: 0;">No players yet. Create a session to add players!</p>';
+            }
+            
+            return `<div class="player-list" style="flex-direction: column; gap: 8px;">
+                ${uniquePlayers.map(player => {
+                    const inTeam1 = team1Players.includes(player);
+                    const inTeam2 = team2Players.includes(player);
+                    
+                    let checkmark = '';
+                    if (inTeam1 && inTeam2) {
+                        checkmark = '<span style="color: #808080; margin-right: 6px;">✓</span>'; // gray for both
+                    } else if (inTeam1) {
+                        checkmark = '<span style="color: #28a745; margin-right: 6px;">✓</span>';
+                    } else if (inTeam2) {
+                        checkmark = '<span style="color: #dc3545; margin-right: 6px;">✓</span>';
+                    }
+                    
+                    return '<span class="player-chip" style="cursor: pointer; user-select: none;" onclick="app.addPlayerToTeam1(\'' + player.replace(/'/g, "\\'") + '\')" oncontextmenu="app.addPlayerToTeam2(\'' + player.replace(/'/g, "\\'") + '\'); return false;" title="Click to add to Team 1 | Right-click to add to Team 2">' +
+                        checkmark + player +
+                    '</span>';
+                }).join('')}
+            </div>`;
+        },
+        
+        addPlayerToTeam1(playerName) {
+            const currentInput = document.getElementById('team1-input').value;
+            const players = currentInput.split(',').map(s => s.trim()).filter(s => s.length > 0);
+            
+            if (!players.includes(playerName)) {
+                players.push(playerName);
+                document.getElementById('team1-input').value = players.join(', ');
+            }
+            
+            // Refresh the player list to show checkmarks
+            this.updatePlayerList();
+        },
+        
+        addPlayerToTeam2(playerName) {
+            const currentInput = document.getElementById('team2-input').value;
+            const players = currentInput.split(',').map(s => s.trim()).filter(s => s.length > 0);
+            
+            if (!players.includes(playerName)) {
+                players.push(playerName);
+                document.getElementById('team2-input').value = players.join(', ');
+            }
+            
+            // Refresh the player list to show checkmarks
+            this.updatePlayerList();
+        },
+        
+        updatePlayerList() {
+            // Re-render the player list to update checkmarks
+            const players = [];
+            this.sessions.forEach(session => {
+                session.team1.forEach(p => players.push(p));
+                session.team2.forEach(p => players.push(p));
+            });
+            const container = document.getElementById('existing-players-container');
+            container.innerHTML = this.renderPlayers(players);
         },
         
         renderSessionCard(session) {
