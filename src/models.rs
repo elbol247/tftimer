@@ -1,7 +1,9 @@
 use crate::db;
 use rusqlite::{params, types::Value, Result};
+use serde::Serialize;
+use utoipa::ToSchema;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Player {
     pub id: i64,
     pub name: String,

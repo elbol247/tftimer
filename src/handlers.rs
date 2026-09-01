@@ -2,7 +2,8 @@ use crate::models::*;
 use actix_web::{web, HttpResponse, Responder};
 use chrono::{Local, NaiveDateTime, TimeZone};
 use rusqlite::Connection;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, OpenApi, ToSchema};
 
 const DB_PATH: &str = "tftimer.db";
 
@@ -117,22 +118,22 @@ fn fmt_duration_opt(secs: Option<i64>) -> String {
     }
 }
 
-fn session_view(s: &Session) -> serde_json::Value {
-    serde_json::json!({
-        "id": s.id,
-        "started_at": s.started_at,
-        "duration_s": s.duration_s,
-        "duration": fmt_duration_opt(s.duration_s),
-        "team1": s.team1.iter().map(player_view).collect::<Vec<_>>(),
-        "team2": s.team2.iter().map(player_view).collect::<Vec<_>>(),
-    })
+fn session_view(s: &Session) -> SessionView {
+    SessionView {
+        id: s.id,
+        started_at: s.started_at.clone(),
+        duration_s: s.duration_s,
+        duration: fmt_duration_opt(s.duration_s),
+        team1: s.team1.iter().map(player_view).collect(),
+        team2: s.team2.iter().map(player_view).collect(),
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Request / response DTOs
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateSession {
     /// Team 1 player names (at least one).
     pub team1: Vec<String>,
@@ -147,7 +148,7 @@ pub struct CreateSession {
     pub started_at: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateSession {
     /// Optional duration string to set, e.g. "70m", "1h30m", or "90" (minutes).
     /// If omitted or empty, the duration is auto-computed as `now - started_at`,
@@ -156,7 +157,7 @@ pub struct UpdateSession {
     pub duration: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateMatch {
     /// Team 1 player names. If empty or not specified, uses session defaults.
     /// You must specify ALL players in a team if you specify that team.
@@ -174,14 +175,14 @@ pub struct CreateMatch {
     pub winner: Option<i64>,
 }
 
-#[derive(Debug, Default, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
 #[serde(default)]
 pub struct MatchScore {
     pub team1: Option<i64>,
     pub team2: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, IntoParams)]
 pub struct StatsQuery {
     #[serde(default)]
     pub player: Option<String>,
@@ -192,32 +193,143 @@ pub struct StatsQuery {
 }
 
 // ---------------------------------------------------------------------------
+// Response view models (also drive the generated OpenAPI document)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SessionView {
+    pub id: i64,
+    pub started_at: String,
+    pub duration_s: Option<i64>,
+    pub duration: String,
+    pub team1: Vec<Player>,
+    pub team2: Vec<Player>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MatchView {
+    pub id: i64,
+    pub session_id: i64,
+    pub team1: Vec<Player>,
+    pub team2: Vec<Player>,
+    pub score: Option<MatchScore>,
+    pub winner: Option<i64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SessionDetail {
+    pub session: SessionView,
+    pub matches: Vec<MatchView>,
+    pub match_count: i64,
+    pub avg_match_s: i64,
+    pub avg_match_time: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PlayerStatRow {
+    pub player: Player,
+    pub sessions: i64,
+    pub total_s: i64,
+    pub play_time: String,
+    pub matches: i64,
+    pub wins: i64,
+    pub losses: i64,
+    pub draws: i64,
+    pub win_pct: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PlayerStatsResponse {
+    pub range: String,
+    pub count: usize,
+    pub players: Vec<PlayerStatRow>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GlobalStatsResponse {
+    pub range: String,
+    pub sessions: i64,
+    pub matches: i64,
+    pub players: i64,
+    pub total_play_s: i64,
+    pub total_play_time: String,
+    pub avg_session_s: i64,
+    pub avg_session_time: String,
+    pub avg_match_s: i64,
+    pub avg_match_time: String,
+    pub longest_session_s: i64,
+    pub longest_session_time: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CreateSessionResponse {
+    pub id: i64,
+    pub started_at: String,
+    pub duration_s: Option<i64>,
+    pub duration: String,
+    pub team1: Vec<String>,
+    pub team2: Vec<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UpdateSessionResponse {
+    pub id: i64,
+    pub duration_s: i64,
+    pub duration: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CreateMatchResponse {
+    pub id: i64,
+    pub session_id: i64,
+    pub team1: Vec<String>,
+    pub team2: Vec<String>,
+    pub score: Option<MatchScore>,
+    pub winner: Option<i64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ErrorResponse {
+    pub error: String,
+}
+
+// ---------------------------------------------------------------------------
 // JSON view helpers
 // ---------------------------------------------------------------------------
 
-fn player_view(p: &Player) -> serde_json::Value {
-    serde_json::json!({ "id": p.id, "name": p.name })
+fn player_view(p: &Player) -> Player {
+    p.clone()
 }
 
-fn match_view(m: &Match) -> serde_json::Value {
+fn match_view(m: &Match) -> MatchView {
     let score = match (m.team1_score, m.team2_score) {
-        (Some(a), Some(b)) => serde_json::json!({ "team1": a, "team2": b }),
-        _ => serde_json::Value::Null,
+        (Some(a), Some(b)) => Some(MatchScore { team1: Some(a), team2: Some(b) }),
+        _ => None,
     };
-    serde_json::json!({
-        "id": m.id,
-        "session_id": m.session_id,
-        "team1": m.team1.iter().map(player_view).collect::<Vec<_>>(),
-        "team2": m.team2.iter().map(player_view).collect::<Vec<_>>(),
-        "score": score,
-        "winner": m.winner,
-    })
+    MatchView {
+        id: m.id,
+        session_id: m.session_id,
+        team1: m.team1.iter().map(player_view).collect(),
+        team2: m.team2.iter().map(player_view).collect(),
+        score,
+        winner: m.winner,
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
 
+#[utoipa::path(
+    post,
+    path = "/sessions",
+    request_body = CreateSession,
+    responses(
+        (status = 201, description = "Created", body = CreateSessionResponse),
+        (status = 400, description = "Bad request (invalid input)", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
 pub async fn create_session(data: web::Json<CreateSession>) -> impl Responder {
     let body = data.into_inner();
     if body.team1.is_empty() {
@@ -249,14 +361,14 @@ pub async fn create_session(data: web::Json<CreateSession>) -> impl Responder {
     match insert_session(&mut conn, &started, dur, &body.team1, &body.team2) {
         Ok(id) => {
             eprintln!("DEBUG: create_session returning id={}, dur={:?}", id, dur);
-            HttpResponse::Created().json(serde_json::json!({
-                "id": id,
-                "started_at": started,
-                "duration_s": dur,
-                "duration": fmt_duration_opt(dur),
-                "team1": body.team1,
-                "team2": body.team2,
-            }))
+            HttpResponse::Created().json(CreateSessionResponse {
+                id,
+                started_at: started,
+                duration_s: dur,
+                duration: fmt_duration_opt(dur),
+                team1: body.team1,
+                team2: body.team2,
+            })
         }
         Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
             "error": format!("Failed to insert session: {e}")
@@ -264,6 +376,18 @@ pub async fn create_session(data: web::Json<CreateSession>) -> impl Responder {
     }
 }
 
+#[utoipa::path(
+    patch,
+    path = "/sessions/{id}",
+    params(("id" = i64, Path, description = "Session id")),
+    request_body = UpdateSession,
+    responses(
+        (status = 200, description = "Updated", body = UpdateSessionResponse),
+        (status = 400, description = "Bad request (invalid duration)", body = ErrorResponse),
+        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
 pub async fn update_session(
     path: web::Path<i64>,
     data: web::Json<UpdateSession>,
@@ -299,17 +423,25 @@ pub async fn update_session(
     };
 
     match crate::models::update_session_duration(&mut conn, session_id, dur) {
-        Ok(_) => HttpResponse::Ok().json(serde_json::json!({
-            "id": session_id,
-            "duration_s": Some(dur),
-            "duration": fmt_duration_opt(Some(dur)),
-        })),
+        Ok(_) => HttpResponse::Ok().json(UpdateSessionResponse {
+            id: session_id,
+            duration_s: dur,
+            duration: fmt_duration_opt(Some(dur)),
+        }),
         Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
             "error": format!("Failed to update session: {e}")
         })),
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/sessions",
+    responses(
+        (status = 200, description = "List of sessions", body = [SessionView]),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
 pub async fn list_sessions() -> impl Responder {
     let conn = connect();
     match models_list_sessions(&conn) {
@@ -317,7 +449,7 @@ pub async fn list_sessions() -> impl Responder {
             sessions
                 .iter()
                 .map(session_view)
-                .collect::<Vec<_>>(),
+                .collect::<Vec<SessionView>>(),
         ),
         Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
             "error": format!("Failed to list sessions: {e}")
@@ -325,6 +457,16 @@ pub async fn list_sessions() -> impl Responder {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/sessions/{id}",
+    params(("id" = i64, Path, description = "Session id")),
+    responses(
+        (status = 200, description = "Session", body = SessionDetail),
+        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
 pub async fn get_session(path: web::Path<i64>) -> impl Responder {
     let id = path.into_inner();
     let conn = connect();
@@ -339,13 +481,13 @@ pub async fn get_session(path: web::Path<i64>) -> impl Responder {
                 (Some(dur), n) if n > 0 => dur as f64 / n as f64,
                 _ => 0.0,
             };
-            HttpResponse::Ok().json(serde_json::json!({
-                "session": session_view(&s),
-                "matches": matches.iter().map(match_view).collect::<Vec<_>>(),
-                "match_count": match_count,
-                "avg_match_s": avg_match_s.round() as i64,
-                "avg_match_time": fmt_duration(avg_match_s.round() as i64),
-            }))
+            HttpResponse::Ok().json(SessionDetail {
+                session: session_view(&s),
+                matches: matches.iter().map(match_view).collect(),
+                match_count,
+                avg_match_s: avg_match_s.round() as i64,
+                avg_match_time: fmt_duration(avg_match_s.round() as i64),
+            })
         }
         Ok(None) => HttpResponse::NotFound().json(serde_json::json!({
             "error": format!("Session #{id} not found.")
@@ -356,6 +498,17 @@ pub async fn get_session(path: web::Path<i64>) -> impl Responder {
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/sessions/{id}/matches",
+    params(("id" = i64, Path, description = "Session id")),
+    request_body = CreateMatch,
+    responses(
+        (status = 201, description = "Created", body = CreateMatchResponse),
+        (status = 404, description = "Session not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
 pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) -> impl Responder {
     let session_id = path.into_inner();
     let body = data.into_inner();
@@ -375,30 +528,47 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
     };
 
     match insert_match(&mut conn, session_id, &body.team1, &body.team2, t1s, t2s, body.winner) {
-        Ok(id) => HttpResponse::Created().json(serde_json::json!({
-            "id": id,
-            "session_id": session_id,
-            "team1": body.team1,
-            "team2": body.team2,
-            "score": body.score,
-            "winner": body.winner,
-        })),
+        Ok(id) => HttpResponse::Created().json(CreateMatchResponse {
+            id,
+            session_id,
+            team1: body.team1,
+            team2: body.team2,
+            score: body.score,
+            winner: body.winner,
+        }),
         Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
             "error": format!("Failed to insert match: {e}")
         })),
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/players",
+    responses(
+        (status = 200, description = "List of players", body = [Player]),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
 pub async fn list_players() -> impl Responder {
     let conn = connect();
     match models_list_players(&conn) {
-        Ok(players) => HttpResponse::Ok().json(players.iter().map(player_view).collect::<Vec<_>>()),
+        Ok(players) => HttpResponse::Ok().json(players.iter().map(player_view).collect::<Vec<Player>>()),
         Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
             "error": format!("Failed to list players: {e}")
         })),
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/stats",
+    params(StatsQuery),
+    responses(
+        (status = 200, description = "Leaderboard", body = PlayerStatsResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
 pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
     let range = resolve_range(query.range.as_deref().unwrap_or(""));
     let conn = connect();
@@ -420,27 +590,27 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
         });
     }
 
-    let rows: Vec<serde_json::Value> = stats
+    let rows: Vec<PlayerStatRow> = stats
         .into_iter()
         .filter(|s| s.total_s > 0 || s.matches > 0)
         .map(|s| {
             let decided = s.wins + s.losses;
-            let winrate = if decided > 0 {
+            let win_pct = if decided > 0 {
                 format!("{:.0}", (s.wins as f64 / decided as f64) * 100.0)
             } else {
                 "-".to_string()
             };
-            serde_json::json!({
-                "player": player_view(&s.player),
-                "sessions": s.sessions,
-                "total_s": s.total_s,
-                "play_time": fmt_duration(s.total_s),
-                "matches": s.matches,
-                "wins": s.wins,
-                "losses": s.losses,
-                "draws": s.draws,
-                "win_pct": winrate,
-            })
+            PlayerStatRow {
+                player: player_view(&s.player),
+                sessions: s.sessions,
+                total_s: s.total_s,
+                play_time: fmt_duration(s.total_s),
+                matches: s.matches,
+                wins: s.wins,
+                losses: s.losses,
+                draws: s.draws,
+                win_pct,
+            }
         })
         .collect();
 
@@ -449,13 +619,22 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
         .map(|(f, t)| format!("{f} .. {t}"))
         .unwrap_or_default();
 
-    HttpResponse::Ok().json(serde_json::json!({
-        "range": label,
-        "count": rows.len(),
-        "players": rows,
-    }))
+    HttpResponse::Ok().json(PlayerStatsResponse {
+        range: label,
+        count: rows.len(),
+        players: rows,
+    })
 }
 
+#[utoipa::path(
+    get,
+    path = "/stats/global",
+    params(StatsQuery),
+    responses(
+        (status = 200, description = "Global stats", body = GlobalStatsResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
 pub async fn global_stats(query: web::Query<StatsQuery>) -> impl Responder {
     let range = resolve_range(query.range.as_deref().unwrap_or(""));
     let conn = connect();
@@ -465,20 +644,20 @@ pub async fn global_stats(query: web::Query<StatsQuery>) -> impl Responder {
                 .as_ref()
                 .map(|(f, t)| format!("{f} .. {t}"))
                 .unwrap_or_default();
-            HttpResponse::Ok().json(serde_json::json!({
-                "range": label,
-                "sessions": g.sessions,
-                "matches": g.matches,
-                "players": g.players,
-                "total_play_s": g.total_play_s,
-                "total_play_time": fmt_duration(g.total_play_s),
-                "avg_session_s": g.avg_session_s.round() as i64,
-                "avg_session_time": fmt_duration(g.avg_session_s.round() as i64),
-                "avg_match_s": g.avg_match_s.round() as i64,
-                "avg_match_time": fmt_duration(g.avg_match_s.round() as i64),
-                "longest_session_s": g.longest_session_s,
-                "longest_session_time": fmt_duration(g.longest_session_s),
-            }))
+            HttpResponse::Ok().json(GlobalStatsResponse {
+                range: label,
+                sessions: g.sessions,
+                matches: g.matches,
+                players: g.players,
+                total_play_s: g.total_play_s,
+                total_play_time: fmt_duration(g.total_play_s),
+                avg_session_s: g.avg_session_s.round() as i64,
+                avg_session_time: fmt_duration(g.avg_session_s.round() as i64),
+                avg_match_s: g.avg_match_s.round() as i64,
+                avg_match_time: fmt_duration(g.avg_match_s.round() as i64),
+                longest_session_s: g.longest_session_s,
+                longest_session_time: fmt_duration(g.longest_session_s),
+            })
         }
         Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
             "error": format!("Failed to compute global stats: {e}")
@@ -486,313 +665,35 @@ pub async fn global_stats(query: web::Query<StatsQuery>) -> impl Responder {
     }
 }
 
-/// Hand-written OpenAPI 3.0 document describing the REST API.
+/// OpenAPI 3.0 document, generated from the handler/path annotations below.
+#[derive(OpenApi)]
+#[openapi(
+    paths(
+        create_session, update_session, list_sessions, get_session,
+        create_match, list_players, player_stats, global_stats,
+    ),
+    components(schemas(
+        CreateSession, UpdateSession, CreateMatch, MatchScore, Player,
+        SessionView, MatchView, SessionDetail, CreateSessionResponse,
+        UpdateSessionResponse, CreateMatchResponse, PlayerStatRow,
+        PlayerStatsResponse, GlobalStatsResponse, ErrorResponse,
+    )),
+    info(
+        title = "tftimer API",
+        description = "Track time spent playing table football: sessions, matches, players and stats.",
+        version = "0.1.0"
+    ),
+    servers((url = "/"))
+)]
+pub struct ApiDoc;
+
 pub async fn openapi_json() -> impl Responder {
-    use serde_json::json;
-    let spec = json!({
-        "openapi": "3.0.3",
-        "info": {
-            "title": "tftimer API",
-            "description": "Track time spent playing table football: sessions, matches, players and stats.",
-            "version": "0.1.0"
-        },
-        "servers": [{ "url": "/" }],
-        "paths": {
-            "/sessions": {
-                "post": {
-                    "summary": "Create a session",
-                    "description": "Record that a session started. Duration is optional; set it later with PATCH.",
-                    "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CreateSession" } } } },
-                    "responses": {
-                        "201": {
-                            "description": "Created",
-                            "content": {
-                                "application/json": {
-                                    "schema": {
-                                        "type": "object",
-                                        "properties": {
-                                            "id": { "type": "integer" },
-                                            "started_at": { "type": "string" },
-                                            "duration_s": { "type": "integer" },
-                                            "duration": { "type": "string" },
-                                            "team1": { "type": "array", "items": { "type": "string" } },
-                                            "team2": { "type": "array", "items": { "type": "string" } }
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        "400": { "description": "Bad request (invalid input)" },
-                        "500": { "description": "Internal server error" }
-                    }
-                },
-                "get": {
-                    "summary": "List sessions",
-                    "responses": {
-                        "200": {
-                            "description": "List of sessions",
-                            "content": {
-                                "application/json": {
-                                    "schema": {
-                                        "type": "array",
-                                        "items": { "$ref": "#/components/schemas/Session" }
-                                    }
-                                }
-                            }
-                        },
-                        "500": { "description": "Internal server error" }
-                    }
-                }
-            },
-            "/sessions/{id}": {
-                "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
-                "get": {
-                    "summary": "Show a session (with its matches)",
-                    "responses": {
-                        "200": {
-                            "description": "Session",
-                            "content": {
-                                "application/json": {
-                                    "schema": {
-                                        "type": "object",
-                                        "properties": {
-                                            "session": { "$ref": "#/components/schemas/Session" },
-                                            "matches": {
-                                                "type": "array",
-                                                "items": { "$ref": "#/components/schemas/Match" }
-                                            },
-                                            "match_count": { "type": "integer", "description": "Number of matches in the session" },
-                                            "avg_match_s": { "type": "integer", "description": "Average match length in seconds (session duration / match count)" },
-                                            "avg_match_time": { "type": "string", "description": "Average match length, human-readable" }
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        "404": { "description": "Not found" },
-                        "500": { "description": "Internal server error" }
-                    }
-                },
-                "patch": {
-                    "summary": "Set the session duration (when the session is done); auto-computed from started_at if omitted",
-                    "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UpdateSession" } } } },
-                    "responses": {
-                        "200": {
-                            "description": "Updated",
-                            "content": {
-                                "application/json": {
-                                    "schema": {
-                                        "type": "object",
-                                        "properties": {
-                                            "id": { "type": "integer" },
-                                            "duration_s": { "type": "integer" },
-                                            "duration": { "type": "string" }
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        "404": { "description": "Not found" },
-                        "400": { "description": "Bad request (invalid duration)" },
-                        "500": { "description": "Internal server error" }
-                    }
-                }
-            },
-            "/sessions/{id}/matches": {
-                "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
-                "post": {
-                    "summary": "Add a match result to a session",
-                    "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CreateMatch" } } } },
-                    "responses": {
-                        "201": {
-                            "description": "Created",
-                            "content": {
-                                "application/json": {
-                                    "schema": {
-                                        "type": "object",
-                                        "properties": {
-                                            "id": { "type": "integer" },
-                                            "session_id": { "type": "integer" },
-                                            "team1": { "type": "array", "items": { "type": "string" } },
-                                            "team2": { "type": "array", "items": { "type": "string" } },
-                                            "score": { "$ref": "#/components/schemas/MatchScore" },
-                                            "winner": { "type": "integer" }
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        "404": { "description": "Session not found" },
-                        "500": { "description": "Internal server error" }
-                    }
-                }
-            },
-            "/players": {
-                "get": {
-                    "summary": "List players",
-                    "responses": {
-                        "200": {
-                            "description": "List of players",
-                            "content": {
-                                "application/json": {
-                                    "schema": {
-                                        "type": "array",
-                                        "items": { "$ref": "#/components/schemas/Player" }
-                                    }
-                                }
-                            }
-                        },
-                        "500": { "description": "Internal server error" }
-                    }
-                }
-            },
-            "/stats": {
-                "get": {
-                    "summary": "Per-player leaderboard",
-                    "parameters": [
-                        { "name": "player", "in": "query", "required": false, "schema": { "type": "string" }, "description": "Filter by player name" },
-                        { "name": "range", "in": "query", "required": false, "schema": { "type": "string", "example": "this-month" }, "description": "Date range filter (e.g., 'this-month', 'this-year', 'past-30', '2026-01-01..2026-03-31')" },
-                        { "name": "by", "in": "query", "required": false, "schema": { "type": "string", "enum": ["wins", "time"], "default": "wins" }, "description": "Sort by: 'wins' or 'time'" }
-                    ],
-                    "responses": {
-                        "200": {
-                            "description": "Leaderboard",
-                            "content": {
-                                "application/json": {
-                                    "schema": {
-                                        "type": "object",
-                                        "properties": {
-                                            "range": { "type": "string" },
-                                            "count": { "type": "integer" },
-                                            "players": {
-                                                "type": "array",
-                                                "items": {
-                                                    "type": "object",
-                                                    "properties": {
-                                                        "player": { "$ref": "#/components/schemas/Player" },
-                                                        "sessions": { "type": "integer" },
-                                                        "total_s": { "type": "integer" },
-                                                        "play_time": { "type": "string" },
-                                                        "matches": { "type": "integer" },
-                                                        "wins": { "type": "integer" },
-                                                        "losses": { "type": "integer" },
-                                                        "draws": { "type": "integer" },
-                                                        "win_pct": { "type": "string" }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        "500": { "description": "Internal server error" }
-                    }
-                }
-            },
-            "/stats/global": {
-                "get": {
-                    "summary": "Overall aggregate stats",
-                    "parameters": [
-                        { "name": "range", "in": "query", "required": false, "schema": { "type": "string", "example": "this-month" }, "description": "Date range filter" }
-                    ],
-                    "responses": {
-                        "200": {
-                            "description": "Global stats",
-                            "content": {
-                                "application/json": {
-                                    "schema": {
-                                        "type": "object",
-                                        "properties": {
-                                            "range": { "type": "string" },
-                                            "sessions": { "type": "integer" },
-                                            "matches": { "type": "integer" },
-                                            "players": { "type": "integer" },
-                                            "total_play_s": { "type": "integer" },
-                                            "total_play_time": { "type": "string" },
-                                            "avg_session_s": { "type": "integer" },
-                                            "avg_session_time": { "type": "string" },
-                                            "avg_match_s": { "type": "integer" },
-                                            "avg_match_time": { "type": "string" },
-                                            "longest_session_s": { "type": "integer" },
-                                            "longest_session_time": { "type": "string" }
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        "500": { "description": "Internal server error" }
-                    }
-                }
-            }
-        },
-        "components": {
-            "schemas": {
-                "CreateSession": {
-                    "type": "object",
-                    "required": ["team1", "team2"],
-                    "properties": {
-                        "team1": { "type": "array", "items": { "type": "string" }, "description": "Team 1 player names (at least one)" },
-                        "team2": { "type": "array", "items": { "type": "string" }, "description": "Team 2 player names (at least one)" },
-                        "duration": { "type": "string", "description": "e.g. '45m', '1h30m', '90' (minutes). Optional." },
-                        "started_at": { "type": "string", "description": "'YYYY-MM-DD HH:MM:SS'. Optional, defaults to now." }
-                    }
-                },
-                "UpdateSession": {
-                    "type": "object",
-                    "properties": { "duration": { "type": "string", "description": "Optional duration, e.g. '70m', '1h30m', '90' (minutes). If omitted or empty, the server computes now - started_at, floored to whole minutes." } }
-                },
-                "CreateMatch": {
-                    "type": "object",
-                    "required": [],
-                    "properties": {
-                        "team1": { "type": "array", "items": { "type": "string" }, "description": "Team 1 player names. If empty, uses session defaults." },
-                        "team2": { "type": "array", "items": { "type": "string" }, "description": "Team 2 player names. If empty, uses session defaults." },
-                        "score": { "$ref": "#/components/schemas/MatchScore", "description": "Optional score, e.g. { \"team1\": 5, \"team2\": 3 }." },
-                        "winner": { "type": "integer", "enum": [1, 2], "description": "Winning team: 1, 2, or omitted for a draw/unknown." }
-                    }
-                },
-                "MatchScore": {
-                    "type": "object",
-                    "properties": {
-                        "team1": { "type": "integer" },
-                        "team2": { "type": "integer" }
-                    }
-                },
-                "Player": {
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "integer" },
-                        "name": { "type": "string" }
-                    }
-                },
-                "Session": {
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "integer" },
-                        "started_at": { "type": "string" },
-                        "duration_s": { "type": "integer" },
-                        "duration": { "type": "string" },
-                        "team1": { "type": "array", "items": { "$ref": "#/components/schemas/Player" } },
-                        "team2": { "type": "array", "items": { "$ref": "#/components/schemas/Player" } }
-                    }
-                },
-                "Match": {
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "integer" },
-                        "session_id": { "type": "integer" },
-                        "team1": { "type": "array", "items": { "$ref": "#/components/schemas/Player" } },
-                        "team2": { "type": "array", "items": { "$ref": "#/components/schemas/Player" } },
-                        "score": { "$ref": "#/components/schemas/MatchScore" },
-                        "winner": { "type": "integer" }
-                    }
-                }
-            }
-        }
-    });
-    HttpResponse::Ok().content_type("application/json").body(spec.to_string())
+    HttpResponse::Ok()
+        .content_type("application/json")
+        .body(ApiDoc::openapi().to_json().unwrap())
 }
+
+
 
 /// Serve a Swagger UI page (assets loaded from CDN) pointed at /openapi.json.
 pub async fn swagger_ui() -> impl Responder {
