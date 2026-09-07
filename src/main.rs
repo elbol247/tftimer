@@ -41,6 +41,7 @@ async fn main() -> std::io::Result<()> {
             .route("/players", web::get().to(handlers::list_players))
             .route("/stats", web::get().to(handlers::player_stats))
             .route("/stats/global", web::get().to(handlers::global_stats))
+            .route("/stats/teams", web::get().to(handlers::team_stats_handler))
             .route("/openapi.json", web::get().to(handlers::openapi_json))
             .route("/swagger-ui", web::get().to(handlers::swagger_ui))
     })
@@ -61,6 +62,50 @@ mod test_db {
         if let Some(s) = session {
             println!("  team1: {} players", s.team1.len());
             println!("  team2: {} players", s.team2.len());
+        }
+    }
+
+    #[test]
+    fn test_team_stats() {
+        let conn = crate::db::open("tftimer.db").unwrap();
+        let stats = models::team_stats(&conn, None).unwrap();
+        println!("\nTeam Stats:");
+        for s in &stats {
+            println!("  Team: {} - Wins: {}, Losses: {}, Draws: {}, Win%: {:.0}%", 
+                     s.team_name, s.wins, s.losses, s.draws, s.win_pct * 100.0);
+        }
+        assert!(stats.len() > 0, "Should have at least one team");
+    }
+
+
+    #[test]
+    fn test_session_team_stats() {
+        let conn = crate::db::open("tftimer.db").unwrap();
+        let stats = models::team_stats(&conn, Some(1)).unwrap();
+        println!("\nSession 1 Team Stats:");
+        for s in &stats {
+            println!("  Team: {} - Wins: {}, Losses: {}, Draws: {}", 
+                     s.team_name, s.wins, s.losses, s.draws);
+        }
+    }
+
+
+    #[test]
+    fn test_min_matches_filter() {
+        let conn = crate::db::open("tftimer.db").unwrap();
+        let all_stats = models::team_stats(&conn, None).unwrap();
+        let filtered_stats: Vec<_> = all_stats
+            .clone()
+            .into_iter()
+            .filter(|s| s.matches >= 5)
+            .collect();
+        
+        // Should have fewer teams when filtering
+        assert!(filtered_stats.len() <= all_stats.len());
+        
+        // All filtered teams should have at least 5 matches
+        for s in &filtered_stats {
+            assert!(s.matches >= 5, "Team {} has {} matches, expected >= 5", s.team_name, s.matches);
         }
     }
 }

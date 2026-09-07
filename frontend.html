@@ -347,29 +347,62 @@
     <!-- Stats -->
     <div id="stats" class="hidden">
         <div class="card">
-            <h2>Player Statistics</h2>
-            <div class="form-row">
-                <div>
-                    <label>Range</label>
-                    <select id="stats-range">
-                        <option value="">All Time</option>
-                        <option value="this-month">This Month</option>
-                        <option value="this-year">This Year</option>
-                        <option value="past-30">Last 30 Days</option>
-                        <option value="past-7">Last 7 Days</option>
-                    </select>
-                </div>
-                <div>
-                    <label>Sort By</label>
-                    <select id="stats-sort">
-                        <option value="wins">Wins</option>
-                        <option value="time">Play Time</option>
-                    </select>
-                </div>
-                <button onclick="app.loadStats()" class="primary">Refresh</button>
+            <!-- Stats Sub-tabs -->
+            <div style="border-bottom: 2px solid #e0e0e0; margin-bottom: 20px;">
+                <button onclick="app.switchStatsTab('player')" id="stats-tab-player" class="session-tab active">Player Statistics</button>
+                <button onclick="app.switchStatsTab('team')" id="stats-tab-team" class="session-tab">Team Statistics</button>
             </div>
-            <div id="stats-error" class="error hidden"></div>
-            <div id="stats-content"></div>
+            
+            <!-- Player Statistics Tab Content -->
+            <div id="stats-player-content">
+                <h2>Player Statistics</h2>
+                <div class="form-row">
+                    <div>
+                        <label>Range</label>
+                        <select id="stats-range">
+                            <option value="">All Time</option>
+                            <option value="this-month">This Month</option>
+                            <option value="this-year">This Year</option>
+                            <option value="past-30">Last 30 Days</option>
+                            <option value="past-7">Last 7 Days</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label>Sort By</label>
+                        <select id="stats-sort">
+                            <option value="wins">Wins</option>
+                            <option value="time">Play Time</option>
+                        </select>
+                    </div>
+                    <button onclick="app.loadStats()" class="primary">Refresh</button>
+                </div>
+                <div id="stats-error" class="error hidden"></div>
+                <div id="stats-content"></div>
+            </div>
+            
+            <!-- Team Statistics Tab Content -->
+            <div id="stats-team-content" class="hidden">
+                <h2>Team Statistics</h2>
+                <div class="form-row">
+                    <div>
+                        <label>Range</label>
+                        <select id="team-stats-range">
+                            <option value="">All Time</option>
+                            <option value="this-month">This Month</option>
+                            <option value="this-year">This Year</option>
+                            <option value="past-30">Last 30 Days</option>
+                            <option value="past-7">Last 7 Days</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label>Min Matches</label>
+                        <input type="number" id="team-min-matches" value="0" min="0" style="width: 80px;">
+                    </div>
+                    <button onclick="app.loadTeamStats()" class="primary">Refresh</button>
+                </div>
+                <div id="team-stats-error" class="error hidden"></div>
+                <div id="team-stats-content"></div>
+            </div>
         </div>
     </div>
 
@@ -405,7 +438,10 @@
             this.currentView = view;
             
             if (view === 'sessions') this.loadSessions();
-            if (view === 'stats') this.loadStats();
+            if (view === 'stats') {
+                this.loadStats();
+                this.loadTeamStats();
+            }
             if (view === 'global') this.loadGlobalStats();
         },
         
@@ -736,6 +772,25 @@
             }
         },
         
+        switchStatsTab(tabName) {
+            const playerTab = document.getElementById('stats-tab-player');
+            const teamTab = document.getElementById('stats-tab-team');
+            const playerContent = document.getElementById('stats-player-content');
+            const teamContent = document.getElementById('stats-team-content');
+            
+            if (tabName === 'player') {
+                playerTab.classList.add('active');
+                teamTab.classList.remove('active');
+                playerContent.classList.remove('hidden');
+                teamContent.classList.add('hidden');
+            } else {
+                playerTab.classList.remove('active');
+                teamTab.classList.add('active');
+                playerContent.classList.add('hidden');
+                teamContent.classList.remove('hidden');
+            }
+        },
+        
         async addMatch(e) {
             e.preventDefault();
             
@@ -978,6 +1033,85 @@
                 <td style="color: #dc3545;">${p.losses}</td>
                 <td>${p.draws}</td>
                 <td>${p.win_pct}%</td>
+            </tr>`;
+        },
+        
+        async loadTeamStats() {
+            const range = document.getElementById('team-stats-range').value;
+            const minMatches = parseInt(document.getElementById('team-min-matches').value) || 0;
+            
+            let url = '/stats/teams';
+            const params = new URLSearchParams();
+            if (range) params.append('range', range);
+            if (minMatches > 0) params.append('min_matches', minMatches.toString());
+            const qs = params.toString();
+            if (qs) url += '?' + qs;
+            
+            try {
+                const res = await fetch(url);
+                const data = await res.json();
+                
+                if (!res.ok) {
+                    this.showError('team-stats-error', data.error || 'Failed to load team stats');
+                    return;
+                }
+                
+                this.renderTeamStats(data);
+            } catch (err) {
+                console.error('Failed to load team stats:', err);
+                document.getElementById('team-stats-error').textContent = err.message;
+                document.getElementById('team-stats-error').classList.remove('hidden');
+            }
+        },
+        
+        renderTeamStats(data) {
+            document.getElementById('team-stats-error').classList.add('hidden');
+            
+            let html = '';
+            if (data.range) {
+                html += `<p style="color: #666; margin-bottom: 15px;">Showing: ${data.range}</p>`;
+            }
+            
+            if (data.teams.length === 0) {
+                html += '<p>No team stats available for the selected criteria.</p>';
+            } else {
+                html += `
+                    <table class="player-stats-table">
+                        <thead>
+                            <tr>
+                                <th>Team</th>
+                                <th>Matches</th>
+                                <th>Wins</th>
+                                <th>Losses</th>
+                                <th>Draws</th>
+                                <th>Win %</th>
+                                <th>Score For</th>
+                                <th>Score Against</th>
+                                <th>Diff</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${data.teams.map(t => this.renderTeamStat(t)).join('')}
+                        </tbody>
+                    </table>
+                `;
+            }
+            
+            document.getElementById('team-stats-content').innerHTML = html;
+        },
+        
+        renderTeamStat(t) {
+            const winPct = t.win_pct === '-' ? '-' : t.win_pct + '%';
+            return `<tr>
+                <td style="font-weight: 500;">${t.team_name}</td>
+                <td>${t.matches}</td>
+                <td style="color: #28a745;">${t.wins}</td>
+                <td style="color: #dc3545;">${t.losses}</td>
+                <td>${t.draws}</td>
+                <td>${winPct}</td>
+                <td>${t.total_score_for}</td>
+                <td>${t.total_score_against}</td>
+                <td style="font-weight: 500; ${t.score_diff > 0 ? 'color: #28a745;' : t.score_diff < 0 ? 'color: #dc3545;' : ''}">${t.score_diff > 0 ? '+' : ''}${t.score_diff}</td>
             </tr>`;
         },
         

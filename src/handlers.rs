@@ -190,6 +190,8 @@ pub struct StatsQuery {
     pub range: Option<String>,
     #[serde(default)]
     pub by: Option<String>,
+    #[serde(default)]
+    pub min_matches: Option<i64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -259,6 +261,27 @@ pub struct GlobalStatsResponse {
     pub avg_match_time: String,
     pub longest_session_s: i64,
     pub longest_session_time: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TeamStatRow {
+    pub team_id: i64,
+    pub team_name: String,
+    pub matches: i64,
+    pub wins: i64,
+    pub losses: i64,
+    pub draws: i64,
+    pub win_pct: String,
+    pub total_score_for: i64,
+    pub total_score_against: i64,
+    pub score_diff: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TeamStatsResponse {
+    pub range: String,
+    pub count: usize,
+    pub teams: Vec<TeamStatRow>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -665,18 +688,89 @@ pub async fn global_stats(query: web::Query<StatsQuery>) -> impl Responder {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/stats/teams",
+    params(StatsQuery),
+    responses(
+        (status = 200, description = "Team leaderboard", body = TeamStatsResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder {
+    let range = resolve_range(query.range.as_deref().unwrap_or(""));
+    let min_matches = query.min_matches.unwrap_or(0);
+    let conn = connect();
+    
+    // If a range is specified, we need to get matches within that range
+    // For now, we'll ignore the range for team stats (could be added later)
+    let stats = match models_team_stats(&conn, None) {
+        Ok(s) => s,
+        Err(e) => {
+            return HttpResponse::InternalServerError().json(serde_json::json!({
+                "error": format!("Failed to compute team stats: {e}")
+            }))
+        }
+    };
+    
+    // Filter teams by minimum matches
+    let stats: Vec<TeamStat> = stats
+        .into_iter()
+        .filter(|s| s.matches >= min_matches)
+        .collect();
+    
+    // If range is specified, we could filter here by checking match dates
+    // For now, just return all teams
+    
+    let rows: Vec<TeamStatRow> = stats
+        .into_iter()
+        .map(|s| {
+            let decided = s.wins + s.losses + s.draws;
+            let win_pct = if decided > 0 {
+                format!("{:.0}", s.win_pct * 100.0)
+            } else {
+                "-".to_string()
+            };
+            TeamStatRow {
+                team_id: s.team_id,
+                team_name: s.team_name,
+                matches: s.matches,
+                wins: s.wins,
+                losses: s.losses,
+                draws: s.draws,
+                win_pct,
+                total_score_for: s.total_score_for,
+                total_score_against: s.total_score_against,
+                score_diff: s.score_diff,
+            }
+        })
+        .collect();
+
+    let label = range
+        .as_ref()
+        .map(|(f, t)| format!("{f} .. {t}"))
+        .unwrap_or_default();
+
+    HttpResponse::Ok().json(TeamStatsResponse {
+        range: label,
+        count: rows.len(),
+        teams: rows,
+    })
+}
+
 /// OpenAPI 3.0 document, generated from the handler/path annotations below.
 #[derive(OpenApi)]
 #[openapi(
     paths(
         create_session, update_session, list_sessions, get_session,
-        create_match, list_players, player_stats, global_stats,
+        create_match, list_players, player_stats, global_stats, team_stats_handler,
     ),
     components(schemas(
         CreateSession, UpdateSession, CreateMatch, MatchScore, Player,
         SessionView, MatchView, SessionDetail, CreateSessionResponse,
         UpdateSessionResponse, CreateMatchResponse, PlayerStatRow,
         PlayerStatsResponse, GlobalStatsResponse, ErrorResponse,
+        TeamStat, TeamStatRow, TeamStatsResponse,
     )),
     info(
         title = "tftimer API",
@@ -743,3 +837,7 @@ fn models_global_stats(c: &Connection, r: Option<(String, String)>) -> rusqlite:
     crate::models::global_stats(c, r)
 }
 
+
+fn models_team_stats(c: &Connection, s: Option<i64>) -> rusqlite::Result<Vec<TeamStat>> {
+    crate::models::team_stats(c, s)
+}

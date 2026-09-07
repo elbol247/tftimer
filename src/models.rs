@@ -489,3 +489,200 @@ pub fn global_stats(
     };
     Ok(row)
 }
+
+/// Team leaderboard entry.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct TeamStat {
+    pub team_id: i64,
+    pub team_name: String,
+    pub matches: i64,
+    pub wins: i64,
+    pub losses: i64,
+    pub draws: i64,
+    pub win_pct: f64,
+    pub total_score_for: i64,
+    pub total_score_against: i64,
+    pub score_diff: i64,
+}
+
+/// Compute team statistics for all team pairings in a session or globally.
+///
+/// A "team" is defined by the combination of players who play together.
+/// If Alice and Bob play together on multiple matches, they form one team.
+/// If Alice plays with different partners, each partnership is tracked separately.
+///
+/// If `session_id` is `Some`, only matches from that session are considered.
+/// If `session_id` is `None`, all matches across all sessions are aggregated.
+pub fn team_stats(
+    conn: &rusqlite::Connection,
+    session_id: Option<i64>,
+) -> Result<Vec<TeamStat>> {
+    // We need to aggregate by actual player pairings, not by team number (1 or 2)
+    // A team is defined by the set of players who play together (order doesn't matter).
+    // For matches with 2 players per team, we create a team identifier from player IDs.
+    // The key insight: we must sort/normalize player IDs so (1,2) and (2,1) are the same team.
+    
+    let sql = if let Some(_sid) = session_id {
+        r#"WITH match_team_players AS (
+          -- For each match and team, get sorted player IDs as a team identifier
+          SELECT
+            m.id AS match_id,
+            mp.team,
+            -- Sort player IDs so (1,2) and (2,1) produce the same key
+            (
+              SELECT GROUP_CONCAT(player_id, ',')
+              FROM (
+                SELECT mp2.player_id
+                FROM match_players mp2
+                WHERE mp2.match_id = m.id AND mp2.team = mp.team
+                ORDER BY mp2.player_id
+              )
+            ) AS team_players
+          FROM matches m
+          JOIN match_players mp ON m.id = mp.match_id
+          WHERE m.session_id = ?1
+          GROUP BY m.id, mp.team
+        ),
+        team_match_stats AS (
+          SELECT
+            mtp.team_players,
+            COUNT(DISTINCT m.id) AS matches,
+            SUM(CASE WHEN m.winner = mtp.team THEN 1 ELSE 0 END) AS wins,
+            SUM(CASE WHEN m.winner IS NOT NULL AND m.winner <> mtp.team THEN 1 ELSE 0 END) AS losses,
+            SUM(CASE WHEN m.winner IS NULL THEN 1 ELSE 0 END) AS draws,
+            COALESCE(SUM(CASE WHEN mtp.team = 1 THEN m.team1_score ELSE m.team2_score END), 0) AS score_for,
+            COALESCE(SUM(CASE WHEN mtp.team = 1 THEN m.team2_score ELSE m.team1_score END), 0) AS score_against
+          FROM matches m
+          JOIN match_team_players mtp ON m.id = mtp.match_id
+          WHERE m.session_id = ?1
+          GROUP BY mtp.team_players
+        )
+        SELECT
+          row_number() OVER (ORDER BY wins DESC) AS team_id,
+          team_players,
+          matches,
+          wins,
+          losses,
+          draws,
+          CASE WHEN (wins + losses + draws) > 0
+            THEN CAST(wins AS FLOAT) / (wins + losses + draws)
+            ELSE 0.0 END AS win_pct,
+          score_for,
+          score_against,
+          score_for - score_against AS score_diff
+        FROM team_match_stats
+        ORDER BY win_pct DESC, score_diff DESC"#
+
+    } else {
+        r#"WITH match_team_players AS (
+          -- For each match and team, get sorted player IDs as a team identifier
+          SELECT
+            m.id AS match_id,
+            mp.team,
+            -- Sort player IDs so (1,2) and (2,1) produce the same key
+            (
+              SELECT GROUP_CONCAT(player_id, ',')
+              FROM (
+                SELECT mp2.player_id
+                FROM match_players mp2
+                WHERE mp2.match_id = m.id AND mp2.team = mp.team
+                ORDER BY mp2.player_id
+              )
+            ) AS team_players
+          FROM matches m
+          JOIN match_players mp ON m.id = mp.match_id
+          GROUP BY m.id, mp.team
+        ),
+        team_match_stats AS (
+          SELECT
+            mtp.team_players,
+            COUNT(DISTINCT m.id) AS matches,
+            SUM(CASE WHEN m.winner = mtp.team THEN 1 ELSE 0 END) AS wins,
+            SUM(CASE WHEN m.winner IS NOT NULL AND m.winner <> mtp.team THEN 1 ELSE 0 END) AS losses,
+            SUM(CASE WHEN m.winner IS NULL THEN 1 ELSE 0 END) AS draws,
+            COALESCE(SUM(CASE WHEN mtp.team = 1 THEN m.team1_score ELSE m.team2_score END), 0) AS score_for,
+            COALESCE(SUM(CASE WHEN mtp.team = 1 THEN m.team2_score ELSE m.team1_score END), 0) AS score_against
+          FROM matches m
+          JOIN match_team_players mtp ON m.id = mtp.match_id
+          GROUP BY mtp.team_players
+        )
+        SELECT
+          row_number() OVER (ORDER BY wins DESC) AS team_id,
+          team_players,
+          matches,
+          wins,
+          losses,
+          draws,
+          CASE WHEN (wins + losses + draws) > 0
+            THEN CAST(wins AS FLOAT) / (wins + losses + draws)
+            ELSE 0.0 END AS win_pct,
+          score_for,
+          score_against,
+          score_for - score_against AS score_diff
+        FROM team_match_stats
+        ORDER BY win_pct DESC, score_diff DESC"#
+    };
+
+    let mut stmt = conn.prepare(sql)?;
+    let params: Vec<rusqlite::types::Value> = if let Some(sid) = session_id {
+        vec![rusqlite::types::Value::Integer(sid)]
+    } else {
+        Vec::new()
+    };
+
+    // We need to fetch player names for each team
+    let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
+        Ok((
+            row.get::<_, i64>(0)?,  // team_id
+            row.get::<_, String>(1)?,  // team_players (comma-separated IDs)
+            row.get::<_, i64>(2)?,  // matches
+            row.get::<_, i64>(3)?,  // wins
+            row.get::<_, i64>(4)?,  // losses
+            row.get::<_, i64>(5)?,  // draws
+            row.get::<_, f64>(6)?,  // win_pct
+            row.get::<_, i64>(7)?,  // score_for
+            row.get::<_, i64>(8)?,  // score_against
+            row.get::<_, i64>(9)?,  // score_diff
+        ))
+    })?;
+    
+    // Now fetch player names for each team
+    let mut result = Vec::new();
+    for row in rows {
+        let (team_id, team_players, matches, wins, losses, draws, win_pct, score_for, score_against, score_diff) = row?;
+        
+        // Parse player IDs and fetch names
+        let player_ids: Vec<i64> = team_players
+            .split(',')
+            .filter_map(|s| s.parse::<i64>().ok())
+            .collect();
+        
+        let player_names: Vec<String> = player_ids
+            .iter()
+            .map(|&pid| {
+                conn.query_row(
+                    "SELECT name FROM players WHERE id = ?1",
+                    [pid],
+                    |r| r.get::<_, String>(0),
+                ).unwrap_or_default()
+            })
+            .collect();
+        
+        let team_name = player_names.join(" + ");
+        
+        result.push(TeamStat {
+            team_id,
+            team_name,
+            matches,
+            wins,
+            losses,
+            draws,
+            win_pct,
+            total_score_for: score_for,
+            total_score_against: score_against,
+            score_diff,
+        });
+    }
+    
+    Ok(result)
+}
