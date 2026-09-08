@@ -9,5 +9,8 @@
 # Auto-snapshots taken by src/db.rs before opening/migrating tftimer.db
 *.db.bak.*
 
+# Runtime data directories (stable/dev database + frontend copies)
+/data/
+
 # OS / editor cruft
 .DS_Store

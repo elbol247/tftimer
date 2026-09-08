@@ -13,10 +13,16 @@ use crate::models::{
     player_full_stats, resolve_range,
 };
 
-const DB_PATH: &str = "tftimer.db";
+/// Resolve the SQLite database path.
+///
+/// Honors `TFTIMER_DB` so a stable deployment and a dev instance can each use
+/// their own database file instead of the shared `tftimer.db` in the cwd.
+fn db_path() -> String {
+    std::env::var("TFTIMER_DB").unwrap_or_else(|_| "tftimer.db".to_string())
+}
 
 fn connect() -> Connection {
-    crate::db::open(DB_PATH).expect("open database")
+    crate::db::open(&db_path()).expect("open database")
 }
 
 /// Parse "1h30m" / "45m" / "90" (minutes) / "3600s" into seconds.

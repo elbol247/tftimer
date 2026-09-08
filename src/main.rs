@@ -20,7 +20,9 @@ async fn main() -> std::io::Result<()> {
         App::new()
             // Serve the frontend HTML
             .route("/", web::get().to(|| async {
-                match fs::read_to_string("frontend.html") {
+                let frontend = std::env::var("TFTIMER_FRONTEND")
+                    .unwrap_or_else(|_| "frontend.html".to_string());
+                match fs::read_to_string(&frontend) {
                     Ok(content) => HttpResponse::Ok()
                         .content_type("text/html; charset=utf-8")
                         .insert_header(("Cache-Control", "no-store"))
