@@ -202,6 +202,7 @@ pub struct StatsQuery {
     pub player: Option<String>,
     #[serde(default)]
     pub range: Option<String>,
+    /// Sort order for the leaderboard: `wins` (default), `elo`, or `time`.
     #[serde(default)]
     pub by: Option<String>,
     #[serde(default)]
@@ -655,21 +656,37 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
     };
 
     let by = query.by.as_deref().unwrap_or("wins");
-    if by == "time" {
-        stats.sort_by(|a, b| {
-            b.total_s
-                .cmp(&a.total_s)
-                .then_with(|| a.player.name.cmp(&b.player.name))
-        });
-    }
 
-    // Get current ratings for all players
+    // Get current ratings for all players (needed for the "elo" sort order).
     let current_ratings = crate::elo::get_elo_ratings(&conn).unwrap_or_default();
     let rating_map: std::collections::HashMap<i64, f64> = current_ratings
         .iter()
         .map(|r| (r.player.id, r.rating))
         .collect();
-    
+
+    match by {
+        "time" => stats.sort_by(|a, b| {
+            b.total_s
+                .cmp(&a.total_s)
+                .then_with(|| a.player.name.cmp(&b.player.name))
+        }),
+        "elo" => stats.sort_by(|a, b| {
+            let ra = rating_map.get(&a.player.id).copied();
+            let rb = rating_map.get(&b.player.id).copied();
+            // Descending by rating; players without a rating sort last.
+            match (ra, rb) {
+                (Some(x), Some(y)) => y
+                    .partial_cmp(&x)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.player.name.cmp(&b.player.name)),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.player.name.cmp(&b.player.name),
+            }
+        }),
+        _ => {} // "wins" (default): keep the SQL ordering
+    }
+
     let rows: Vec<PlayerStatRow> = stats
         .into_iter()
         .filter(|s| s.total_s > 0 || s.matches > 0)
