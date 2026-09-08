@@ -970,17 +970,20 @@
 
             let scoreHtml = '';
             if (match.score && match.score.team1 !== null && match.score.team2 !== null) {
-                scoreHtml = `<div class="score">
-                    <span class="team-score">${match.team1.map(nameWithRating).join(', ')}: ${match.score.team1}</span>
-                    <span class="team-score">${match.score.team2} : ${match.team2.map(nameWithRating).join(', ')}</span>
+                scoreHtml = `<div style="font-size: 24px; font-weight: bold; color: #333; margin: 10px 0; text-align: center;">
+                    <span style="color: #1976d2;">${match.score.team1}</span>
+                    <span style="color: #999; margin: 0 15px;">-</span>
+                    <span style="color: #d32f2f;">${match.score.team2}</span>
                 </div>`;
             }
 
             let winnerHtml = '';
             if (match.winner) {
-                winnerHtml = `<span style="color: #28a745; font-weight: bold;">🏆 Team ${match.winner} wins!</span>`;
+                winnerHtml = `<div style="color: #28a745; font-weight: bold; font-size: 14px; margin: 8px 0;">
+                    <span style="margin-right: 8px;">🏆</span> Team ${match.winner} wins!
+                </div>`;
             } else {
-                winnerHtml = '<span style="color: #6c757d;">🤝 Draw</span>';
+                winnerHtml = '<div style="color: #6c757d; font-size: 14px; margin: 8px 0;">🤝 Draw</div>';
             }
 
             // Compact ratings summary: team averages + win probability
@@ -992,28 +995,35 @@
                 const t2Avg = t2Ratings.reduce((a, b) => a + b, 0) / t2Ratings.length;
                 const diff = t1Avg - t2Avg;
                 const winProb = 100 / (1 + Math.pow(10, -diff / 400));
-                ratingSummary = `<div style="margin-top: 8px; padding: 6px 8px; background: #f1f8ff; border-radius: 4px; font-size: 12px; color: #555;">
-                    <span style="color: #1976d2; font-weight: 500;">Team 1 avg ${t1Avg.toFixed(2)}</span>
-                    &nbsp;·&nbsp;
-                    <span style="color: #d32f2f; font-weight: 500;">Team 2 avg ${t2Avg.toFixed(2)}</span>
-                    &nbsp;·&nbsp;
-                    🏆 Team 1 win ${winProb.toFixed(1)}%
+                ratingSummary = `<div style="margin-top: 12px; padding: 8px 12px; background: #f5f5f5; border-radius: 6px; font-size: 13px; color: #555;">
+                    <span style="color: #1976d2; font-weight: 500;">Team 1 avg: ${t1Avg.toFixed(2)}</span>
+                    <span style="color: #999; margin: 0 8px;">|</span>
+                    <span style="color: #d32f2f; font-weight: 500;">Team 2 avg: ${t2Avg.toFixed(2)}</span>
+                    <span style="color: #999; margin: 0 8px;">|</span>
+                    🎯 Team 1 win: ${winProb.toFixed(1)}%
                 </div>`;
             }
 
-            return `<div class="match-item">
-                <div style="display: flex; justify-content: space-between; align-items: center;">
+            return `<div class="match-item" style="padding: 16px; border-left: 4px solid #1976d2; border-right: 4px solid #d32f2f;">
+                <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; gap: 10px;">
                     <div style="flex: 1;">
-                        <div style="font-weight: 500; color: #333; margin-bottom: 8px;">
-                            ${match.team1.map(nameWithRating).join(', ')} <span style="color: #999;">vs</span> ${match.team2.map(nameWithRating).join(', ')}
-                        </div>
-                        <div style="display: flex; gap: 15px; align-items: center;">
-                            ${scoreHtml}
-                        </div>
-                        ${ratingSummary}
-                        <div style="font-size: 12px; margin-top: 6px;">${winnerHtml} <span style="color: #999; margin-left: 10px;">Match #${match.id}</span></div>
+                        <div style="font-size: 12px; color: #999; margin-bottom: 4px; font-weight: 500;">🟦 Team 1</div>
+                        <div style="color: #333; font-size: 14px;">${match.team1.map(nameWithRating).join(', ')}</div>
+                    </div>
+                    <div style="flex: 1; text-align: right;">
+                        <div style="font-size: 12px; color: #999; margin-bottom: 4px; font-weight: 500;">🟥 Team 2</div>
+                        <div style="color: #333; font-size: 14px;">${match.team2.map(nameWithRating).join(', ')}</div>
                     </div>
                 </div>
+                
+                <div style="border-top: 1px solid #e0e0e0; border-bottom: 1px solid #e0e0e0; padding: 12px 0; margin: 12px 0; text-align: center;">
+                    ${winnerHtml}
+                    <div style="font-size: 11px; color: #999; margin-top: 4px;">Match #${match.id}</div>
+                </div>
+                
+                ${scoreHtml}
+                
+                ${ratingSummary}
             </div>`;
         },
         
