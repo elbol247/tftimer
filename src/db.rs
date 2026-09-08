@@ -259,24 +259,3 @@ pub fn get_matches_for_session(conn: &Connection, session_id: i64) -> Result<Vec
     
     Ok(matches)
 }
-
-/// Get all match ratings for a player (for their rating history)
-pub fn get_player_rating_history(
-    conn: &Connection,
-    player_id: i64,
-) -> Result<Vec<(i64, f64)>> {
-    let mut stmt = conn.prepare(
-        "SELECT match_id, rating 
-         FROM match_ratings 
-         WHERE player_id = ?1
-         ORDER BY match_id"
-    )?;
-    
-    let history = stmt
-        .query_map([player_id], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
-        })?
-        .collect::<Result<Vec<_>>>()?;
-    
-    Ok(history)
-}

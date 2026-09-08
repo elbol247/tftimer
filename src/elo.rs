@@ -1,24 +1,5 @@
-use crate::models::{MatchRating, MatchRatings};
+use crate::models::{MatchRating, MatchRatings, EloRating, EloStats};
 use rusqlite::{Connection, Result};
-use serde::Serialize;
-
-use utoipa::ToSchema;
-
-/// Current Elo rating for a player
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct EloRating {
-    pub player: crate::models::Player,
-    pub rating: f64,
-    pub matches: u32,
-}
-
-/// Overall Elo statistics for the league
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct EloStats {
-    pub k_factor: f64,
-    pub initial_rating: f64,
-    pub ratings: Vec<EloRating>,
-}
 
 const INITIAL_RATING: f64 = 1200.0;
 const K_FACTOR: f64 = 32.0;
@@ -237,14 +218,6 @@ pub fn get_match_rating_snapshots(conn: &Connection, match_id: i64) -> Result<Ve
             rating,
         })
         .collect())
-}
-
-/// Get rating history for a player
-pub fn get_player_rating_history(
-    conn: &Connection,
-    player_id: i64,
-) -> Result<Vec<(i64, f64)>> {
-    crate::db::get_player_rating_history(conn, player_id)
 }
 
 /// Get all match ratings for a session

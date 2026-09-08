@@ -1,5 +1,4 @@
-use crate::models::{self, Player, Session, Match, TeamStat, GlobalStats};
-use crate::elo::{EloRating, EloStats};
+use crate::models::{self, Player, Session, Match, TeamStat, GlobalStats, EloRating, EloStats};
 use crate::models::{MatchRating, MatchRatings};
 use actix_web::{web, HttpResponse, Responder};
 use chrono::{Local, NaiveDateTime, TimeZone};
