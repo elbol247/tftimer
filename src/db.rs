@@ -89,6 +89,19 @@ fn init_schema(conn: &Connection) -> Result<()> {
             FOREIGN KEY (match_id)  REFERENCES matches(id) ON DELETE CASCADE,
             FOREIGN KEY (player_id) REFERENCES players(id)
         );
+
+        CREATE TABLE IF NOT EXISTS match_ratings (
+            match_id    INTEGER NOT NULL,
+            player_id   INTEGER NOT NULL,
+            rating      REAL NOT NULL,
+            PRIMARY KEY (match_id, player_id),
+            FOREIGN KEY (match_id)  REFERENCES matches(id) ON DELETE CASCADE,
+            FOREIGN KEY (player_id) REFERENCES players(id)
+        );
+        
+        CREATE INDEX IF NOT EXISTS idx_match_ratings_player ON match_ratings(player_id);
+        
+        CREATE INDEX IF NOT EXISTS idx_match_ratings_match ON match_ratings(match_id);
         "#,
     )
 }
@@ -210,4 +223,60 @@ pub fn get_session_teams(
         .collect::<Result<Vec<_>>>()?;
 
     Ok((team1, team2))
+}
+
+/// Get match ratings for a specific match (snapshot of player ratings as of that match)
+pub fn get_match_ratings(conn: &Connection, match_id: i64) -> Result<Vec<(Player, f64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.name, mr.rating 
+         FROM match_ratings mr
+         JOIN players p ON p.id = mr.player_id
+         WHERE mr.match_id = ?1
+         ORDER BY p.id"
+    )?;
+    
+    let ratings = stmt
+        .query_map([match_id], |row| {
+            Ok((
+                Player { id: row.get(0)?, name: row.get(1)? },
+                row.get::<_, f64>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    
+    Ok(ratings)
+}
+
+/// Get all match IDs for a session
+pub fn get_matches_for_session(conn: &Connection, session_id: i64) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM matches WHERE session_id = ?1 ORDER BY id"
+    )?;
+    
+    let matches = stmt
+        .query_map([session_id], |row| row.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>>>()?;
+    
+    Ok(matches)
+}
+
+/// Get all match ratings for a player (for their rating history)
+pub fn get_player_rating_history(
+    conn: &Connection,
+    player_id: i64,
+) -> Result<Vec<(i64, f64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT match_id, rating 
+         FROM match_ratings 
+         WHERE player_id = ?1
+         ORDER BY match_id"
+    )?;
+    
+    let history = stmt
+        .query_map([player_id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    
+    Ok(history)
 }

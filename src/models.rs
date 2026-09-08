@@ -9,6 +9,33 @@ pub struct Player {
     pub name: String,
 }
 
+/// Current Elo rating for a player
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct EloRating {
+    pub player: Player,
+    pub rating: f64,
+    pub matches: u32,
+}
+
+/// Overall Elo statistics for the league
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct EloStats {
+    pub k_factor: f64,
+    pub initial_rating: f64,
+    pub ratings: Vec<EloRating>,
+}
+
+/// Rating snapshot for a single match
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MatchRating {
+    pub match_id: i64,
+    pub player: Player,
+    pub rating: f64,
+}
+
+/// Map of match_id to ratings for that match
+pub type MatchRatings = std::collections::HashMap<i64, Vec<MatchRating>>;
+
 #[derive(Debug, Clone)]
 pub struct Session {
     pub id: i64,

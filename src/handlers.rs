@@ -1,9 +1,18 @@
-use crate::models::*;
+use crate::models::{self, Player, Session, Match, TeamStat, GlobalStats};
+use crate::elo::{EloRating, EloStats};
+use crate::models::{MatchRating, MatchRatings};
 use actix_web::{web, HttpResponse, Responder};
 use chrono::{Local, NaiveDateTime, TimeZone};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, OpenApi, ToSchema};
+
+// Import functions we need from models and db
+use crate::models::{
+    insert_session, session_exists,
+    get_matches_for_session, insert_match,
+    player_full_stats, resolve_range,
+};
 
 const DB_PATH: &str = "tftimer.db";
 
@@ -238,6 +247,7 @@ pub struct PlayerStatRow {
     pub losses: i64,
     pub draws: i64,
     pub win_pct: String,
+    pub elo_rating: Option<f64>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -522,6 +532,37 @@ pub async fn get_session(path: web::Path<i64>) -> impl Responder {
 }
 
 #[utoipa::path(
+    get,
+    path = "/sessions/{session_id}/ratings",
+    params(
+        ("session_id" = i64, Path, description = "Session id")
+    ),
+    responses(
+        (status = 200, description = "Ratings for all matches in session", body = MatchRatings),
+        (status = 404, description = "Session not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn get_session_ratings(path: web::Path<i64>) -> impl Responder {
+    let session_id = path.into_inner();
+    let conn = connect();
+    
+    // Verify session exists
+    if !crate::db::session_exists(&conn, session_id).unwrap_or(false) {
+        return HttpResponse::NotFound().json(serde_json::json!({
+            "error": format!("Session #{session_id} not found.")
+        }));
+    }
+    
+    match crate::elo::get_match_ratings_for_session(&conn, session_id) {
+        Ok(ratings) => HttpResponse::Ok().json(ratings),
+        Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
+            "error": format!("Failed to get match ratings: {e}")
+        })),
+    }
+}
+
+#[utoipa::path(
     post,
     path = "/sessions/{id}/matches",
     params(("id" = i64, Path, description = "Session id")),
@@ -551,14 +592,18 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
     };
 
     match insert_match(&mut conn, session_id, &body.team1, &body.team2, t1s, t2s, body.winner) {
-        Ok(id) => HttpResponse::Created().json(CreateMatchResponse {
-            id,
-            session_id,
-            team1: body.team1,
-            team2: body.team2,
-            score: body.score,
-            winner: body.winner,
-        }),
+        Ok(id) => {
+            // Recalculate and save ratings after match insertion
+            let _ = crate::elo::recalculate_and_save_ratings(&conn);
+            HttpResponse::Created().json(CreateMatchResponse {
+                id,
+                session_id,
+                team1: body.team1,
+                team2: body.team2,
+                score: body.score,
+                winner: body.winner,
+            })
+        },
         Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
             "error": format!("Failed to insert match: {e}")
         })),
@@ -613,6 +658,13 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
         });
     }
 
+    // Get current ratings for all players
+    let current_ratings = crate::elo::get_elo_ratings(&conn).unwrap_or_default();
+    let rating_map: std::collections::HashMap<i64, f64> = current_ratings
+        .iter()
+        .map(|r| (r.player.id, r.rating))
+        .collect();
+    
     let rows: Vec<PlayerStatRow> = stats
         .into_iter()
         .filter(|s| s.total_s > 0 || s.matches > 0)
@@ -623,6 +675,8 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
             } else {
                 "-".to_string()
             };
+            // Get current Elo rating for this player
+            let elo_rating = rating_map.get(&s.player.id).copied();
             PlayerStatRow {
                 player: player_view(&s.player),
                 sessions: s.sessions,
@@ -633,6 +687,7 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
                 losses: s.losses,
                 draws: s.draws,
                 win_pct,
+                elo_rating,
             }
         })
         .collect();
@@ -764,6 +819,7 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
     paths(
         create_session, update_session, list_sessions, get_session,
         create_match, list_players, player_stats, global_stats, team_stats_handler,
+        elo_ratings_handler, elo_match_ratings_handler, elo_predict_handler,
     ),
     components(schemas(
         CreateSession, UpdateSession, CreateMatch, MatchScore, Player,
@@ -771,6 +827,8 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
         UpdateSessionResponse, CreateMatchResponse, PlayerStatRow,
         PlayerStatsResponse, GlobalStatsResponse, ErrorResponse,
         TeamStat, TeamStatRow, TeamStatsResponse,
+        EloRating, EloStats, EloPrediction, EloPredictRequest,
+        MatchRating, MatchRatingsResponse,
     )),
     info(
         title = "tftimer API",
@@ -840,4 +898,127 @@ fn models_global_stats(c: &Connection, r: Option<(String, String)>) -> rusqlite:
 
 fn models_team_stats(c: &Connection, s: Option<i64>) -> rusqlite::Result<Vec<TeamStat>> {
     crate::models::team_stats(c, s)
+}
+
+// Elo ratings endpoints
+#[utoipa::path(
+    get,
+    path = "/elo/ratings",
+    responses(
+        (status = 200, description = "Current Elo ratings", body = EloStats),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn elo_ratings_handler() -> impl Responder {
+    let conn = connect();
+    match crate::elo::get_elo_stats(&conn) {
+        Ok(stats) => HttpResponse::Ok().json(stats),
+        Err(e) => HttpResponse::InternalServerError().json(format!("Error: {}", e)),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/elo/recalculate",
+    responses(
+        (status = 200, description = "Ratings recomputed from match history", body = EloStats),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn recalculate_ratings() -> impl Responder {
+    let conn = connect();
+    match crate::elo::recalculate_and_save_ratings(&conn) {
+        Ok(_) => match crate::elo::get_elo_stats(&conn) {
+            Ok(stats) => HttpResponse::Ok().json(stats),
+            Err(e) => HttpResponse::InternalServerError()
+                .json(serde_json::json!({"error": format!("Failed to read ratings: {e}")})),
+        },
+        Err(e) => HttpResponse::InternalServerError()
+            .json(serde_json::json!({"error": format!("Failed to recalculate ratings: {e}")})),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/elo/ratings/{match_id}",
+    params(
+        ("match_id" = i64, Path, description = "Match ID")
+    ),
+    responses(
+        (status = 200, description = "Rating snapshots for a match", body = MatchRatingsResponse),
+        (status = 404, description = "Match not found"),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn elo_match_ratings_handler(
+    path: web::Path<i64>,
+) -> impl Responder {
+    let conn = connect();
+    let match_id = path.into_inner();
+    
+    // Verify match exists
+    let match_exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM matches WHERE id = ?1",
+        [match_id],
+        |r| r.get(0),
+    ).unwrap_or(0);
+    
+    if match_exists == 0 {
+        return HttpResponse::NotFound().json(format!("Match {} not found", match_id));
+    }
+    
+    match crate::elo::get_match_rating_snapshots(&conn, match_id) {
+        Ok(ratings) => HttpResponse::Ok().json(MatchRatingsResponse {
+            match_id,
+            ratings: ratings.into_iter().map(|r| models::MatchRating {
+                match_id: r.match_id,
+                player: r.player,
+                rating: r.rating,
+            }).collect(),
+        }),
+        Err(e) => HttpResponse::InternalServerError().json(format!("Error: {}", e)),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/elo/predict",
+    request_body = EloPredictRequest,
+    responses(
+        (status = 200, description = "Match prediction", body = EloPrediction),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn elo_predict_handler(
+    web::Json(predict_req): web::Json<EloPredictRequest>,
+) -> impl Responder {
+    let conn = connect();
+    match crate::elo::predict_match(&conn, &predict_req.team1, &predict_req.team2) {
+        Ok((prob_t1, prob_t2)) => HttpResponse::Ok().json(EloPrediction {
+            team1_win_prob: prob_t1,
+            team2_win_prob: prob_t2,
+        }),
+        Err(e) => HttpResponse::InternalServerError().json(format!("Error: {}", e)),
+    }
+}
+
+/// Request body for Elo prediction
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct EloPredictRequest {
+    team1: Vec<i64>,  // player IDs
+    team2: Vec<i64>,  // player IDs
+}
+
+/// Response for Elo prediction
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EloPrediction {
+    team1_win_prob: f64,
+    team2_win_prob: f64,
+}
+
+/// Response for historical match ratings
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MatchRatingsResponse {
+    match_id: i64,
+    ratings: Vec<crate::models::MatchRating>,
 }

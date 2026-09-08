@@ -1,4 +1,5 @@
 mod db;
+mod elo;
 mod handlers;
 mod models;
 
@@ -38,10 +39,15 @@ async fn main() -> std::io::Result<()> {
                 "/sessions/{id}/matches",
                 web::post().to(handlers::create_match),
             )
+            .route("/sessions/{session_id}/ratings", web::get().to(handlers::get_session_ratings))
             .route("/players", web::get().to(handlers::list_players))
             .route("/stats", web::get().to(handlers::player_stats))
             .route("/stats/global", web::get().to(handlers::global_stats))
             .route("/stats/teams", web::get().to(handlers::team_stats_handler))
+            .route("/elo/ratings", web::get().to(handlers::elo_ratings_handler))
+            .route("/elo/ratings/{match_id}", web::get().to(handlers::elo_match_ratings_handler))
+            .route("/elo/predict", web::post().to(handlers::elo_predict_handler))
+            .route("/elo/recalculate", web::post().to(handlers::recalculate_ratings))
             .route("/openapi.json", web::get().to(handlers::openapi_json))
             .route("/swagger-ui", web::get().to(handlers::swagger_ui))
     })
