@@ -1034,7 +1034,13 @@
             const t2 = teamAvg(match.team2);
             let ratingSummary = '';
             if (t1 && t2) {
-                const diff = t1.afterAvg - t2.afterAvg;
+                // Predict using the ratings *at the start of the match*
+                // (beforeAvg), not the post-match ratings. Otherwise the
+                // "win probability" reflects the outcome that already
+                // happened rather than the odds before the match was played.
+                const t1Pred = t1.beforeAvg !== null ? t1.beforeAvg : t1.afterAvg;
+                const t2Pred = t2.beforeAvg !== null ? t2.beforeAvg : t2.afterAvg;
+                const diff = t1Pred - t2Pred;
                 const winProb = 100 / (1 + Math.pow(10, -diff / 400));
                 const teamStr = (t, color, label) => {
                     if (t.beforeAvg === null) {
