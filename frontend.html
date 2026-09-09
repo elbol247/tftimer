@@ -410,6 +410,23 @@
         </div>
     </div>
 
+    <!-- Player Detail Modal -->
+    <div id="player-modal" class="hidden" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; border-radius: 8px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); z-index: 1000; max-width: 90%; max-height: 90vh; overflow-y: auto;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px;">
+            <h2 id="player-modal-title">Player Details</h2>
+            <button onclick="document.getElementById('player-modal').classList.add('hidden');" style="background: none; border: none; font-size: 24px; cursor: pointer; color: #666; line-height: 1;">&times;</button>
+        </div>
+        
+        <!-- Player Stats Summary -->
+        <div id="player-stats-summary" style="margin-bottom: 20px; padding: 15px; background: #f8f9fa; border-radius: 6px;">
+            <!-- Content will be injected here -->
+        </div>
+        
+        <!-- Match History -->
+        <h3 style="margin-bottom: 15px;">Match History</h3>
+        <div id="player-match-list" class="match-list"></div>
+    </div>
+
     <script>
     const app = {
         currentView: 'create',
@@ -816,6 +833,152 @@
             }
         },
         
+        async showPlayerDetail(playerId, e) {
+            if (e) {
+                e.preventDefault();
+            }
+            
+            try {
+                const res = await fetch(`/players/${playerId}`);
+                const data = await res.json();
+                
+                if (!res.ok) {
+                    console.error('Failed to load player details:', data.error);
+                    return;
+                }
+                
+                this.renderPlayerDetail(data);
+                document.getElementById('player-modal').classList.remove('hidden');
+            } catch (err) {
+                console.error('Failed to load player details:', err);
+            }
+        },
+        
+        renderPlayerDetail(data) {
+            // Update modal title
+            document.getElementById('player-modal-title').textContent = `${data.player.name}`;
+            
+            // Render player stats summary
+            const currentEloHtml = data.current_elo !== null && data.current_elo !== undefined 
+                ? `<strong>Current Elo:</strong> ${data.current_elo.toFixed(2)}`
+                : '<strong>Current Elo:</strong> N/A (no matches)';
+            
+            const statsSummary = `
+                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
+                    <div style="background: #e3f2fd; padding: 10px; border-radius: 6px; text-align: center;">
+                        <div style="font-size: 24px; font-weight: bold; color: #1976d2;">${data.total_sessions}</div>
+                        <div style="font-size: 12px; color: #666;">Sessions</div>
+                    </div>
+                    <div style="background: #e8f5e9; padding: 10px; border-radius: 6px; text-align: center;">
+                        <div style="font-size: 24px; font-weight: bold; color: #2e7d32;">${data.total_matches}</div>
+                        <div style="font-size: 12px; color: #666;">Matches</div>
+                    </div>
+                    <div style="background: #fff3e0; padding: 10px; border-radius: 6px; text-align: center;">
+                        <div style="font-size: 24px; font-weight: bold; color: #f57c00;">${data.win_pct}%</div>
+                        <div style="font-size: 12px; color: #666;">Win Rate</div>
+                    </div>
+                </div>
+                <div style="margin-top: 10px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
+                    <div style="background: #f3e5f5; padding: 8px; border-radius: 6px; text-align: center;">
+                        <div style="font-size: 16px; font-weight: bold; color: #7b1fa2;">${data.wins}W</div>
+                        <div style="font-size: 11px; color: #666;">Wins</div>
+                    </div>
+                    <div style="background: #ffebee; padding: 8px; border-radius: 6px; text-align: center;">
+                        <div style="font-size: 16px; font-weight: bold; color: #c62828;">${data.losses}L</div>
+                        <div style="font-size: 11px; color: #666;">Losses</div>
+                    </div>
+                    <div style="background: #eceff1; padding: 8px; border-radius: 6px; text-align: center;">
+                        <div style="font-size: 16px; font-weight: bold; color: #546e7a;">${data.draws}D</div>
+                        <div style="font-size: 11px; color: #666;">Draws</div>
+                    </div>
+                </div>
+                <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid #ddd; font-size: 14px;">
+                    ${currentEloHtml}
+                </div>
+            `;
+            
+            document.getElementById('player-stats-summary').innerHTML = statsSummary;
+            
+            // Render match history
+            let matchesHtml = '';
+            if (data.matches && data.matches.length > 0) {
+                matchesHtml = data.matches.map(m => this.renderPlayerMatch(m)).join('');
+            } else {
+                matchesHtml = `
+                    <div style="padding: 30px; text-align: center; background: #f8f9fa; border-radius: 6px; color: #666;">
+                        <p>No match history available.</p>
+                    </div>
+                `;
+            }
+            
+            document.getElementById('player-match-list').innerHTML = matchesHtml;
+        },
+        
+        renderPlayerMatch(m) {
+            const date = new Date(m.date + 'T00:00:00').toLocaleDateString();
+            const teamColor = m.team === 1 ? '#1976d2' : '#d32f2f';
+            
+            // The current player is always first in current_player_first (guaranteed by backend)
+            // Format: "current_player, teammate1, teammate2"
+            const currentPlayerFirst = m.current_player_first;
+            const opponentTeamName = m.opponent_team_name;
+            
+            let resultHtml = '';
+            if (m.winner !== null && m.winner !== undefined) {
+                const isWin = (m.team === 1 && m.winner === 1) || (m.team === 2 && m.winner === 2);
+                resultHtml = `<div style="color: ${isWin ? '#2e7d32' : '#c62828'}; font-weight: bold; font-size: 14px;">
+                    ${isWin ? '🏆 Win' : '💔 Loss'}
+                </div>`;
+            } else {
+                resultHtml = '<div style="color: #6c757d; font-size: 14px;">🤝 Draw</div>';
+            }
+            
+            let scoreHtml = '';
+            if (m.score_for !== null && m.score_for !== undefined && m.score_against !== null && m.score_against !== undefined) {
+                scoreHtml = `<div style="font-size: 20px; font-weight: bold; color: #333; margin: 8px 0; text-align: center;">
+                    <span style="color: ${teamColor};">${m.score_for}</span>
+                    <span style="color: #999; margin: 0 10px;">-</span>
+                    <span style="color: ${teamColor === '#1976d2' ? '#d32f2f' : '#1976d2'};">${m.score_against}</span>
+                </div>`;
+            }
+            
+            let ratingHtml = '';
+            if (m.rating_before !== null && m.rating_before !== undefined && m.rating_after !== null && m.rating_after !== undefined) {
+                const delta = m.rating_after - m.rating_before;
+                const sign = delta > 0 ? '+' : '';
+                const dColor = delta > 0 ? '#2e7d32' : (delta < 0 ? '#c62828' : '#888');
+                ratingHtml = `<div style="font-size: 12px; color: #666; text-align: center; margin-top: 8px;">
+                    <span style="color: #888;">Rating:</span> ${m.rating_before.toFixed(2)} → ${m.rating_after.toFixed(2)} 
+                    <span style="color: ${dColor}; font-weight: 600;">(${sign}${delta.toFixed(2)})</span>
+                </div>`;
+            }
+            
+            // Win probability
+            const winProb = m.win_probability;
+            const winProbHtml = winProb !== undefined && winProb !== null
+                ? `<div style="font-size: 12px; color: #666; text-align: center; margin-top: 8px;">
+                    <span style="color: #888;">Predicted win chance:</span> 
+                    <span style="color: #1976d2; font-weight: 600;">${winProb.toFixed(1)}%</span>
+                </div>`
+                : '';
+            
+            return `<div class="match-item" style="padding: 12px; border-left: 4px solid ${teamColor};">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                    <div>
+                        <span style="color: ${teamColor}; font-size: 13px; font-weight: 600;">${currentPlayerFirst}</span>
+                        <span style="color: #999; margin: 0 10px;">vs</span>
+                        <span style="color: ${teamColor === '#1976d2' ? '#d32f2f' : '#1976d2'}; font-size: 13px; font-weight: 600;">${opponentTeamName}</span>
+                    </div>
+                    <div style="font-size: 11px; color: #999;">Session #${m.session_id} • Match #${m.match_id}</div>
+                </div>
+                <div style="color: #666; font-size: 12px; margin-bottom: 8px;">📅 ${date}</div>
+                ${resultHtml}
+                ${scoreHtml}
+                ${ratingHtml}
+                ${winProbHtml}
+            </div>`;
+        },
+        
         async addMatch(e) {
             e.preventDefault();
             
@@ -1150,7 +1313,7 @@
         
         renderPlayerStat(p) {
             return `<tr>
-                <td style="font-weight: 500;">${p.player.name}</td>
+                <td style="font-weight: 500;"><a href="#" onclick="app.showPlayerDetail(${p.player.id}, event);" style="color: #007bff; text-decoration: underline; cursor: pointer;">${p.player.name}</a></td>
                 <td>${p.sessions}</td>
                 <td>${p.play_time}</td>
                 <td>${p.matches}</td>

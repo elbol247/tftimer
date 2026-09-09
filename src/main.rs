@@ -46,6 +46,7 @@ async fn main() -> std::io::Result<()> {
             .route("/stats", web::get().to(handlers::player_stats))
             .route("/stats/global", web::get().to(handlers::global_stats))
             .route("/stats/teams", web::get().to(handlers::team_stats_handler))
+            .route("/players/{id}", web::get().to(handlers::get_player))
             .route("/elo/ratings", web::get().to(handlers::elo_ratings_handler))
             .route("/elo/ratings/{match_id}", web::get().to(handlers::elo_match_ratings_handler))
             .route("/elo/predict", web::post().to(handlers::elo_predict_handler))

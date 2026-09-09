@@ -841,7 +841,7 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
     paths(
         create_session, update_session, list_sessions, get_session,
         create_match, list_players, player_stats, global_stats, team_stats_handler,
-        get_session_ratings,
+        get_session_ratings, get_player,
         elo_ratings_handler, elo_match_ratings_handler, elo_predict_handler,
         recalculate_ratings,
     ),
@@ -852,7 +852,7 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
         PlayerStatsResponse, GlobalStatsResponse, ErrorResponse,
         TeamStat, TeamStatRow, TeamStatsResponse,
         EloRating, EloStats, EloPrediction, EloPredictRequest,
-        MatchRating, MatchRatingsResponse,
+        MatchRating, MatchRatingsResponse, PlayerDetailView, PlayerMatchView,
     )),
     info(
         title = "tftimer API",
@@ -1046,4 +1046,249 @@ pub struct EloPrediction {
 pub struct MatchRatingsResponse {
     match_id: i64,
     ratings: Vec<crate::models::MatchRating>,
+}
+
+// ---------------------------------------------------------------------------
+// Player details endpoint
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PlayerDetailView {
+    pub player: Player,
+    pub total_sessions: i64,
+    pub total_play_time: String,
+    pub total_matches: i64,
+    pub wins: i64,
+    pub losses: i64,
+    pub draws: i64,
+    pub win_pct: String,
+    pub current_elo: Option<f64>,
+    pub matches: Vec<PlayerMatchView>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PlayerMatchView {
+    pub match_id: i64,
+    pub session_id: i64,
+    pub date: String,
+    pub team: i64,
+    pub current_player_first: String,  // Current player + teammates, with current player first
+    pub opponent_team_name: String,
+    pub score_for: Option<i64>,
+    pub score_against: Option<i64>,
+    pub winner: Option<i64>,
+    pub rating_before: Option<f64>,
+    pub rating_after: Option<f64>,
+    pub win_probability: f64,  // Win probability for current player's team (0-100)
+}
+
+#[utoipa::path(
+    get,
+    path = "/players/{id}",
+    params(("id" = i64, Path, description = "Player id")),
+    responses(
+        (status = 200, description = "Player details", body = PlayerDetailView),
+        (status = 404, description = "Player not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn get_player(path: web::Path<i64>) -> impl Responder {
+    let player_id = path.into_inner();
+    let conn = connect();
+    
+    // Get player info
+    let player: Option<Player> = conn.query_row(
+        "SELECT id, name FROM players WHERE id = ?1",
+        [player_id],
+        |row| Ok(Player {
+            id: row.get(0).unwrap_or(0),
+            name: row.get(1).unwrap_or_default(),
+        }),
+    ).ok();
+    
+    let Some(player) = player else {
+        return HttpResponse::NotFound().json(serde_json::json!({
+            "error": format!("Player #{player_id} not found.")
+        }));
+    };
+    
+    // Calculate player stats
+    let stats = match player_full_stats(&conn, None, Some(&player.name)) {
+        Ok(s) => s.get(0).cloned(),
+        Err(_) => None,
+    };
+    
+    let (total_sessions, total_play_time, total_matches, wins, losses, draws, win_pct) = if let Some(s) = &stats {
+        (s.sessions, fmt_duration(s.total_s), s.matches, s.wins, s.losses, s.draws,
+         if s.wins + s.losses > 0 {
+             format!("{:.0}", (s.wins as f64 / (s.wins + s.losses) as f64) * 100.0)
+         } else {
+             "-".to_string()
+         })
+    } else {
+        (0, "0s".to_string(), 0, 0, 0, 0, "-".to_string())
+    };
+    
+    // Get current Elo rating
+    let current_elo = crate::elo::get_elo_ratings(&conn).unwrap_or_default()
+        .iter()
+        .find(|r| r.player.id == player_id)
+        .map(|r| r.rating);
+    
+    // Get match history with ratings
+    let mut matches_stmt = conn.prepare(
+        "SELECT m.id, m.session_id, m.team1_score, m.team2_score, m.winner,
+               mp.team,
+               s.started_at
+         FROM matches m
+         JOIN match_players mp ON m.id = mp.match_id
+         JOIN sessions s ON s.id = m.session_id
+         WHERE mp.player_id = ?1
+         ORDER BY s.started_at DESC, m.id DESC"
+    ).unwrap();
+    
+    let mut matches: Vec<(i64, i64, Option<i64>, Option<i64>, Option<i64>, i64, String)> = Vec::new();
+    let mut rows = matches_stmt.query(rusqlite::params![player_id]).unwrap();
+    
+    while let Ok(Some(row)) = rows.next() {
+        matches.push((
+            row.get(0).unwrap(),
+            row.get(1).unwrap(),
+            row.get(2).ok().flatten(),
+            row.get(3).ok().flatten(),
+            row.get(4).ok().flatten(),
+            row.get(5).unwrap(),
+            row.get(6).unwrap(),
+        ));
+    }
+    
+    // Get all match players for each match to build team compositions
+    let mut matches_with_ratings = Vec::new();
+    for m in matches {
+        let match_id = m.0;
+        let session_id = m.1;
+        let score_for = if m.5 == 1 { m.2 } else { m.3 };
+        let score_against = if m.5 == 1 { m.3 } else { m.2 };
+        let winner = m.4;
+        let team = m.5;
+        let date_str = m.6;
+        let date = chrono::NaiveDateTime::parse_from_str(&date_str, "%Y-%m-%d %H:%M:%S")
+            .map(|dt| dt.format("%Y-%m-%d").to_string())
+            .unwrap_or_else(|_| date_str.clone());
+        
+        // Get all players in this match
+        let mut match_players_stmt = conn.prepare(
+            "SELECT mp.player_id, mp.team, p.name
+             FROM match_players mp
+             JOIN players p ON p.id = mp.player_id
+             WHERE mp.match_id = ?1
+             ORDER BY mp.team, mp.player_id"
+        ).unwrap();
+        
+        let mut match_players: Vec<(i64, i64, String)> = Vec::new();
+        let mut players_rows = match_players_stmt.query(rusqlite::params![match_id]).unwrap();
+        while let Ok(Some(row)) = players_rows.next() {
+            match_players.push((
+                row.get(0).unwrap(),
+                row.get(1).unwrap(),
+                row.get(2).unwrap(),
+            ));
+        }
+        
+        // Separate current player's team and opponent team
+        let current_team_players: Vec<&(i64, i64, String)> = match_players.iter()
+            .filter(|p| p.1 == team)
+            .collect();
+        let opponent_team_players: Vec<&(i64, i64, String)> = match_players.iter()
+            .filter(|p| p.1 != team)
+            .collect();
+        
+        // Put current player first, then teammates
+        let current_player_first: String = {
+            let mut players: Vec<&(i64, i64, String)> = current_team_players.clone();
+            // Find and move current player to front
+            let current_pos = players.iter().position(|p| p.0 == player_id);
+            if let Some(pos) = current_pos {
+                let current = players.remove(pos);
+                players.insert(0, current);
+            }
+            players.iter().map(|p| p.2.clone()).collect::<Vec<_>>().join(", ")
+        };
+        
+        let opponent_team_name: String = opponent_team_players.iter()
+            .map(|p| p.2.clone())
+            .collect::<Vec<_>>()
+            .join(", ");
+        
+        let (rating_before, rating_after) = crate::elo::get_match_rating_snapshots(&conn, match_id)
+            .unwrap_or_default()
+            .iter()
+            .find(|r| r.player.id == player_id)
+            .map(|r| (Some(r.rating_before), Some(r.rating)))
+            .unwrap_or((None, None));
+        
+        // Calculate win probability based on Elo ratings
+        let win_probability = {
+            // Get all players' ratings before this match
+            let match_ratings = crate::elo::get_match_rating_snapshots(&conn, match_id)
+                .unwrap_or_default();
+            
+            let team_ratings: Vec<f64> = match_players.iter()
+                .filter(|p| p.1 == team)
+                .filter_map(|p| {
+                    match_ratings.iter()
+                        .find(|r| r.player.id == p.0)
+                        .map(|r| r.rating_before)
+                })
+                .collect();
+            
+            let opponent_ratings: Vec<f64> = match_players.iter()
+                .filter(|p| p.1 != team)
+                .filter_map(|p| {
+                    match_ratings.iter()
+                        .find(|r| r.player.id == p.0)
+                        .map(|r| r.rating_before)
+                })
+                .collect();
+            
+            if team_ratings.is_empty() || opponent_ratings.is_empty() {
+                50.0  // Default to 50% if no ratings available
+            } else {
+                let team_avg = team_ratings.iter().sum::<f64>() / team_ratings.len() as f64;
+                let opp_avg = opponent_ratings.iter().sum::<f64>() / opponent_ratings.len() as f64;
+                
+                // Calculate win probability using Elo formula
+                let diff = team_avg - opp_avg;
+                100.0 / (1.0 + 10.0f64.powf(-diff / 400.0))
+            }
+        };
+        
+        matches_with_ratings.push(PlayerMatchView {
+            match_id,
+            session_id,
+            date,
+            team,
+            current_player_first,
+            opponent_team_name,
+            score_for,
+            score_against,
+            winner,
+            rating_before,
+            rating_after,
+            win_probability,
+        });
+    }
+    
+    HttpResponse::Ok().json(PlayerDetailView {
+        player,
+        total_sessions,
+        total_play_time,
+        total_matches,
+        wins,
+        losses,
+        draws,
+        win_pct,
+        current_elo,
+        matches: matches_with_ratings,
+    })
 }
