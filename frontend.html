@@ -508,6 +508,9 @@
                 }, 3000);
                 
                 await this.loadSessions();
+                
+                // Refresh stats since a new session was added
+                await this.loadGlobalStats();
             } catch (err) {
                 this.showError('create-error', err.message);
             }
@@ -1069,6 +1072,11 @@
                 // Reload sessions to get updated matches
                 await this.loadSessions();
                 
+                // Refresh all stats since a new match was added
+                await this.loadGlobalStats();
+                await this.loadStats();
+                await this.loadTeamStats();
+                
                 // Reopen modal with updated data
                 await this.showSessionDetail(sessionId);
             } catch (err) {
@@ -1112,6 +1120,9 @@
                 
                 // Reload sessions
                 await this.loadSessions();
+                
+                // Refresh stats since session duration was updated
+                await this.loadGlobalStats();
                 
                 // Close modal
                 document.getElementById('session-modal').classList.add('hidden');
