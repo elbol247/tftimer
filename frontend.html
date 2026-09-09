@@ -693,7 +693,7 @@
                 const entries = matchRatings[matchId];
                 if (!entries) return {};
                 const map = {};
-                entries.forEach(r => { map[r.player.id] = r.rating; });
+                entries.forEach(r => { map[r.player.id] = r; });
                 return map;
             };
             
@@ -973,13 +973,29 @@
             ratingsMap = ratingsMap || {};
             const ratingOf = (p) => {
                 const r = ratingsMap[p.id];
-                return (r !== undefined && r !== null) ? Number(r) : null;
+                return (r && r.rating !== undefined && r.rating !== null) ? Number(r.rating) : null;
             };
+            const beforeOf = (p) => {
+                const r = ratingsMap[p.id];
+                return (r && r.rating_before !== undefined && r.rating_before !== null) ? Number(r.rating_before) : null;
+            };
+            // Show each player's rating as  before -> after (change), so the
+            // Elo movement caused by this match is visible at a glance.
             const nameWithRating = (p) => {
-                const r = ratingOf(p);
-                return r !== null
-                    ? `${p.name} <span style="color: #888; font-weight: 400; font-size: 12px;">(${r.toFixed(2)})</span>`
-                    : p.name;
+                const r = ratingsMap[p.id];
+                if (r && r.rating !== undefined && r.rating !== null) {
+                    const after = Number(r.rating);
+                    const before = (r.rating_before !== undefined && r.rating_before !== null)
+                        ? Number(r.rating_before) : after;
+                    const delta = after - before;
+                    const sign = delta > 0 ? '+' : '';
+                    const dColor = delta > 0 ? '#2e7d32' : (delta < 0 ? '#c62828' : '#888');
+                    return `${p.name} <span style="color: #888; font-weight: 400; font-size: 12px;">`
+                        + `${before.toFixed(2)} → ${after.toFixed(2)} `
+                        + `<span style="color: ${dColor}; font-weight: 600;">(${sign}${delta.toFixed(2)})</span>`
+                        + `</span>`;
+                }
+                return p.name;
             };
 
             let scoreHtml = '';
@@ -1000,19 +1016,40 @@
                 winnerHtml = '<div style="color: #6c757d; font-size: 14px; margin: 8px 0;">🤝 Draw</div>';
             }
 
-            // Compact ratings summary: team averages + win probability
-            const t1Ratings = match.team1.map(ratingOf).filter(r => r !== null);
-            const t2Ratings = match.team2.map(ratingOf).filter(r => r !== null);
+            // Compact ratings summary: team-average Elo (before -> after) + win prob
+            const teamAvg = (players) => {
+                const afters = [], befores = [];
+                players.forEach(p => {
+                    const a = ratingOf(p), b = beforeOf(p);
+                    if (a !== null) afters.push(a);
+                    if (b !== null) befores.push(b);
+                });
+                if (afters.length === 0) return null;
+                const afterAvg = afters.reduce((x, y) => x + y, 0) / afters.length;
+                const beforeAvg = befores.length
+                    ? befores.reduce((x, y) => x + y, 0) / befores.length : null;
+                return { afterAvg, beforeAvg };
+            };
+            const t1 = teamAvg(match.team1);
+            const t2 = teamAvg(match.team2);
             let ratingSummary = '';
-            if (t1Ratings.length > 0 && t2Ratings.length > 0) {
-                const t1Avg = t1Ratings.reduce((a, b) => a + b, 0) / t1Ratings.length;
-                const t2Avg = t2Ratings.reduce((a, b) => a + b, 0) / t2Ratings.length;
-                const diff = t1Avg - t2Avg;
+            if (t1 && t2) {
+                const diff = t1.afterAvg - t2.afterAvg;
                 const winProb = 100 / (1 + Math.pow(10, -diff / 400));
+                const teamStr = (t, color, label) => {
+                    if (t.beforeAvg === null) {
+                        return `<span style="color: ${color}; font-weight: 500;">${label} avg: ${t.afterAvg.toFixed(2)}</span>`;
+                    }
+                    const d = t.afterAvg - t.beforeAvg;
+                    const sign = d > 0 ? '+' : '';
+                    const dColor = d > 0 ? '#2e7d32' : (d < 0 ? '#c62828' : '#888');
+                    return `<span style="color: ${color}; font-weight: 500;">${label} avg: ${t.beforeAvg.toFixed(2)} → ${t.afterAvg.toFixed(2)} `
+                        + `<span style="color: ${dColor}; font-weight: 600;">(${sign}${d.toFixed(2)})</span></span>`;
+                };
                 ratingSummary = `<div style="margin-top: 12px; padding: 8px 12px; background: #f5f5f5; border-radius: 6px; font-size: 13px; color: #555;">
-                    <span style="color: #1976d2; font-weight: 500;">Team 1 avg: ${t1Avg.toFixed(2)}</span>
+                    ${teamStr(t1, '#1976d2', 'Team 1')}
                     <span style="color: #999; margin: 0 8px;">|</span>
-                    <span style="color: #d32f2f; font-weight: 500;">Team 2 avg: ${t2Avg.toFixed(2)}</span>
+                    ${teamStr(t2, '#d32f2f', 'Team 2')}
                     <span style="color: #999; margin: 0 8px;">|</span>
                     🎯 Team 1 win: ${winProb.toFixed(1)}%
                 </div>`;

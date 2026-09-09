@@ -841,7 +841,9 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
     paths(
         create_session, update_session, list_sessions, get_session,
         create_match, list_players, player_stats, global_stats, team_stats_handler,
+        get_session_ratings,
         elo_ratings_handler, elo_match_ratings_handler, elo_predict_handler,
+        recalculate_ratings,
     ),
     components(schemas(
         CreateSession, UpdateSession, CreateMatch, MatchScore, Player,
@@ -996,6 +998,7 @@ pub async fn elo_match_ratings_handler(
                 match_id: r.match_id,
                 player: r.player,
                 rating: r.rating,
+                rating_before: r.rating_before,
             }).collect(),
         }),
         Err(e) => HttpResponse::InternalServerError().json(format!("Error: {}", e)),

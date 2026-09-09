@@ -30,7 +30,12 @@ pub struct EloStats {
 pub struct MatchRating {
     pub match_id: i64,
     pub player: Player,
+    /// Player's rating *after* this match.
     pub rating: f64,
+    /// Player's rating at the *start* of this match (i.e. after their previous
+    /// match). Equals the initial rating for a player's first match. Together
+    /// with `rating` this shows the per-match Elo change.
+    pub rating_before: f64,
 }
 
 /// Map of match_id to ratings for that match

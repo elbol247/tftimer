@@ -224,38 +224,3 @@ pub fn get_session_teams(
 
     Ok((team1, team2))
 }
-
-/// Get match ratings for a specific match (snapshot of player ratings as of that match)
-pub fn get_match_ratings(conn: &Connection, match_id: i64) -> Result<Vec<(Player, f64)>> {
-    let mut stmt = conn.prepare(
-        "SELECT p.id, p.name, mr.rating 
-         FROM match_ratings mr
-         JOIN players p ON p.id = mr.player_id
-         WHERE mr.match_id = ?1
-         ORDER BY p.id"
-    )?;
-    
-    let ratings = stmt
-        .query_map([match_id], |row| {
-            Ok((
-                Player { id: row.get(0)?, name: row.get(1)? },
-                row.get::<_, f64>(2)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>>>()?;
-    
-    Ok(ratings)
-}
-
-/// Get all match IDs for a session
-pub fn get_matches_for_session(conn: &Connection, session_id: i64) -> Result<Vec<i64>> {
-    let mut stmt = conn.prepare(
-        "SELECT id FROM matches WHERE session_id = ?1 ORDER BY id"
-    )?;
-    
-    let matches = stmt
-        .query_map([session_id], |row| row.get::<_, i64>(0))?
-        .collect::<Result<Vec<_>>>()?;
-    
-    Ok(matches)
-}
