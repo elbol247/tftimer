@@ -36,11 +36,10 @@ NEVER run dev against the stable DB. The two scripts already isolate them via
   `tftimer.db` is the default fallback (used by `cargo test` and bare runs),
   not the live stable data.
 
-## DATABASE BACKUP RULE (mandatory)
-Before any manual operation that could open/write/migrate `tftimer.db` (manual
-`sqlite3`, raw SQL, copying/renaming the file), take a timestamped backup first
-— see `.agents/skills/tftimer-db-backup/SKILL.md`. The app also auto-snapshots
-on open, but that only covers the compiled binary, not manual file operations.
+## Database rules
+- **DEV DB (`data/dev/tftimer.db`):** You can do whatever you want—no backup needed.
+- **STABLE DB (`data/stable/tftimer.db`):** Never touch it manually. The stable instance
+  handles backups automatically via `db::open`.
 
 ## Source map
 - `src/main.rs` — routes, config env vars, `#[cfg(test)] test_db` (opens root `tftimer.db`).
@@ -61,5 +60,4 @@ on open, but that only covers the compiled binary, not manual file operations.
 - Bind both instances to 8081, or point both at the same `TFTIMER_DB`.
 - Edit `data/stable/frontend.html` expecting the dev UI to change — it is the
   frozen stable copy. Edit root `frontend.html`; copy it into `data/stable` on promote.
-- Run schema/migration changes or manual SQL against `data/stable/tftimer.db`
-  without backing up first.
+- Run schema/migration changes or manual SQL against the STABLE DB.

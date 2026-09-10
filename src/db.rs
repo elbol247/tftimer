@@ -8,6 +8,8 @@ use std::sync::Once;
 /// called on every binary start (server, `cargo test`, CLI), so without this
 /// guard a long-running server would snapshot the DB on *every* API call that
 /// reconnects. One snapshot per process start is the right granularity.
+///
+/// Backups are disabled if the TFTIMER_DISABLE_BACKUP environment variable is set.
 static BACKUP_GUARD: Once = Once::new();
 
 /// Before `open()` does anything that could mutate `tftimer.db` (schema init,
@@ -20,8 +22,14 @@ static BACKUP_GUARD: Once = Once::new();
 ///
 /// Runs at most once per process. No-op when the database file does not yet
 /// exist (a fresh `Connection::open` will create it).
+///
+/// Skipped if TFTIMER_DISABLE_BACKUP environment variable is set.
 fn backup_before_open(path: &str) {
     BACKUP_GUARD.call_once(|| {
+        // Skip backup if TFTIMER_DISABLE_BACKUP is set
+        if std::env::var("TFTIMER_DISABLE_BACKUP").is_ok() {
+            return;
+        }
         let src = Path::new(path);
         if !src.exists() {
             return;

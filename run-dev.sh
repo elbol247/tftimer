@@ -12,6 +12,7 @@ cd "$(dirname "$0")"
 export TFTIMER_HOST="${TFTIMER_HOST:-127.0.0.1}"
 export TFTIMER_PORT="${TFTIMER_PORT:-8082}"
 export TFTIMER_DB="data/dev/tftimer.db"
+export TFTIMER_DISABLE_BACKUP="1"
 # TFTIMER_FRONTEND unset -> serves ./frontend.html (your current edits)
 
 mkdir -p data/dev
