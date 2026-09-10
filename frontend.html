@@ -341,7 +341,7 @@
                 <div id="finish-error" class="error hidden" style="margin-bottom: 10px;"></div>
                 <button id="finish-session-btn" onclick="app.finishSession()" class="finish-session disabled" data-tooltip="Session is ongoing - click to finish">
                     <span>✓ Finish Session</span>
-                    <input type="text" id="finish-duration" class="finish-duration-input" placeholder="Duration (optional — auto-fills if empty, e.g. 45m, 1h30m)">
+                    <input type="text" id="finish-duration" class="finish-duration-input" placeholder="Duration (optional — auto-fills if empty, e.g. 45m, 1h30m)" onclick="event.stopPropagation();" oninput="event.stopPropagation();" onmousedown="event.stopPropagation();">
                 </button>
             </div>
         </div>
@@ -837,11 +837,21 @@
                 finishBtn.classList.remove('disabled');
                 finishBtn.setAttribute('title', finishTooltip);
                 finishBtn.setAttribute('aria-label', 'Finish Session - click to set duration');
+                
+                // Enable duration input for ongoing sessions
+                const durationInput = document.getElementById('finish-duration');
+                durationInput.removeAttribute('readonly');
+                durationInput.value = '';
             } else {
                 // Session is finished - hide finish button
                 finishBtn.classList.add('disabled');
                 finishBtn.setAttribute('title', 'Session is already finished');
                 finishBtn.setAttribute('aria-label', 'Finished Session - cannot finish again');
+                
+                // Make duration input read-only for finished sessions
+                const durationInput = document.getElementById('finish-duration');
+                durationInput.setAttribute('readonly', 'true');
+                durationInput.value = session.duration || '';
             }
             
             // Always show match form (can add matches to finished sessions)
@@ -864,6 +874,7 @@
             const matchesContent = document.getElementById('matches-content');
             const finishBtn = document.getElementById('finish-session-btn');
             const finishError = document.getElementById('finish-error');
+            const finishDurationInput = document.getElementById('finish-duration');
             
             if (tabName === 'overview') {
                 overviewTab.classList.add('active');
@@ -872,6 +883,14 @@
                 matchesContent.classList.add('hidden');
                 finishBtn.classList.remove('hidden');
                 finishError.classList.remove('hidden');
+                
+                // Restore read-only state based on session status
+                // This is set in showSessionDetail and should persist
+                if (finishBtn.classList.contains('disabled')) {
+                    finishDurationInput.setAttribute('readonly', 'true');
+                } else {
+                    finishDurationInput.removeAttribute('readonly');
+                }
             } else if (tabName === 'matches') {
                 overviewTab.classList.remove('active');
                 matchesTab.classList.add('active');
@@ -1152,6 +1171,14 @@
         async finishSession() {
             const modal = document.getElementById('session-modal');
             const sessionId = parseInt(modal.querySelector('#session-modal-title').textContent.replace('Session #', ''));
+            
+            // Check if session is already finished before making the API call
+            const session = this.sessions.find(s => s.id === sessionId);
+            if (session && session.duration !== 'Ongoing') {
+                // Session is already finished - show error and return
+                this.showError('finish-error', 'This session is already finished.');
+                return;
+            }
             
             // Clear previous errors
             this.clearErrors();
