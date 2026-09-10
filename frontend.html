@@ -716,9 +716,74 @@
                 entries.forEach(r => { map[r.player.id] = r; });
                 return map;
             };
+
+            // Calculate win prediction for the overview
+            // Use last match players if available, otherwise use default session players
+            const team1Players = session.matches && session.matches.length > 0 
+                ? session.matches[session.matches.length - 1].team1 
+                : session.team1;
+            const team2Players = session.matches && session.matches.length > 0 
+                ? session.matches[session.matches.length - 1].team2 
+                : session.team2;
+
+            // Calculate team average ratings for win prediction
+            const playerRatings = {};
+            const allRatings = session.matches ? session.matches.map(m => getMatchRatings(m.id)) : [];
+            allRatings.forEach(ratingsMap => {
+                Object.entries(ratingsMap).forEach(([pid, rating]) => {
+                    playerRatings[pid] = rating;
+                });
+            });
+
+            const getLatestRating = (player) => {
+                const r = playerRatings[player.id];
+                if (r && r.rating !== undefined && r.rating !== null) {
+                    return Number(r.rating);
+                }
+                return null;
+            };
+
+            const calcTeamAvg = (players) => {
+                const ratings = players.map(getLatestRating).filter(r => r !== null);
+                if (ratings.length === 0) return null;
+                return ratings.reduce((a, b) => a + b, 0) / ratings.length;
+            };
+
+            const t1Avg = calcTeamAvg(team1Players);
+            const t2Avg = calcTeamAvg(team2Players);
+
+            let winPredictionHtml = '';
+            if (t1Avg !== null && t2Avg !== null) {
+                const diff = t1Avg - t2Avg;
+                const winProb = 100 / (1 + Math.pow(10, -diff / 400));
+                const t1Color = winProb > 50 ? '#2e7d32' : '#c62828';
+                const t2Color = winProb > 50 ? '#c62828' : '#2e7d32';
+                const t1Fav = winProb > 50 ? ' favorite' : '';
+                const t2Fav = winProb > 50 ? ' underdog' : '';
+                winPredictionHtml = `
+                    <div style="margin: 15px 0; padding: 12px; background: #f5f5f5; border-radius: 6px; border: 1px solid #e0e0e0;">
+                        <div style="font-size: 12px; color: #666; margin-bottom: 8px; font-weight: 500;">🎯 Current Win Prediction</div>
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+                            <div style="flex: 1; text-align: center;">
+                                <div style="font-size: 12px; color: #888; margin-bottom: 4px;">Team 1${t1Fav}</div>
+                                <div style="font-size: 28px; font-weight: bold; color: ${t1Color};">${(100 - winProb).toFixed(0)}%</div>
+                            </div>
+                            <div style="font-size: 14px; color: #999;">vs</div>
+                            <div style="flex: 1; text-align: center;">
+                                <div style="font-size: 12px; color: #888; margin-bottom: 4px;">Team 2${t2Fav}</div>
+                                <div style="font-size: 28px; font-weight: bold; color: ${t2Color};">${winProb.toFixed(0)}%</div>
+                            </div>
+                        </div>
+                        <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #e0e0e0; font-size: 11px; color: #888; text-align: center;">
+                            Based on latest Elo ratings
+                        </div>
+                    </div>
+                `;
+            }
             
             // Overview tab content
             const overviewHtml = `
+                ${winPredictionHtml}
                 <div class="session-meta">
                     <span>📅 Started: ${started}</span>
                     <span>⏱️ Duration: ${duration}</span>${avgMatchHtml}
@@ -1238,12 +1303,12 @@
             return `<div class="match-item" style="padding: 16px; border-left: 4px solid #1976d2; border-right: 4px solid #d32f2f;">
                 <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; gap: 10px;">
                     <div style="flex: 1;">
-                        <div style="font-size: 12px; color: #999; margin-bottom: 4px; font-weight: 500;">🟦 Team 1</div>
-                        <div style="color: #333; font-size: 14px;">${match.team1.map(nameWithRating).join(', ')}</div>
+                        <div style="font-size: 12px; color: #999; margin-bottom: 8px; font-weight: 500;">🟦 Team 1</div>
+                        ${match.team1.map(p => `<div style="color: #333; font-size: 14px; margin-bottom: 4px;">${nameWithRating(p)}</div>`).join('')}
                     </div>
                     <div style="flex: 1; text-align: right;">
-                        <div style="font-size: 12px; color: #999; margin-bottom: 4px; font-weight: 500;">🟥 Team 2</div>
-                        <div style="color: #333; font-size: 14px;">${match.team2.map(nameWithRating).join(', ')}</div>
+                        <div style="font-size: 12px; color: #999; margin-bottom: 8px; font-weight: 500;">🟥 Team 2</div>
+                        ${match.team2.map(p => `<div style="color: #333; font-size: 14px; margin-bottom: 4px;">${nameWithRating(p)}</div>`).join('')}
                     </div>
                 </div>
                 
