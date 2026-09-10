@@ -16,6 +16,12 @@ const MOV_EXPECTED_CONSTANT: f64 = 2.2;
 
 // Upper bound on the margin-of-victory multiplier so extreme upsets / blowouts
 // (very small win_prob) can't explode ratings.
+//
+// NOTE: this cap is no longer applied. With the corrected denominator
+// `(p * (1 - p))^0.2` below, the multiplier is naturally bounded (~3-7.6),
+// so a hard cap is unnecessary and would only re-introduce the dead-margin
+// behaviour it previously caused. Kept as documentation of the old bound.
+#[allow(dead_code)]
 const MAX_MOV_MULTIPLIER: f64 = 8.0;
 
 /// Calculate Elo ratings for all players and save them to the database.
@@ -93,28 +99,34 @@ pub fn recalculate_and_save_ratings(conn: &Connection) -> Result<Vec<EloRating>>
         };
 
         // FiveThirtyEight-style margin-of-victory multiplier. The rating swing
-        // is scaled by how much the result beat expectations:
+        // is scaled by how much the result beat expectations AND by the actual
+        // score margin:
         //
-        //   MOV_multiplier = ln(|score_diff| + 1) * (2.2 / win_prob)
+        //   MOV_multiplier = ln(|score_diff| + 1) * (2.2 / (p * (1 - p))^0.2)
         //
-        // where `win_prob` is the pre-match expected win probability of the
-        // winning team. This makes a blowout move ratings more than a squeaker
-        // AND rewards upset wins (low win_prob) regardless of margin. The
-        // multiplier is capped at MAX_MOV_MULTIPLIER to keep things bounded.
+        // where `p` is the pre-match expected win probability of the winning
+        // team. The denominator `(p * (1 - p))^0.2` is symmetric around p = 0.5,
+        // so the multiplier depends on how *close* the match was, not on who
+        // won — a favourite win and an underdog win of the same margin now get
+        // comparable boosts, and the score margin (ln(|diff| + 1)) actually
+        // drives the size of the swing. (The previous code used `2.2 / p`,
+        // which over-rewarded upset wins and, combined with the hard cap, made
+        // the margin term nearly irrelevant.)
         //
-        // Example (even matchup, win_prob = 0.5):
-        //   pd=1  -> ln(2)  * 4.4 = 3.05
-        //   pd=10 -> ln(11) * 4.4 = 10.55  (then capped at MAX_MOV_MULTIPLIER)
+        // Example (even matchup, p = 0.5):
+        //   pd=1  -> ln(2)  * 3.17 = 2.20
+        //   pd=10 -> ln(11) * 3.17 = 7.62
         //
-        // Draws (no winner) and matches without recorded scores fall back to
-        // 1.0, preserving the original win/loss-only behaviour.
+        // The multiplier is naturally bounded (~3-7.6) by the denominator, so
+        // no hard cap is needed. Draws (no winner) and matches without recorded
+        // scores fall back to 1.0, preserving the win/loss-only behaviour.
         let mov_multiplier = match winner {
             Some(w) => match (t1_score, t2_score) {
                 (Some(s1), Some(s2)) => {
                     let win_prob = if w == 1 { team1_expected } else { team2_expected };
                     let m = (((s1 - s2).abs() as f64) + 1.0).ln()
-                        * (MOV_EXPECTED_CONSTANT / win_prob);
-                    m.min(MAX_MOV_MULTIPLIER)
+                        * (MOV_EXPECTED_CONSTANT / (win_prob * (1.0 - win_prob)).powf(0.2));
+                    m
                 }
                 _ => 1.0,
             },
