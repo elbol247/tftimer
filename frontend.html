@@ -766,12 +766,12 @@
                         <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
                             <div style="flex: 1; text-align: center;">
                                 <div style="font-size: 12px; color: #888; margin-bottom: 4px;">Team 1${t1Fav}</div>
-                                <div style="font-size: 28px; font-weight: bold; color: ${t1Color};">${(100 - winProb).toFixed(0)}%</div>
+                                <div style="font-size: 28px; font-weight: bold; color: ${t1Color};">${winProb.toFixed(0)}%</div>
                             </div>
                             <div style="font-size: 14px; color: #999;">vs</div>
                             <div style="flex: 1; text-align: center;">
                                 <div style="font-size: 12px; color: #888; margin-bottom: 4px;">Team 2${t2Fav}</div>
-                                <div style="font-size: 28px; font-weight: bold; color: ${t2Color};">${winProb.toFixed(0)}%</div>
+                                <div style="font-size: 28px; font-weight: bold; color: ${t2Color};">${(100 - winProb).toFixed(0)}%</div>
                             </div>
                         </div>
                         <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #e0e0e0; font-size: 11px; color: #888; text-align: center;">
