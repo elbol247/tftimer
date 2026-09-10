@@ -707,6 +707,21 @@
                 console.error('Failed to load match ratings:', err);
             }
 
+            // Fetch current global Elo ratings for win prediction when no matches exist
+            let globalRatingsMap = {};
+            try {
+                const globalRatingsRes = await fetch('/elo/ratings');
+                if (globalRatingsRes.ok) {
+                    const globalRatings = await globalRatingsRes.json();
+                    // Build a player_id -> rating map
+                    globalRatingsMap = Object.fromEntries(
+                        globalRatings.ratings.map(r => [r.player.id, r.rating])
+                    );
+                }
+            } catch (err) {
+                console.error('Failed to load global ratings:', err);
+            }
+
             // Build a player_id -> rating lookup for each match so ratings can be
             // shown inline in the match cards.
             const getMatchRatings = (matchId) => {
@@ -736,9 +751,15 @@
             });
 
             const getLatestRating = (player) => {
+                // First check if we have a rating from the current session matches
                 const r = playerRatings[player.id];
                 if (r && r.rating !== undefined && r.rating !== null) {
                     return Number(r.rating);
+                }
+                // Fall back to global rating
+                const globalRating = globalRatingsMap[player.id];
+                if (globalRating !== undefined) {
+                    return globalRating;
                 }
                 return null;
             };
