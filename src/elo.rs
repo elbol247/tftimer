@@ -8,21 +8,16 @@ const INITIAL_RATING: f64 = 1200.0;
 // Elo K so a single blowout can't produce runaway rating changes.
 const K_FACTOR: f64 = 12.0;
 
-// FiveThirtyEight-style margin-of-victory constant. The multiplier is
-// amplified by how much a win beat expectations: `2.2 / winner's pre-match
-// win probability`. So underdog wins (low win_prob) get boosted, favourite
-// wins get dampened.
-const MOV_EXPECTED_CONSTANT: f64 = 2.2;
-
-// Upper bound on the margin-of-victory multiplier so extreme upsets / blowouts
-// (very small win_prob) can't explode ratings.
+// Margin-of-victory bonus. The standard Elo update `K * (actual - expected)`
+// already gives expected results a small swing (a heavy favourite winning
+// gains little; an underdog losing loses little). This factor only *modestly*
+// rewards winning by a large margin and does NOT depend on who was favoured,
+// so an expected win stays small no matter how lopsided the score is.
 //
-// NOTE: this cap is no longer applied. With the corrected denominator
-// `(p * (1 - p))^0.2` below, the multiplier is naturally bounded (~3-7.6),
-// so a hard cap is unnecessary and would only re-introduce the dead-margin
-// behaviour it previously caused. Kept as documentation of the old bound.
-#[allow(dead_code)]
-const MAX_MOV_MULTIPLIER: f64 = 8.0;
+// `MOV_COEF` controls how fast the bonus grows with the score gap; `MOV_CAP`
+// is a hard ceiling so extreme blowouts can't explode ratings.
+const MOV_COEF: f64 = 0.6;
+const MOV_CAP: f64 = 2.5;
 
 /// Calculate Elo ratings for all players and save them to the database.
 /// 
@@ -98,35 +93,28 @@ pub fn recalculate_and_save_ratings(conn: &Connection) -> Result<Vec<EloRating>>
             _ => (0.5, 0.5),
         };
 
-        // FiveThirtyEight-style margin-of-victory multiplier. The rating swing
-        // is scaled by how much the result beat expectations AND by the actual
-        // score margin:
+        // Margin-of-victory factor: starts at exactly 1.0 for a 1-goal game
+        // (so a close result equals plain Elo) and grows slowly with the score
+        // gap, capped at `MOV_CAP`. It multiplies the standard Elo update, so
+        // an expected win (favourite beats a much weaker team) stays small,
+        // while a dominant win is worth somewhat more. The factor depends only
+        // on the score margin, not on the pre-match ratings — that part is
+        // already handled by `(actual - expected)`.
         //
-        //   MOV_multiplier = ln(|score_diff| + 1) * (2.2 / (p * (1 - p))^0.2)
+        //   MOV_factor = 1 + MOV_COEF * (ln(|pd| + 1) - ln(2))
         //
-        // where `p` is the pre-match expected win probability of the winning
-        // team. The denominator `(p * (1 - p))^0.2` is symmetric around p = 0.5,
-        // so the multiplier depends on how *close* the match was, not on who
-        // won — a favourite win and an underdog win of the same margin now get
-        // comparable boosts, and the score margin (ln(|diff| + 1)) actually
-        // drives the size of the swing. (The previous code used `2.2 / p`,
-        // which over-rewarded upset wins and, combined with the hard cap, made
-        // the margin term nearly irrelevant.)
-        //
-        // Example (even matchup, p = 0.5):
-        //   pd=1  -> ln(2)  * 3.17 = 2.20
-        //   pd=10 -> ln(11) * 3.17 = 7.62
-        //
-        // The multiplier is naturally bounded (~3-7.6) by the denominator, so
-        // no hard cap is needed. Draws (no winner) and matches without recorded
-        // scores fall back to 1.0, preserving the win/loss-only behaviour.
-        let mov_multiplier = match winner {
-            Some(w) => match (t1_score, t2_score) {
+        // Examples (pd = final score difference):
+        //   pd=1  -> 1.00   (plain Elo)
+        //   pd=2  -> 1.16
+        //   pd=5  -> 1.44
+        //   pd=8  -> 1.90
+        //   pd=10 -> 2.02
+        let mov_factor = match winner {
+            Some(_) => match (t1_score, t2_score) {
                 (Some(s1), Some(s2)) => {
-                    let win_prob = if w == 1 { team1_expected } else { team2_expected };
-                    let m = (((s1 - s2).abs() as f64) + 1.0).ln()
-                        * (MOV_EXPECTED_CONSTANT / (win_prob * (1.0 - win_prob)).powf(0.2));
-                    m
+                    let pd = ((s1 - s2).abs() as f64) + 1.0;
+                    let f = 1.0 + MOV_COEF * (pd.ln() - 2.0_f64.ln());
+                    f.max(1.0).min(MOV_CAP)
                 }
                 _ => 1.0,
             },
@@ -136,7 +124,7 @@ pub fn recalculate_and_save_ratings(conn: &Connection) -> Result<Vec<EloRating>>
         // Update ratings for team 1 players and save
         for &player_id in &team1 {
             let rating = player_map.get_mut(&player_id).unwrap();
-            rating.rating += K_FACTOR * mov_multiplier * (team1_actual - team1_expected);
+            rating.rating += K_FACTOR * mov_factor * (team1_actual - team1_expected);
             rating.matches += 1;
             
             // Round to 2 decimal places and save
@@ -152,7 +140,7 @@ pub fn recalculate_and_save_ratings(conn: &Connection) -> Result<Vec<EloRating>>
         // Update ratings for team 2 players and save
         for &player_id in &team2 {
             let rating = player_map.get_mut(&player_id).unwrap();
-            rating.rating += K_FACTOR * mov_multiplier * (team2_actual - team2_expected);
+            rating.rating += K_FACTOR * mov_factor * (team2_actual - team2_expected);
             rating.matches += 1;
             
             // Round to 2 decimal places and save
