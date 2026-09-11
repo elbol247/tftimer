@@ -535,6 +535,7 @@ pub struct TeamStat {
     pub total_score_for: i64,
     pub total_score_against: i64,
     pub score_diff: i64,
+    pub elo_rating: f64,
 }
 
 /// Compute team statistics for all team pairings in a session or globally.
@@ -678,12 +679,12 @@ pub fn team_stats(
         ))
     })?;
     
-    // Now fetch player names for each team
+    // Now fetch player names and Elo ratings for each team
     let mut result = Vec::new();
     for row in rows {
         let (team_id, team_players, matches, wins, losses, draws, win_pct, score_for, score_against, score_diff) = row?;
         
-        // Parse player IDs and fetch names
+        // Parse player IDs and fetch names and Elo ratings
         let player_ids: Vec<i64> = team_players
             .split(',')
             .filter_map(|s| s.parse::<i64>().ok())
@@ -702,6 +703,41 @@ pub fn team_stats(
         
         let team_name = player_names.join(" + ");
         
+        // Calculate team Elo rating (average of player ratings)
+        let elo_rating = {
+            // Get current Elo ratings for each player
+            let mut total_rating = 0.0;
+            let mut count = 0;
+            for &pid in &player_ids {
+                match conn.query_row(
+                    "SELECT COALESCE(latest.rating, 1200.0) 
+                     FROM players p 
+                     LEFT JOIN (
+                         SELECT mr.player_id, mr.rating
+                         FROM match_ratings mr
+                         WHERE mr.match_id = (
+                             SELECT MAX(mr2.match_id) FROM match_ratings mr2 WHERE mr2.player_id = mr.player_id
+                         )
+                     ) latest ON latest.player_id = p.id
+                     WHERE p.id = ?1",
+                    [pid],
+                    |r| r.get::<_, f64>(0)
+                ) {
+                    Ok(rating) => {
+                        total_rating += rating;
+                        count += 1;
+                    }
+                    Err(_) => {}
+                }
+            }
+            
+            if count > 0 {
+                total_rating / count as f64
+            } else {
+                1200.0  // Default initial rating
+            }
+        };
+        
         result.push(TeamStat {
             team_id,
             team_name,
@@ -713,6 +749,7 @@ pub fn team_stats(
             total_score_for: score_for,
             total_score_against: score_against,
             score_diff,
+            elo_rating,
         });
     }
     

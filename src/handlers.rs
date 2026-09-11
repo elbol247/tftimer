@@ -291,6 +291,7 @@ pub struct TeamStatRow {
     pub total_score_for: i64,
     pub total_score_against: i64,
     pub score_diff: i64,
+    pub elo_rating: f64,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -777,6 +778,7 @@ pub async fn global_stats(query: web::Query<StatsQuery>) -> impl Responder {
 pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder {
     let range = resolve_range(query.range.as_deref().unwrap_or(""));
     let min_matches = query.min_matches.unwrap_or(0);
+    let by = query.by.as_deref().unwrap_or("wins");  // Sort order: wins (default), elo, or time
     let conn = connect();
     
     // If a range is specified, we need to get matches within that range
@@ -791,13 +793,26 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
     };
     
     // Filter teams by minimum matches
-    let stats: Vec<TeamStat> = stats
+    let mut stats: Vec<TeamStat> = stats
         .into_iter()
         .filter(|s| s.matches >= min_matches)
         .collect();
     
-    // If range is specified, we could filter here by checking match dates
-    // For now, just return all teams
+    // Sort by requested field
+    match by {
+        "elo" => stats.sort_by(|a, b| {
+            b.elo_rating
+                .partial_cmp(&a.elo_rating)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.team_name.cmp(&b.team_name))
+        }),
+        "time" => stats.sort_by(|a, b| {
+            b.matches
+                .cmp(&a.matches)
+                .then_with(|| a.team_name.cmp(&b.team_name))
+        }),
+        _ => {} // "wins" (default): keep the SQL ordering (by wins DESC)
+    }
     
     let rows: Vec<TeamStatRow> = stats
         .into_iter()
@@ -819,6 +834,7 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
                 total_score_for: s.total_score_for,
                 total_score_against: s.total_score_against,
                 score_diff: s.score_diff,
+                elo_rating: s.elo_rating,
             }
         })
         .collect();

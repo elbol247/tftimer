@@ -399,6 +399,14 @@
                         </select>
                     </div>
                     <div>
+                        <label>Sort By</label>
+                        <select id="team-sort-by">
+                            <option value="wins">Wins</option>
+                            <option value="elo">Elo Rating</option>
+                            <option value="time">Matches</option>
+                        </select>
+                    </div>
+                    <div>
                         <label>Min Matches</label>
                         <input type="number" id="team-min-matches" value="0" min="0" style="width: 80px;">
                     </div>
@@ -1451,11 +1459,13 @@
         
         async loadTeamStats() {
             const range = document.getElementById('team-stats-range').value;
+            const sortBy = document.getElementById('team-sort-by').value;
             const minMatches = parseInt(document.getElementById('team-min-matches').value) || 0;
             
             let url = '/stats/teams';
             const params = new URLSearchParams();
             if (range) params.append('range', range);
+            if (sortBy) params.append('by', sortBy);
             if (minMatches > 0) params.append('min_matches', minMatches.toString());
             const qs = params.toString();
             if (qs) url += '?' + qs;
@@ -1498,6 +1508,7 @@
                                 <th>Losses</th>
                                 <th>Draws</th>
                                 <th>Win %</th>
+                                <th>Elo</th>
                                 <th>Score For</th>
                                 <th>Score Against</th>
                                 <th>Diff</th>
@@ -1522,6 +1533,7 @@
                 <td style="color: #dc3545;">${t.losses}</td>
                 <td>${t.draws}</td>
                 <td>${winPct}</td>
+                <td style="font-weight: 600; color: #1e70bf;">${t.elo_rating.toFixed(2)}</td>
                 <td>${t.total_score_for}</td>
                 <td>${t.total_score_against}</td>
                 <td style="font-weight: 500; ${t.score_diff > 0 ? 'color: #28a745;' : t.score_diff < 0 ? 'color: #dc3545;' : ''}">${t.score_diff > 0 ? '+' : ''}${t.score_diff}</td>
