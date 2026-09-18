@@ -39,7 +39,8 @@ NEVER run dev against the stable DB. The two scripts already isolate them via
 ## Database rules
 - **DEV DB (`data/dev/tftimer.db`):** You can do whatever you want—no backup needed.
 - **STABLE DB (`data/stable/tftimer.db`):** Never touch it manually. The stable instance
-  handles backups automatically via `db::open`.
+  handles backups automatically via `db::open`. Do not rebuild `target/release/tftimer`,
+  restore backups, or modify `data/stable/` files unless explicitly instructed to do so.
 
 ## Source map
 - `src/main.rs` — routes, config env vars, `#[cfg(test)] test_db` (opens root `tftimer.db`).
@@ -61,3 +62,5 @@ NEVER run dev against the stable DB. The two scripts already isolate them via
 - Edit `data/stable/frontend.html` expecting the dev UI to change — it is the
   frozen stable copy. Edit root `frontend.html`; copy it into `data/stable` on promote.
 - Run schema/migration changes or manual SQL against the STABLE DB.
+- Rebuild `target/release/tftimer`, restore DB backups, or modify `data/stable/` files
+  unless explicitly instructed to do so.
