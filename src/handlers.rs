@@ -256,6 +256,7 @@ pub struct PlayerStatRow {
     pub elo_rating: Option<f64>,
     pub score_for: i64,
     pub score_against: i64,
+    pub score_diff: i64,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -715,6 +716,7 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
                 elo_rating,
                 score_for: s.score_for,
                 score_against: s.score_against,
+                score_diff: s.score_diff,
             }
         })
         .collect();

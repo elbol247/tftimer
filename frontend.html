@@ -1433,6 +1433,7 @@
                                 <th>Elo Rating</th>
                                 <th>Goals For</th>
                                 <th>Goals Against</th>
+                                <th>Difference</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -1458,6 +1459,7 @@
                 <td style="font-weight: 600; color: #666;">${p.elo_rating !== null && p.elo_rating !== undefined ? p.elo_rating.toFixed(2) : '-'}</td>
                 <td style="color: #28a745; font-weight: 600;">${p.score_for}</td>
                 <td style="color: #dc3545; font-weight: 600;">${p.score_against}</td>
+                <td style="font-weight: 500; ${p.score_diff > 0 ? 'color: #28a745;' : p.score_diff < 0 ? 'color: #dc3545;' : ''}">${p.score_diff > 0 ? '+' : ''}${p.score_diff}</td>
             </tr>`;
         },
         

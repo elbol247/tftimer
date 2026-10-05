@@ -317,6 +317,7 @@ pub struct PlayerStat {
     pub draws: i64,
     pub score_for: i64,
     pub score_against: i64,
+    pub score_diff: i64,
 }
 
 /// Resolve a date-range filter string into (from, to) SQL timestamps.
@@ -464,6 +465,7 @@ pub fn player_full_stats(
             draws: row.get(7)?,
             score_for: row.get(8)?,
             score_against: row.get(9)?,
+            score_diff: row.get(10)?,
         })
     })?;
     rows.collect()
