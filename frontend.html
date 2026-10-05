@@ -1431,6 +1431,8 @@
                                 <th>Draws</th>
                                 <th>Win %</th>
                                 <th>Elo Rating</th>
+                                <th>Goals For</th>
+                                <th>Goals Against</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -1454,6 +1456,8 @@
                 <td>${p.draws}</td>
                 <td>${p.win_pct}%</td>
                 <td style="font-weight: 600; color: #666;">${p.elo_rating !== null && p.elo_rating !== undefined ? p.elo_rating.toFixed(2) : '-'}</td>
+                <td style="color: #28a745; font-weight: 600;">${p.score_for}</td>
+                <td style="color: #dc3545; font-weight: 600;">${p.score_against}</td>
             </tr>`;
         },
         

@@ -315,6 +315,8 @@ pub struct PlayerStat {
     pub wins: i64,
     pub losses: i64,
     pub draws: i64,
+    pub score_for: i64,
+    pub score_against: i64,
 }
 
 /// Resolve a date-range filter string into (from, to) SQL timestamps.
@@ -416,7 +418,9 @@ pub fn player_full_stats(
                   COUNT(DISTINCT m.id) AS matches,\n\
                   SUM(CASE WHEN m.winner = mp.team THEN 1 ELSE 0 END) AS wins,\n\
                   SUM(CASE WHEN m.winner IS NOT NULL AND m.winner <> mp.team THEN 1 ELSE 0 END) AS losses,\n\
-                  SUM(CASE WHEN m.winner IS NULL THEN 1 ELSE 0 END) AS draws\n\
+                  SUM(CASE WHEN m.winner IS NULL THEN 1 ELSE 0 END) AS draws,\n\
+                  COALESCE(SUM(CASE WHEN mp.team = 1 THEN m.team1_score ELSE m.team2_score END), 0) AS score_for,\n\
+                  COALESCE(SUM(CASE WHEN mp.team = 1 THEN m.team2_score ELSE m.team1_score END), 0) AS score_against\n\
            FROM players p\n\
            LEFT JOIN match_players mp ON mp.player_id = p.id\n\
            LEFT JOIN matches m ON m.id = mp.match_id\n\
@@ -429,7 +433,9 @@ pub fn player_full_stats(
                 COALESCE(pms.matches, 0) AS matches,\n\
                 COALESCE(pms.wins, 0) AS wins,\n\
                 COALESCE(pms.losses, 0) AS losses,\n\
-                COALESCE(pms.draws, 0) AS draws\n\
+                COALESCE(pms.draws, 0) AS draws,\n\
+                COALESCE(pms.score_for, 0) AS score_for,\n\
+                COALESCE(pms.score_against, 0) AS score_against\n\
          FROM players p\n\
          LEFT JOIN pss ON pss.pid = p.id\n\
          LEFT JOIN pms ON pms.pid = p.id\n\
@@ -456,6 +462,8 @@ pub fn player_full_stats(
             wins: row.get(5)?,
             losses: row.get(6)?,
             draws: row.get(7)?,
+            score_for: row.get(8)?,
+            score_against: row.get(9)?,
         })
     })?;
     rows.collect()
