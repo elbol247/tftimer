@@ -55,7 +55,14 @@ NEVER run dev against the stable DB. The two scripts already isolate them via
 - Run dev: `./run-dev.sh` (port 8082).
 - Build frozen binary: `cargo build --release`.
 - Tests: `cargo test` (read-only against root `tftimer.db`; auto-backed-up).
-- Promote dev→stable: `cargo build --release` → `cp frontend.html data/stable/` → restart stable.
+- Promote dev→stable:
+  1. Increment version in `Cargo.toml` (e.g., `0.1.0` → `0.2.0`).
+  2. Commit changes: `git commit -am "v{version}"`.
+  3. Tag the commit: `git tag release/{version}`.
+  4. Push branch and tags: `git push && git push --tags`.
+  5. Build frozen binary: `cargo build --release`.
+  6. Copy frontend: `cp frontend.html data/stable/`.
+  7. Restart stable instance.
 
 ## Do NOT
 - Bind both instances to 8081, or point both at the same `TFTIMER_DB`.
@@ -64,3 +71,4 @@ NEVER run dev against the stable DB. The two scripts already isolate them via
 - Run schema/migration changes or manual SQL against the STABLE DB.
 - Rebuild `target/release/tftimer`, restore DB backups, or modify `data/stable/` files
   unless explicitly instructed to do so.
+- Promote to stable without incrementing version and tagging the commit as `release/{version}`.
