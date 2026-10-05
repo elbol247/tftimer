@@ -436,7 +436,8 @@ pub fn player_full_stats(
                 COALESCE(pms.losses, 0) AS losses,\n\
                 COALESCE(pms.draws, 0) AS draws,\n\
                 COALESCE(pms.score_for, 0) AS score_for,\n\
-                COALESCE(pms.score_against, 0) AS score_against\n\
+                COALESCE(pms.score_against, 0) AS score_against,\n\
+                COALESCE(pms.score_for, 0) - COALESCE(pms.score_against, 0) AS score_diff\n\
          FROM players p\n\
          LEFT JOIN pss ON pss.pid = p.id\n\
          LEFT JOIN pms ON pms.pid = p.id\n\
@@ -556,17 +557,51 @@ pub struct TeamStat {
 ///
 /// If `session_id` is `Some`, only matches from that session are considered.
 /// If `session_id` is `None`, all matches across all sessions are aggregated.
+///
+/// If `filter_player_name` is `Some`, only teams containing this player are included.
 pub fn team_stats(
     conn: &rusqlite::Connection,
     session_id: Option<i64>,
+    filter_player_name: Option<&str>,
 ) -> Result<Vec<TeamStat>> {
     // We need to aggregate by actual player pairings, not by team number (1 or 2)
     // A team is defined by the set of players who play together (order doesn't matter).
     // For matches with 2 players per team, we create a team identifier from player IDs.
     // The key insight: we must sort/normalize player IDs so (1,2) and (2,1) are the same team.
+    // If a player filter is provided, we only include teams containing that player.
+    
+    let having_clause = if let Some(player_name) = filter_player_name {
+        // Find the player ID
+        let player_lower = player_name.to_lowercase();
+        let player_id: i64 = conn.query_row(
+            "SELECT id FROM players WHERE lower(name) = ?1",
+            [player_lower],
+            |r| r.get(0),
+        ).ok().unwrap_or(0);
+        
+        if player_id == 0 {
+            return Ok(Vec::new()); // No such player, return empty result
+        }
+        
+        // Filter teams to only those containing this player using HAVING
+        // The team_players is a comma-separated list of player IDs like "1,2,3"
+        // We use INSTR to check if the player_id is in that list
+        // The placeholder depends on whether session_id is provided
+        Some((player_id, session_id.is_some()))
+    } else {
+        None
+    };
     
     let sql = if let Some(_sid) = session_id {
-        r#"WITH match_team_players AS (
+        let having_sql = having_clause.as_ref().map(|(_player_id, has_session)| {
+            if *has_session {
+                "HAVING INSTR(',' || team_players || ',', ',' || CAST(?2 AS TEXT) || ',') > 0"
+            } else {
+                "HAVING INSTR(',' || team_players || ',', ',' || CAST(?1 AS TEXT) || ',') > 0"
+            }
+        }).unwrap_or("");
+        
+        format!(r#"WITH match_team_players AS (
           -- For each match and team, get sorted player IDs as a team identifier
           SELECT
             m.id AS match_id,
@@ -599,6 +634,7 @@ pub fn team_stats(
           JOIN match_team_players mtp ON m.id = mtp.match_id
           WHERE m.session_id = ?1
           GROUP BY mtp.team_players
+          {having_sql}
         )
         SELECT
           row_number() OVER (ORDER BY wins DESC) AS team_id,
@@ -614,10 +650,18 @@ pub fn team_stats(
           score_against,
           score_for - score_against AS score_diff
         FROM team_match_stats
-        ORDER BY win_pct DESC, score_diff DESC"#
+        ORDER BY win_pct DESC, score_diff DESC"#, having_sql = having_sql)
 
     } else {
-        r#"WITH match_team_players AS (
+        let having_sql = having_clause.as_ref().map(|(_player_id, has_session)| {
+            if *has_session {
+                "HAVING INSTR(',' || team_players || ',', ',' || CAST(?2 AS TEXT) || ',') > 0"
+            } else {
+                "HAVING INSTR(',' || team_players || ',', ',' || CAST(?1 AS TEXT) || ',') > 0"
+            }
+        }).unwrap_or("");
+        
+        format!(r#"WITH match_team_players AS (
           -- For each match and team, get sorted player IDs as a team identifier
           SELECT
             m.id AS match_id,
@@ -648,6 +692,7 @@ pub fn team_stats(
           FROM matches m
           JOIN match_team_players mtp ON m.id = mtp.match_id
           GROUP BY mtp.team_players
+          {having_sql}
         )
         SELECT
           row_number() OVER (ORDER BY wins DESC) AS team_id,
@@ -663,15 +708,17 @@ pub fn team_stats(
           score_against,
           score_for - score_against AS score_diff
         FROM team_match_stats
-        ORDER BY win_pct DESC, score_diff DESC"#
+        ORDER BY win_pct DESC, score_diff DESC"#, having_sql = having_sql)
     };
 
-    let mut stmt = conn.prepare(sql)?;
-    let params: Vec<rusqlite::types::Value> = if let Some(sid) = session_id {
-        vec![rusqlite::types::Value::Integer(sid)]
-    } else {
-        Vec::new()
-    };
+    let mut stmt = conn.prepare(&sql)?;
+    let mut params: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(sid) = session_id {
+        params.push(rusqlite::types::Value::Integer(sid));
+    }
+    if let Some((player_id, _)) = having_clause {
+        params.push(rusqlite::types::Value::Integer(player_id));
+    }
 
     // We need to fetch player names for each team
     let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {

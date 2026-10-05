@@ -1,0 +1,6 @@
+Starting DEV tftimer on http://127.0.0.1:8082
+  DB=data/dev/tftimer.db  FRONTEND=./frontend.html (live edits)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.20s
+     Running `target\debug\tftimer.exe`
+tftimer API listening on http://127.0.0.1:8082
+error: process didn't exit successfully: `target\debug\tftimer.exe` (exit code: 1)
