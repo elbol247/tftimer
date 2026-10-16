@@ -290,7 +290,46 @@ pub fn get_matches_for_session(conn: &rusqlite::Connection, session_id: i64) -> 
     Ok(out)
 }
 
-fn players_in_match(conn: &rusqlite::Connection, match_id: i64, team: i64) -> Result<Vec<Player>> {
+/// Delete a match and all related data (match_players, match_ratings).
+/// Returns the number of affected rows.
+pub fn delete_match(conn: &rusqlite::Connection, match_id: i64) -> Result<usize> {
+    // Delete match_ratings first (foreign key dependency)
+    let ratings_deleted = conn.execute(
+        "DELETE FROM match_ratings WHERE match_id = ?1",
+        [match_id],
+    )?;
+    
+    // Delete match_players (foreign key dependency)
+    let players_deleted = conn.execute(
+        "DELETE FROM match_players WHERE match_id = ?1",
+        [match_id],
+    )?;
+    
+    // Finally delete the match itself
+    let match_deleted = conn.execute(
+        "DELETE FROM matches WHERE id = ?1",
+        [match_id],
+    )?;
+    
+    Ok(ratings_deleted + players_deleted + match_deleted)
+}
+
+/// Update a match's team compositions, scores, and winner.
+/// Returns Ok(1) if the match was found and updated, Ok(0) if not found.
+pub fn update_match(
+    conn: &rusqlite::Connection,
+    match_id: i64,
+    team1_score: Option<i64>,
+    team2_score: Option<i64>,
+    winner: Option<i64>,
+) -> Result<usize> {
+    conn.execute(
+        "UPDATE matches SET team1_score = ?1, team2_score = ?2, winner = ?3 WHERE id = ?4",
+        (team1_score, team2_score, winner, match_id),
+    )
+}
+
+pub fn players_in_match(conn: &rusqlite::Connection, match_id: i64, team: i64) -> Result<Vec<Player>> {
     let mut stmt = conn.prepare(
         "SELECT p.id, p.name FROM match_players mp
          JOIN players p ON p.id = mp.player_id
@@ -300,6 +339,32 @@ fn players_in_match(conn: &rusqlite::Connection, match_id: i64, team: i64) -> Re
         Ok(Player { id: row.get(0)?, name: row.get(1)? })
     })?.collect::<Result<Vec<_>>>()?;
     Ok(players)
+}
+
+/// Replace all players in a match for a specific team.
+/// This deletes existing players and inserts new ones.
+pub fn replace_match_players(
+    conn: &rusqlite::Connection,
+    match_id: i64,
+    team: i64,
+    player_names: &[String],
+) -> Result<()> {
+    // Delete existing players for this team
+    conn.execute(
+        "DELETE FROM match_players WHERE match_id = ?1 AND team = ?2",
+        (match_id, team),
+    )?;
+    
+    // Insert new players
+    for name in player_names {
+        let player = get_or_create_player(conn, name)?;
+        conn.execute(
+            "INSERT INTO match_players (match_id, player_id, team) VALUES (?1, ?2, ?3)",
+            (match_id, player.id, team),
+        )?;
+    }
+    
+    Ok(())
 }
 
 pub fn session_exists(conn: &rusqlite::Connection, session_id: i64) -> Result<bool> {

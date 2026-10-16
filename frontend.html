@@ -216,6 +216,7 @@
                     </select>
                 </div>
                 <button onclick="app.loadGlobalStats()" class="primary">Refresh</button>
+                <button onclick="app.recalculateEloRatings()" class="secondary" title="Recalculate all Elo ratings from match history">⚡ Recalculate</button>
             </div>
         </div>
         <div id="global-error" class="error hidden"></div>
@@ -445,6 +446,7 @@
     const app = {
         currentView: 'create',
         sessions: [],
+        currentSessionMatches: [],  // Store matches for current session modal
         
         async init() {
             // Set the initial view synchronously, BEFORE any async work. Otherwise
@@ -896,6 +898,9 @@
                 <div id="matches-content" class="hidden">${matchesHtml}</div>
             `;
             
+            // Store matches for editing/deleting
+            this.currentSessionMatches = session.matches || [];
+            
             // Show match form for all sessions (can add matches to finished sessions)
             // Only show finish button for ongoing sessions
             const finishBtn = document.getElementById('finish-session-btn');
@@ -1193,22 +1198,37 @@
             if (winner) payload.winner = winner;
             
             try {
-                const res = await fetch(`/sessions/${sessionId}/matches`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
-                });
+                const modal = document.getElementById('session-modal');
+                const editingMatchId = modal.dataset.editingMatchId;
+                
+                let res;
+                if (editingMatchId) {
+                    // Editing existing match
+                    const matchId = parseInt(editingMatchId);
+                    res = await fetch(`/sessions/${sessionId}/matches/${matchId}`, {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                } else {
+                    // Creating new match
+                    res = await fetch(`/sessions/${sessionId}/matches`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                }
                 
                 if (!res.ok) {
                     const err = await res.json();
-                    this.showError('match-error', err.error || 'Failed to create match');
+                    this.showError('match-error', err.error || 'Failed to save match');
                     return;
                 }
                 
                 // Show success
                 const successMsg = document.createElement('div');
                 successMsg.className = 'success';
-                successMsg.textContent = 'Match added successfully!';
+                successMsg.textContent = editingMatchId ? 'Match updated successfully!' : 'Match added successfully!';
                 successMsg.style.marginBottom = '15px';
                 
                 const matchForm = document.querySelector('#match-form-container form');
@@ -1220,6 +1240,11 @@
                 document.getElementById('match-score-team1').value = '';
                 document.getElementById('match-score-team2').value = '';
                 document.getElementById('match-winner').value = '';
+                delete modal.dataset.editingMatchId;
+                
+                // Reset button text
+                const submitBtn = modal.querySelector('#match-form-container form button[type="submit"]');
+                if (submitBtn) submitBtn.textContent = 'Add Match';
                 
                 setTimeout(() => {
                     successMsg.remove();
@@ -1228,7 +1253,7 @@
                 // Reload sessions to get updated matches
                 await this.loadSessions();
                 
-                // Refresh all stats since a new match was added
+                // Refresh all stats since a match was added/updated
                 await this.loadGlobalStats();
                 await this.loadStats();
                 await this.loadTeamStats();
@@ -1303,6 +1328,76 @@
             } catch (err) {
                 this.showError('finish-error', err.message);
             }
+        },
+        
+        async deleteMatch(matchId, sessionId) {
+            if (!confirm(`Are you sure you want to delete match #${matchId}? This will also delete all related data including player assignments and Elo ratings.`)) {
+                return;
+            }
+            
+            try {
+                const res = await fetch(`/sessions/${sessionId}/matches/${matchId}`, {
+                    method: 'DELETE'
+                });
+                
+                if (!res.ok) {
+                    const err = await res.json();
+                    alert(err.error || 'Failed to delete match');
+                    return;
+                }
+                
+                alert('Match deleted successfully!');
+                
+                // Reload sessions to get updated matches
+                await this.loadSessions();
+                
+                // Refresh all stats since a match was deleted
+                await this.loadGlobalStats();
+                await this.loadStats();
+                await this.loadTeamStats();
+                
+                // Reopen modal with updated data
+                await this.showSessionDetail(sessionId);
+            } catch (err) {
+                alert('Error deleting match: ' + err.message);
+            }
+        },
+        
+        async editMatch(matchId, sessionId) {
+            // Find the match in the modal
+            const modal = document.getElementById('session-modal');
+            const match = this.currentSessionMatches?.find(m => m.id === matchId);
+            if (!match) {
+                alert('Match not found');
+                return;
+            }
+            
+            // Populate the form with match data
+            document.getElementById('match-team1').value = match.team1.map(p => p.name).join(', ');
+            document.getElementById('match-team2').value = match.team2.map(p => p.name).join(', ');
+            
+            if (match.score && match.score.team1 !== null && match.score.team2 !== null) {
+                document.getElementById('match-score-team1').value = match.score.team1;
+                document.getElementById('match-score-team2').value = match.score.team2;
+            } else {
+                document.getElementById('match-score-team1').value = '';
+                document.getElementById('match-score-team2').value = '';
+            }
+            
+            // Set winner dropdown
+            const winnerSelect = document.getElementById('match-winner');
+            winnerSelect.value = match.winner || '';
+            
+            // Change the form title to indicate we're editing
+            const submitBtn = modal.querySelector('#match-form-container form button[type="submit"]');
+            submitBtn.textContent = 'Update Match';
+            
+            // Store the match ID for submission
+            modal.dataset.editingMatchId = matchId;
+            
+            // Scroll to the form
+            document.getElementById('match-form-container').classList.remove('hidden');
+            document.getElementById('match-form-container').scrollIntoView({ behavior: 'smooth' });
         },
         
 
@@ -1417,6 +1512,17 @@
                 </div>
                 
                 ${scoreHtml}
+                
+                <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid #e0e0e0; display: flex; justify-content: flex-end; gap: 8px;">
+                    <button onclick="event.stopPropagation(); app.editMatch(${match.id}, ${match.session_id});" 
+                            style="background: #1976d2; color: white; padding: 6px 12px; border: none; border-radius: 4px; cursor: pointer; font-size: 12px;">
+                        ✏️ Edit
+                    </button>
+                    <button onclick="event.stopPropagation(); app.deleteMatch(${match.id}, ${match.session_id});" 
+                            style="background: #d32f2f; color: white; padding: 6px 12px; border: none; border-radius: 4px; cursor: pointer; font-size: 12px;">
+                        🗑️ Delete
+                    </button>
+                </div>
                 
                 ${ratingSummary}
             </div>`;
@@ -1613,6 +1719,42 @@
                 this.renderGlobalStats(data);
             } catch (err) {
                 console.error('Failed to load global stats:', err);
+            }
+        },
+        
+        async recalculateEloRatings() {
+            if (!confirm('This will recalculate all Elo ratings from match history. This operation cannot be undone. Continue?')) {
+                return;
+            }
+            
+            try {
+                const res = await fetch('/elo/recalculate', {
+                    method: 'POST'
+                });
+                
+                if (!res.ok) {
+                    const err = await res.json();
+                    alert(err.error || 'Failed to recalculate ratings');
+                    return;
+                }
+                
+                alert('Elo ratings recalculated successfully!');
+                
+                // Refresh global stats and player stats to show updated ratings
+                await this.loadGlobalStats();
+                await this.loadStats();
+                await this.loadTeamStats();
+                
+                // Refresh session ratings if modal is open
+                const modal = document.getElementById('session-modal');
+                if (!modal.classList.contains('hidden')) {
+                    const sessionId = parseInt(modal.querySelector('#session-modal-title').textContent.replace('Session #', ''));
+                    if (sessionId) {
+                        await this.showSessionDetail(sessionId);
+                    }
+                }
+            } catch (err) {
+                alert('Error recalculating ratings: ' + err.message);
             }
         },
         

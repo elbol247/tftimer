@@ -41,6 +41,14 @@ async fn main() -> std::io::Result<()> {
                 "/sessions/{id}/matches",
                 web::post().to(handlers::create_match),
             )
+            .route(
+                "/sessions/{session_id}/matches/{match_id}",
+                web::delete().to(handlers::delete_match),
+            )
+            .route(
+                "/sessions/{session_id}/matches/{match_id}",
+                web::put().to(handlers::update_match),
+            )
             .route("/sessions/{session_id}/ratings", web::get().to(handlers::get_session_ratings))
             .route("/players", web::get().to(handlers::list_players))
             .route("/stats", web::get().to(handlers::player_stats))

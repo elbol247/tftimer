@@ -189,6 +189,22 @@ pub struct CreateMatch {
     pub winner: Option<i64>,
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateMatch {
+    /// Team 1 player names. If empty, teams remain unchanged.
+    #[serde(default)]
+    pub team1: Vec<String>,
+    /// Team 2 player names. If empty, teams remain unchanged.
+    #[serde(default)]
+    pub team2: Vec<String>,
+    /// Optional score, e.g. { "team1": 5, "team2": 3 }.
+    #[serde(default)]
+    pub score: Option<MatchScore>,
+    /// Winning team: 1, 2, or omitted to keep existing value.
+    #[serde(default)]
+    pub winner: Option<i64>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
 #[serde(default)]
 pub struct MatchScore {
@@ -624,6 +640,194 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
 }
 
 #[utoipa::path(
+    delete,
+    path = "/sessions/{session_id}/matches/{match_id}",
+    params(
+        ("session_id" = i64, Path, description = "Session id"),
+        ("match_id" = i64, Path, description = "Match id"),
+    ),
+    responses(
+        (status = 200, description = "Match deleted", body = serde_json::Value),
+        (status = 404, description = "Session or match not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn delete_match(
+    path: web::Path<(i64, i64)>,
+) -> impl Responder {
+    let (session_id, match_id) = path.into_inner();
+    let mut conn = connect();
+    
+    // Verify session exists
+    if !crate::db::session_exists(&conn, session_id).unwrap_or(false) {
+        return HttpResponse::NotFound().json(serde_json::json!({
+            "error": format!("Session #{session_id} does not exist.")
+        }));
+    }
+    
+    // Verify match exists
+    let match_exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM matches WHERE id = ?1",
+        [match_id],
+        |r| r.get(0),
+    ).unwrap_or(0);
+    
+    if match_exists == 0 {
+        return HttpResponse::NotFound().json(serde_json::json!({
+            "error": format!("Match #{match_id} does not exist.")
+        }));
+    }
+    
+    match crate::models::delete_match(&mut conn, match_id) {
+        Ok(deleted) => {
+            // Recalculate and save ratings after match deletion
+            let _ = crate::elo::recalculate_and_save_ratings(&conn);
+            HttpResponse::Ok().json(serde_json::json!({
+                "success": true,
+                "deleted": deleted
+            }))
+        }
+        Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
+            "error": format!("Failed to delete match: {e}")
+        })),
+    }
+}
+
+#[utoipa::path(
+    put,
+    path = "/sessions/{session_id}/matches/{match_id}",
+    params(
+        ("session_id" = i64, Path, description = "Session id"),
+        ("match_id" = i64, Path, description = "Match id"),
+    ),
+    request_body = UpdateMatch,
+    responses(
+        (status = 200, description = "Match updated", body = MatchView),
+        (status = 404, description = "Session or match not found", body = ErrorResponse),
+        (status = 400, description = "Bad request (invalid input)", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn update_match(
+    path: web::Path<(i64, i64)>,
+    data: web::Json<UpdateMatch>,
+) -> impl Responder {
+    let (session_id, match_id) = path.into_inner();
+    let body = data.into_inner();
+    let mut conn = connect();
+    
+    // Verify session exists
+    if !crate::db::session_exists(&conn, session_id).unwrap_or(false) {
+        return HttpResponse::NotFound().json(serde_json::json!({
+            "error": format!("Session #{session_id} does not exist.")
+        }));
+    }
+    
+    // Verify match exists
+    let match_exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM matches WHERE id = ?1",
+        [match_id],
+        |r| r.get(0),
+    ).unwrap_or(0);
+    
+    if match_exists == 0 {
+        return HttpResponse::NotFound().json(serde_json::json!({
+            "error": format!("Match #{match_id} does not exist.")
+        }));
+    }
+    
+    // Update match data
+    let (t1s, t2s) = match &body.score {
+        Some(s) => (s.team1, s.team2),
+        None => (None, None),
+    };
+    
+    match crate::models::update_match(
+        &mut conn,
+        match_id,
+        t1s,
+        t2s,
+        body.winner,
+    ) {
+        Ok(updated) => {
+            if updated == 0 {
+                return HttpResponse::InternalServerError().json(serde_json::json!({
+                    "error": "Match was not updated"
+                }));
+            }
+            
+            // Update match_players if teams were provided
+            if !body.team1.is_empty() || !body.team2.is_empty() {
+                // Use defaults for empty teams
+                let team1 = if body.team1.is_empty() {
+                    Vec::new()
+                } else {
+                    body.team1.clone()
+                };
+                let team2 = if body.team2.is_empty() {
+                    Vec::new()
+                } else {
+                    body.team2.clone()
+                };
+                
+                // Replace players for each team
+                if !team1.is_empty() {
+                    if let Err(e) = crate::models::replace_match_players(
+                        &mut conn, match_id, 1, &team1
+                    ) {
+                        return HttpResponse::InternalServerError().json(serde_json::json!({
+                            "error": format!("Failed to update team 1: {e}")
+                        }));
+                    }
+                }
+                if !team2.is_empty() {
+                    if let Err(e) = crate::models::replace_match_players(
+                        &mut conn, match_id, 2, &team2
+                    ) {
+                        return HttpResponse::InternalServerError().json(serde_json::json!({
+                            "error": format!("Failed to update team 2: {e}")
+                        }));
+                    }
+                }
+            }
+            
+            // Recalculate and save ratings after match update
+            let _ = crate::elo::recalculate_and_save_ratings(&conn);
+            
+            // Return the updated match
+            let updated_match = crate::models::get_matches_for_session(&conn, session_id)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|m| m.id == match_id)
+                .unwrap_or_else(|| {
+                    // Fetch directly if not in session matches list
+                    let team1 = crate::models::players_in_match(&conn, match_id, 1).unwrap_or_default();
+                    let team2 = crate::models::players_in_match(&conn, match_id, 2).unwrap_or_default();
+                    let (t1_score, t2_score, winner) = conn.query_row(
+                        "SELECT team1_score, team2_score, winner FROM matches WHERE id = ?1",
+                        [match_id],
+                        |r| Ok((r.get(0).ok().flatten(), r.get(1).ok().flatten(), r.get(2).ok().flatten()))
+                    ).unwrap_or_default();
+                    crate::models::Match {
+                        id: match_id,
+                        session_id,
+                        team1_score: t1_score,
+                        team2_score: t2_score,
+                        winner,
+                        team1,
+                        team2,
+                    }
+                });
+            
+            HttpResponse::Ok().json(match_view(&updated_match))
+        }
+        Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
+            "error": format!("Failed to update match: {e}")
+        })),
+    }
+}
+
+#[utoipa::path(
     get,
     path = "/players",
     responses(
@@ -869,10 +1073,10 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
         create_match, list_players, player_stats, global_stats, team_stats_handler,
         get_session_ratings, get_player,
         elo_ratings_handler, elo_match_ratings_handler, elo_predict_handler,
-        recalculate_ratings,
+        recalculate_ratings, delete_match, update_match,
     ),
     components(schemas(
-        CreateSession, UpdateSession, CreateMatch, MatchScore, Player,
+        CreateSession, UpdateSession, CreateMatch, UpdateMatch, MatchScore, Player,
         SessionView, MatchView, SessionDetail, CreateSessionResponse,
         UpdateSessionResponse, CreateMatchResponse, PlayerStatRow,
         PlayerStatsResponse, GlobalStatsResponse, ErrorResponse,
