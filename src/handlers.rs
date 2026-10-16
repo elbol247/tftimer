@@ -207,6 +207,9 @@ pub struct StatsQuery {
     pub by: Option<String>,
     #[serde(default)]
     pub min_matches: Option<i64>,
+    /// Filter teams to only those containing this player
+    #[serde(default)]
+    pub team_player: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -256,6 +259,7 @@ pub struct PlayerStatRow {
     pub elo_rating: Option<f64>,
     pub score_for: i64,
     pub score_against: i64,
+    pub score_diff: i64,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -715,6 +719,7 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
                 elo_rating,
                 score_for: s.score_for,
                 score_against: s.score_against,
+                score_diff: s.score_diff,
             }
         })
         .collect();
@@ -783,11 +788,12 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
     let range = resolve_range(query.range.as_deref().unwrap_or(""));
     let min_matches = query.min_matches.unwrap_or(0);
     let by = query.by.as_deref().unwrap_or("wins");  // Sort order: wins (default), elo, or time
+    let team_player = query.team_player.as_deref();
     let conn = connect();
     
     // If a range is specified, we need to get matches within that range
     // For now, we'll ignore the range for team stats (could be added later)
-    let stats = match models_team_stats(&conn, None) {
+    let stats = match models_team_stats(&conn, None, team_player) {
         Ok(s) => s,
         Err(e) => {
             return HttpResponse::InternalServerError().json(serde_json::json!({
@@ -940,8 +946,8 @@ fn models_global_stats(c: &Connection, r: Option<(String, String)>) -> rusqlite:
 }
 
 
-fn models_team_stats(c: &Connection, s: Option<i64>) -> rusqlite::Result<Vec<TeamStat>> {
-    crate::models::team_stats(c, s)
+fn models_team_stats(c: &Connection, s: Option<i64>, p: Option<&str>) -> rusqlite::Result<Vec<TeamStat>> {
+    crate::models::team_stats(c, s, p)
 }
 
 // Elo ratings endpoints

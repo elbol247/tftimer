@@ -410,6 +410,12 @@
                         <label>Min Matches</label>
                         <input type="number" id="team-min-matches" value="0" min="0" style="width: 80px;">
                     </div>
+                    <div>
+                        <label>Filter Player</label>
+                        <select id="team-player-filter">
+                            <option value="">All Players</option>
+                        </select>
+                    </div>
                     <button onclick="app.loadTeamStats()" class="primary">Refresh</button>
                 </div>
                 <div id="team-stats-error" class="error hidden"></div>
@@ -556,10 +562,40 @@
                 }
                 
                 container.innerHTML = this.renderPlayers(players);
+                
+                // Populate team player filter dropdown
+                this.populateTeamPlayerFilter(players);
             } catch (err) {
                 console.error('Failed to load players:', err);
                 const container = document.getElementById('existing-players-container');
                 container.innerHTML = '<p style="color: #dc3545; margin: 0;">Failed to load players</p>';
+            }
+        },
+        
+        populateTeamPlayerFilter(players) {
+            const dropdown = document.getElementById('team-player-filter');
+            if (!dropdown) return;
+            
+            // Get current selected value to preserve it
+            const currentSelection = dropdown.value;
+            
+            // Clear existing options except the first one
+            while (dropdown.options.length > 1) {
+                dropdown.remove(1);
+            }
+            
+            // Add players to dropdown
+            const playerNames = players.map(p => p.name).sort();
+            playerNames.forEach(name => {
+                const option = document.createElement('option');
+                option.value = name;
+                option.textContent = name;
+                dropdown.appendChild(option);
+            });
+            
+            // Restore previous selection if it exists
+            if (currentSelection && Array.from(dropdown.options).some(opt => opt.value === currentSelection)) {
+                dropdown.value = currentSelection;
             }
         },
         
@@ -585,8 +621,13 @@
                 .split(',').map(s => s.trim()).filter(s => s.length > 0);
             
             if (uniquePlayers.length === 0) {
+                // Also clear the team player filter dropdown
+                this.populateTeamPlayerFilter([]);
                 return '<p style="color: #666; margin: 0;">No players yet. Create a session to add players!</p>';
             }
+            
+            // Populate the team player filter dropdown
+            this.populateTeamPlayerFilter(uniquePlayers.map(name => ({ name }))); // Convert to player-like format
             
             return `<div class="player-list" style="flex-direction: column; gap: 8px;">
                 ${uniquePlayers.map(player => {
@@ -941,6 +982,8 @@
                 teamTab.classList.remove('active');
                 playerContent.classList.remove('hidden');
                 teamContent.classList.add('hidden');
+                // Clear player filter when switching to player stats
+                document.getElementById('team-player-filter').value = '';
             } else {
                 playerTab.classList.remove('active');
                 teamTab.classList.add('active');
@@ -1433,6 +1476,7 @@
                                 <th>Elo Rating</th>
                                 <th>Goals For</th>
                                 <th>Goals Against</th>
+                                <th>Difference</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -1458,6 +1502,7 @@
                 <td style="font-weight: 600; color: #666;">${p.elo_rating !== null && p.elo_rating !== undefined ? p.elo_rating.toFixed(2) : '-'}</td>
                 <td style="color: #28a745; font-weight: 600;">${p.score_for}</td>
                 <td style="color: #dc3545; font-weight: 600;">${p.score_against}</td>
+                <td style="font-weight: 500; ${p.score_diff > 0 ? 'color: #28a745;' : p.score_diff < 0 ? 'color: #dc3545;' : ''}">${p.score_diff > 0 ? '+' : ''}${p.score_diff}</td>
             </tr>`;
         },
         
@@ -1465,12 +1510,14 @@
             const range = document.getElementById('team-stats-range').value;
             const sortBy = document.getElementById('team-sort-by').value;
             const minMatches = parseInt(document.getElementById('team-min-matches').value) || 0;
+            const teamPlayer = document.getElementById('team-player-filter').value;
             
             let url = '/stats/teams';
             const params = new URLSearchParams();
             if (range) params.append('range', range);
             if (sortBy) params.append('by', sortBy);
             if (minMatches > 0) params.append('min_matches', minMatches.toString());
+            if (teamPlayer) params.append('team_player', teamPlayer);
             const qs = params.toString();
             if (qs) url += '?' + qs;
             

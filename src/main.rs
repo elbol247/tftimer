@@ -77,7 +77,7 @@ mod test_db {
     #[test]
     fn test_team_stats() {
         let conn = crate::db::open("tftimer.db").unwrap();
-        let stats = models::team_stats(&conn, None).unwrap();
+        let stats = models::team_stats(&conn, None, None).unwrap();
         println!("\nTeam Stats:");
         for s in &stats {
             println!("  Team: {} - Wins: {}, Losses: {}, Draws: {}, Win%: {:.0}%", 
@@ -90,7 +90,7 @@ mod test_db {
     #[test]
     fn test_session_team_stats() {
         let conn = crate::db::open("tftimer.db").unwrap();
-        let stats = models::team_stats(&conn, Some(1)).unwrap();
+        let stats = models::team_stats(&conn, Some(1), None).unwrap();
         println!("\nSession 1 Team Stats:");
         for s in &stats {
             println!("  Team: {} - Wins: {}, Losses: {}, Draws: {}", 
@@ -102,7 +102,7 @@ mod test_db {
     #[test]
     fn test_min_matches_filter() {
         let conn = crate::db::open("tftimer.db").unwrap();
-        let all_stats = models::team_stats(&conn, None).unwrap();
+        let all_stats = models::team_stats(&conn, None, None).unwrap();
         let filtered_stats: Vec<_> = all_stats
             .clone()
             .into_iter()
