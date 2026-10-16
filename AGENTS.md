@@ -128,10 +128,9 @@ If you need to perform a restricted action, ask clearly:
   1. Increment version in `Cargo.toml` (e.g., `0.1.0` → `0.2.0`).
   2. Commit changes: `git commit -am "v{version}"`.
   3. Tag the commit: `git tag release/{version}`.
-  4. Push branch and tags: `git push && git push --tags`.
-  5. Ask user to build: `cargo build --release`.
-  6. Ask user to copy frontend: `cp frontend.html data/stable/`.
-  7. Ask user to restart stable instance.
+  4. Ask user to build: `cargo build --release`.
+  5. Ask user to copy frontend: `cp frontend.html data/stable/`.
+  6. Ask user to restart stable instance.
 
 ## Do NOT
 - Bind both instances to 8081, or point both at the same `TFTIMER_DB`.
