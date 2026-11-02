@@ -1644,3 +1644,40 @@ pub async fn get_player(path: web::Path<i64>) -> impl Responder {
         matches: matches_with_ratings,
     })
 }
+
+#[cfg(test)]
+mod test_validate_player_name {
+    use crate::handlers::validate_player_name;
+
+    #[test]
+    fn test_empty_name_fails() {
+        let result = validate_player_name("");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_whitespace_only_fails() {
+        let result = validate_player_name("   ");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_long_name_fails() {
+        let long_name = "a".repeat(51);
+        let result = validate_player_name(&long_name);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_valid_name_passes() {
+        let result = validate_player_name("Alice");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_name_at_50_chars_passes() {
+        let name_50 = "a".repeat(50);
+        let result = validate_player_name(&name_50);
+        assert!(result.is_ok());
+    }
+}
