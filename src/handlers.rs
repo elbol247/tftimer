@@ -9,7 +9,7 @@ use utoipa::{IntoParams, OpenApi, ToSchema};
 // Import functions we need from models and db
 use crate::models::{
     insert_session, session_exists,
-    get_matches_for_session, insert_match,
+    get_matches_for_session,
     player_full_stats, resolve_range,
 };
 
@@ -18,7 +18,7 @@ use crate::models::{
 /// Honors `TFTIMER_DB` so a stable deployment and a dev instance can each use
 /// their own database file instead of the shared `tftimer.db` in the cwd.
 fn db_path() -> String {
-    std::env::var("TFTIMER_DB").unwrap_or_else(|_| "tftimer.db".to_string())
+    std::env::var("TFTIMER_DB").unwrap_or_else(|_| "data/dev/tftimer.db".to_string())
 }
 
 fn connect() -> Connection {
@@ -609,21 +609,16 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
     // teams are optional - if not specified, use session defaults
 
     let mut conn = connect();
-    if !session_exists(&conn, session_id).unwrap_or(false) {
-        return HttpResponse::NotFound().json(serde_json::json!({
-            "error": format!("Session #{session_id} does not exist.")
-        }));
-    }
 
     let (t1s, t2s) = match &body.score {
         Some(s) => (s.team1, s.team2),
         None => (None, None),
     };
 
-    match insert_match(&mut conn, session_id, &body.team1, &body.team2, t1s, t2s, body.winner) {
+    match crate::models::insert_match(&mut conn, session_id, &body.team1, &body.team2, t1s, t2s, body.winner) {
         Ok(id) => {
             // Recalculate and save ratings after match insertion
-            let _ = crate::elo::recalculate_and_save_ratings(&conn);
+            let _ = crate::elo::recalculate_and_save_ratings(&mut conn);
             HttpResponse::Created().json(CreateMatchResponse {
                 id,
                 session_id,
@@ -633,9 +628,9 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
                 winner: body.winner,
             })
         },
-        Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
-            "error": format!("Failed to insert match: {e}")
-        })),
+        Err(_) => HttpResponse::NotFound().json(serde_json::json!({
+            "error": format!("Session #{session_id} does not exist or match already exists")
+        }))
     }
 }
 
@@ -655,33 +650,13 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
 pub async fn delete_match(
     path: web::Path<(i64, i64)>,
 ) -> impl Responder {
-    let (session_id, match_id) = path.into_inner();
+    let (_session_id, match_id) = path.into_inner();
     let mut conn = connect();
-    
-    // Verify session exists
-    if !crate::db::session_exists(&conn, session_id).unwrap_or(false) {
-        return HttpResponse::NotFound().json(serde_json::json!({
-            "error": format!("Session #{session_id} does not exist.")
-        }));
-    }
-    
-    // Verify match exists
-    let match_exists: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM matches WHERE id = ?1",
-        [match_id],
-        |r| r.get(0),
-    ).unwrap_or(0);
-    
-    if match_exists == 0 {
-        return HttpResponse::NotFound().json(serde_json::json!({
-            "error": format!("Match #{match_id} does not exist.")
-        }));
-    }
     
     match crate::models::delete_match(&mut conn, match_id) {
         Ok(deleted) => {
             // Recalculate and save ratings after match deletion
-            let _ = crate::elo::recalculate_and_save_ratings(&conn);
+            let _ = crate::elo::recalculate_and_save_ratings(&mut conn);
             HttpResponse::Ok().json(serde_json::json!({
                 "success": true,
                 "deleted": deleted
@@ -714,16 +689,17 @@ pub async fn update_match(
 ) -> impl Responder {
     let (session_id, match_id) = path.into_inner();
     let body = data.into_inner();
+    
     let mut conn = connect();
     
-    // Verify session exists
+    // Verify session exists BEFORE creating transaction
     if !crate::db::session_exists(&conn, session_id).unwrap_or(false) {
         return HttpResponse::NotFound().json(serde_json::json!({
             "error": format!("Session #{session_id} does not exist.")
         }));
     }
     
-    // Verify match exists
+    // Verify match exists BEFORE creating transaction
     let match_exists: i64 = conn.query_row(
         "SELECT COUNT(*) FROM matches WHERE id = ?1",
         [match_id],
@@ -736,14 +712,15 @@ pub async fn update_match(
         }));
     }
     
-    // Update match data
+    // Wrap all operations in a transaction for atomicity
+    let mut tx = conn.transaction().unwrap();
     let (t1s, t2s) = match &body.score {
         Some(s) => (s.team1, s.team2),
         None => (None, None),
     };
     
     match crate::models::update_match(
-        &mut conn,
+        &mut tx,
         match_id,
         t1s,
         t2s,
@@ -770,10 +747,10 @@ pub async fn update_match(
                     body.team2.clone()
                 };
                 
-                // Replace players for each team
+                // Replace players for each team (within transaction)
                 if !team1.is_empty() {
                     if let Err(e) = crate::models::replace_match_players(
-                        &mut conn, match_id, 1, &team1
+                        &tx, match_id, 1, &team1
                     ) {
                         return HttpResponse::InternalServerError().json(serde_json::json!({
                             "error": format!("Failed to update team 1: {e}")
@@ -782,7 +759,7 @@ pub async fn update_match(
                 }
                 if !team2.is_empty() {
                     if let Err(e) = crate::models::replace_match_players(
-                        &mut conn, match_id, 2, &team2
+                        &tx, match_id, 2, &team2
                     ) {
                         return HttpResponse::InternalServerError().json(serde_json::json!({
                             "error": format!("Failed to update team 2: {e}")
@@ -791,8 +768,11 @@ pub async fn update_match(
                 }
             }
             
+            tx.commit().unwrap();
+            
             // Recalculate and save ratings after match update
-            let _ = crate::elo::recalculate_and_save_ratings(&conn);
+            let mut conn = connect();
+            let _ = crate::elo::recalculate_and_save_ratings(&mut conn);
             
             // Return the updated match
             let updated_match = crate::models::get_matches_for_session(&conn, session_id)
@@ -1180,8 +1160,8 @@ pub async fn elo_ratings_handler() -> impl Responder {
     )
 )]
 pub async fn recalculate_ratings() -> impl Responder {
-    let conn = connect();
-    match crate::elo::recalculate_and_save_ratings(&conn) {
+    let mut conn = connect();
+    match crate::elo::recalculate_and_save_ratings(&mut conn) {
         Ok(_) => match crate::elo::get_elo_stats(&conn) {
             Ok(stats) => HttpResponse::Ok().json(stats),
             Err(e) => HttpResponse::InternalServerError()
@@ -1247,13 +1227,22 @@ pub async fn elo_match_ratings_handler(
 pub async fn elo_predict_handler(
     web::Json(predict_req): web::Json<EloPredictRequest>,
 ) -> impl Responder {
+    // Validate inputs
+    if predict_req.team1.is_empty() || predict_req.team2.is_empty() {
+        return HttpResponse::BadRequest().json(serde_json::json!({
+            "error": "Both teams must have at least one player"
+        }));
+    }
+    
     let conn = connect();
     match crate::elo::predict_match(&conn, &predict_req.team1, &predict_req.team2) {
         Ok((prob_t1, prob_t2)) => HttpResponse::Ok().json(EloPrediction {
             team1_win_prob: prob_t1,
             team2_win_prob: prob_t2,
         }),
-        Err(e) => HttpResponse::InternalServerError().json(format!("Error: {}", e)),
+        Err(_) => HttpResponse::BadRequest().json(serde_json::json!({
+            "error": "Invalid player IDs or teams"
+        })),
     }
 }
 
