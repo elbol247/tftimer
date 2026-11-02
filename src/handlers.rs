@@ -21,8 +21,27 @@ fn db_path() -> String {
     std::env::var("TFTIMER_DB").unwrap_or_else(|_| "data/dev/tftimer.db".to_string())
 }
 
-fn connect() -> Connection {
-    crate::db::open(&db_path()).expect("open database")
+fn connect() -> Result<Connection, HttpResponse> {
+    crate::db::open(&db_path())
+        .map_err(|e| HttpResponse::ServiceUnavailable().json(serde_json::json!({
+            "error": format!("Database unavailable: {e}")
+        })))
+}
+
+/// Validate a player name: non-empty, <= 50 chars after trimming.
+fn validate_player_name(name: &str) -> Result<(), HttpResponse> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(HttpResponse::BadRequest().json(serde_json::json!({
+            "error": "Player name cannot be empty or whitespace-only"
+        })));
+    }
+    if trimmed.len() > 50 {
+        return Err(HttpResponse::BadRequest().json(serde_json::json!({
+            "error": "Player name exceeds 50 characters"
+        })));
+    }
+    Ok(())
 }
 
 /// Parse "1h30m" / "45m" / "90" (minutes) / "3600s" into seconds.
@@ -404,6 +423,18 @@ pub async fn create_session(data: web::Json<CreateSession>) -> impl Responder {
             "error": "Provide at least one player in team2."
         }));
     }
+    // Validate all player names in team1
+    for name in &body.team1 {
+        if let Err(e) = validate_player_name(name) {
+            return e;
+        }
+    }
+    // Validate all player names in team2
+    for name in &body.team2 {
+        if let Err(e) = validate_player_name(name) {
+            return e;
+        }
+    }
     let dur = match body.duration {
         Some(ref d) => match parse_duration(d) {
             Some(v) => Some(v),
@@ -416,7 +447,10 @@ pub async fn create_session(data: web::Json<CreateSession>) -> impl Responder {
         None => None,
     };
     eprintln!("DEBUG: dur = {:?}", dur);
-    let mut conn = connect();
+    let mut conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     let started = body
         .started_at
         .unwrap_or_else(|| Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
@@ -455,7 +489,10 @@ pub async fn update_session(
     data: web::Json<UpdateSession>,
 ) -> impl Responder {
     let session_id = path.into_inner();
-    let mut conn = connect();
+    let mut conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
 
     if !session_exists(&conn, session_id).unwrap_or(false) {
         return HttpResponse::NotFound().json(serde_json::json!({
@@ -505,7 +542,10 @@ pub async fn update_session(
     )
 )]
 pub async fn list_sessions() -> impl Responder {
-    let conn = connect();
+    let conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     match models_list_sessions(&conn) {
         Ok(sessions) => HttpResponse::Ok().json(
             sessions
@@ -531,7 +571,10 @@ pub async fn list_sessions() -> impl Responder {
 )]
 pub async fn get_session(path: web::Path<i64>) -> impl Responder {
     let id = path.into_inner();
-    let conn = connect();
+    let conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     match get_session_model(&conn, id) {
         Ok(Some(s)) => {
             let matches = get_matches_for_session(&conn, id).unwrap_or_default();
@@ -574,7 +617,10 @@ pub async fn get_session(path: web::Path<i64>) -> impl Responder {
 )]
 pub async fn get_session_ratings(path: web::Path<i64>) -> impl Responder {
     let session_id = path.into_inner();
-    let conn = connect();
+    let conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     
     // Verify session exists
     if !crate::db::session_exists(&conn, session_id).unwrap_or(false) {
@@ -608,7 +654,10 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
 
     // teams are optional - if not specified, use session defaults
 
-    let mut conn = connect();
+    let mut conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
 
     let (t1s, t2s) = match &body.score {
         Some(s) => (s.team1, s.team2),
@@ -651,7 +700,10 @@ pub async fn delete_match(
     path: web::Path<(i64, i64)>,
 ) -> impl Responder {
     let (_session_id, match_id) = path.into_inner();
-    let mut conn = connect();
+    let mut conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     
     match crate::models::delete_match(&mut conn, match_id) {
         Ok(deleted) => {
@@ -690,7 +742,10 @@ pub async fn update_match(
     let (session_id, match_id) = path.into_inner();
     let body = data.into_inner();
     
-    let mut conn = connect();
+    let mut conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     
     // Verify session exists BEFORE creating transaction
     if !crate::db::session_exists(&conn, session_id).unwrap_or(false) {
@@ -771,7 +826,10 @@ pub async fn update_match(
             tx.commit().unwrap();
             
             // Recalculate and save ratings after match update
-            let mut conn = connect();
+            let mut conn = match connect() {
+                Ok(c) => c,
+                Err(e) => return e,
+            };
             let _ = crate::elo::recalculate_and_save_ratings(&mut conn);
             
             // Return the updated match
@@ -816,7 +874,10 @@ pub async fn update_match(
     )
 )]
 pub async fn list_players() -> impl Responder {
-    let conn = connect();
+    let conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     match models_list_players(&conn) {
         Ok(players) => HttpResponse::Ok().json(players.iter().map(player_view).collect::<Vec<Player>>()),
         Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
@@ -836,7 +897,10 @@ pub async fn list_players() -> impl Responder {
 )]
 pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
     let range = resolve_range(query.range.as_deref().unwrap_or(""));
-    let conn = connect();
+    let conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     let mut stats = match player_full_stats(&conn, range.clone(), query.player.as_deref()) {
         Ok(s) => s,
         Err(e) => {
@@ -931,7 +995,10 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
 )]
 pub async fn global_stats(query: web::Query<StatsQuery>) -> impl Responder {
     let range = resolve_range(query.range.as_deref().unwrap_or(""));
-    let conn = connect();
+    let conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     match models_global_stats(&conn, range.clone()) {
         Ok(g) => {
             let label = range
@@ -973,7 +1040,10 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
     let min_matches = query.min_matches.unwrap_or(0);
     let by = query.by.as_deref().unwrap_or("wins");  // Sort order: wins (default), elo, or time
     let team_player = query.team_player.as_deref();
-    let conn = connect();
+    let conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     
     // If a range is specified, we need to get matches within that range
     // For now, we'll ignore the range for team stats (could be added later)
@@ -1144,7 +1214,10 @@ fn models_team_stats(c: &Connection, s: Option<i64>, p: Option<&str>) -> rusqlit
     )
 )]
 pub async fn elo_ratings_handler() -> impl Responder {
-    let conn = connect();
+    let conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     match crate::elo::get_elo_stats(&conn) {
         Ok(stats) => HttpResponse::Ok().json(stats),
         Err(e) => HttpResponse::InternalServerError().json(format!("Error: {}", e)),
@@ -1160,7 +1233,10 @@ pub async fn elo_ratings_handler() -> impl Responder {
     )
 )]
 pub async fn recalculate_ratings() -> impl Responder {
-    let mut conn = connect();
+    let mut conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     match crate::elo::recalculate_and_save_ratings(&mut conn) {
         Ok(_) => match crate::elo::get_elo_stats(&conn) {
             Ok(stats) => HttpResponse::Ok().json(stats),
@@ -1187,7 +1263,10 @@ pub async fn recalculate_ratings() -> impl Responder {
 pub async fn elo_match_ratings_handler(
     path: web::Path<i64>,
 ) -> impl Responder {
-    let conn = connect();
+    let conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     let match_id = path.into_inner();
     
     // Verify match exists
@@ -1234,7 +1313,10 @@ pub async fn elo_predict_handler(
         }));
     }
     
-    let conn = connect();
+    let conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     match crate::elo::predict_match(&conn, &predict_req.team1, &predict_req.team2) {
         Ok((prob_t1, prob_t2)) => HttpResponse::Ok().json(EloPrediction {
             team1_win_prob: prob_t1,
@@ -1313,7 +1395,10 @@ pub struct PlayerMatchView {
 )]
 pub async fn get_player(path: web::Path<i64>) -> impl Responder {
     let player_id = path.into_inner();
-    let conn = connect();
+    let conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     
     // Get player info
     let player: Option<Player> = conn.query_row(
