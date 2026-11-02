@@ -44,6 +44,17 @@ fn validate_player_name(name: &str) -> Result<(), HttpResponse> {
     Ok(())
 }
 
+/// Validate all player names in a team.
+/// Returns Ok(()) if all names are valid, or Err with the first invalid name.
+fn validate_team_names(team: &[String]) -> Result<(), HttpResponse> {
+    for name in team {
+        if let Err(e) = validate_player_name(name) {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 /// Parse "1h30m" / "45m" / "90" (minutes) / "3600s" into seconds.
 fn parse_duration(arg: &str) -> Option<i64> {
     let s = arg.trim();
@@ -649,19 +660,11 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
     let body = data.into_inner();
 
     // Validate player names in the request (before connecting to DB)
-    for name in &body.team1 {
-        if let Err(_) = validate_player_name(name) {
-            return HttpResponse::BadRequest().json(serde_json::json!({
-                "error": format!("Invalid team 1 name '{name}'")
-            }));
-        }
+    if let Err(e) = validate_team_names(&body.team1) {
+        return e;
     }
-    for name in &body.team2 {
-        if let Err(_) = validate_player_name(name) {
-            return HttpResponse::BadRequest().json(serde_json::json!({
-                "error": format!("Invalid team 2 name '{name}'")
-            }));
-        }
+    if let Err(e) = validate_team_names(&body.team2) {
+        return e;
     }
 
     // teams are optional - if not specified, use session defaults
@@ -788,19 +791,11 @@ pub async fn update_match(
     }
     
     // Validate player names in the request
-    for name in &body.team1 {
-        if let Err(_) = validate_player_name(name) {
-            return HttpResponse::BadRequest().json(serde_json::json!({
-                "error": format!("Invalid team 1 name '{name}'")
-            }));
-        }
+    if let Err(e) = validate_team_names(&body.team1) {
+        return e;
     }
-    for name in &body.team2 {
-        if let Err(_) = validate_player_name(name) {
-            return HttpResponse::BadRequest().json(serde_json::json!({
-                "error": format!("Invalid team 2 name '{name}'")
-            }));
-        }
+    if let Err(e) = validate_team_names(&body.team2) {
+        return e;
     }
     
     // Wrap all operations in a transaction for atomicity
