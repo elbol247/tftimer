@@ -768,7 +768,12 @@ pub async fn update_match(
     }
     
     // Wrap all operations in a transaction for atomicity
-    let mut tx = conn.transaction().unwrap();
+    let mut tx = match conn.transaction() {
+        Ok(t) => t,
+        Err(e) => return HttpResponse::InternalServerError().json(serde_json::json!({
+            "error": format!("Failed to create transaction: {e}")
+        }))
+    };
     let (t1s, t2s) = match &body.score {
         Some(s) => (s.team1, s.team2),
         None => (None, None),
@@ -823,14 +828,18 @@ pub async fn update_match(
                 }
             }
             
-            tx.commit().unwrap();
+            // Commit the transaction
+            match tx.commit() {
+                Ok(()) => {},
+                Err(e) => return HttpResponse::InternalServerError().json(serde_json::json!({
+                    "error": format!("Failed to commit transaction: {e}")
+                }))
+            }
             
-            // Recalculate and save ratings after match update
-            let mut conn = match connect() {
-                Ok(c) => c,
-                Err(e) => return e,
-            };
-            let _ = crate::elo::recalculate_and_save_ratings(&mut conn);
+            // Recalculate and save ratings after successful commit
+            if let Err(e) = crate::elo::recalculate_and_save_ratings(&mut conn) {
+                eprintln!("Rating recalculation failed after match update: {e}")
+            }
             
             // Return the updated match
             let updated_match = crate::models::get_matches_for_session(&conn, session_id)
