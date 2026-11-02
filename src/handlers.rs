@@ -48,8 +48,10 @@ fn validate_player_name(name: &str) -> Result<(), HttpResponse> {
 /// Returns Ok(()) if all names are valid, or Err with the first invalid name.
 fn validate_team_names(team: &[String]) -> Result<(), HttpResponse> {
     for name in team {
-        if let Err(e) = validate_player_name(name) {
-            return Err(e);
+        if let Err(_) = validate_player_name(name) {
+            return Err(HttpResponse::BadRequest().json(serde_json::json!({
+                "error": format!("Invalid team name '{name}'")
+            })));
         }
     }
     Ok(())
