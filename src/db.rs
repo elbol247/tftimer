@@ -4,17 +4,13 @@ use std::fs;
 use std::path::Path;
 
 /// Before `open()` does anything that could mutate `tftimer.db` (schema init,
-/// migrations, or the caller's subsequent writes), take a timestamped copy
-/// of the existing file. This is a safety net: it guarantees a recoverable
-/// prior state exists no matter how the database gets touched (tests, the
-/// server, API writes, a schema rebuild). The copy is best-effort — if it
-/// fails (e.g. the file is locked by another process), we warn and continue
-/// rather than breaking the application.
+/// migrations, or the caller's subsequent writes), take a backup of the
+/// existing file. This is a safety net: it guarantees a recoverable prior
+/// state exists no matter how the database gets touched.
 ///
-/// Runs at most once per process start (not per open). This function is called
-/// from `open()`, which is called on every request, but the actual backup only
-/// happens if the DB file exists and the lock file doesn't. The lock file is
-/// cleaned up after each backup, so a crashed backup won't block future backups.
+/// Runs exactly once per process start (not per open). Uses a global static
+/// flag to ensure only one backup is taken, even though `open()` is called
+/// on every request.
 ///
 /// Skipped if TFTIMER_DISABLE_BACKUP environment variable is set.
 fn backup_before_open(path: &str) {
@@ -23,20 +19,25 @@ fn backup_before_open(path: &str) {
         return;
     }
     
+    // Skip if backup already taken in this process
+    static BACKED_UP: std::sync::Once = std::sync::Once::new();
+    
     let src = Path::new(path);
     if !src.exists() {
         return;
     }
     
-    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let dest = format!("{}.bak.{}", path, ts);
-    match fs::copy(src, &dest) {
-        Ok(_) => eprintln!("tftimer: backed up {} -> {}", path, dest),
-        Err(e) => eprintln!(
-            "tftimer: WARNING could not back up {} before open ({}). Proceeding without a snapshot.",
-            path, e
-        ),
-    }
+    BACKED_UP.call_once(|| {
+        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let dest = format!("{}.bak.{}", path, ts);
+        match fs::copy(src, &dest) {
+            Ok(_) => eprintln!("tftimer: backed up {} -> {}", path, dest),
+            Err(e) => eprintln!(
+                "tftimer: WARNING could not back up {} before open ({}). Proceeding without a snapshot.",
+                path, e
+            ),
+        }
+    });
 }
 
 /// Open (and create if needed) the SQLite database at the given path,
