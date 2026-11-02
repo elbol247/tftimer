@@ -337,4 +337,67 @@ pub fn get_match_ratings_for_session(conn: &Connection, session_id: i64) -> Resu
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use super::*;
+    use crate::db;
+    
+    /// Test that recalculate_and_save_ratings handles empty DB correctly
+    #[test]
+    fn test_recalculate_ratings_empty_db() {
+        // Use a temporary file for the test DB
+        let tmp_db = std::env::temp_dir().join("tftimer_test_empty.db");
+        let _ = std::fs::remove_file(&tmp_db); // Clean up if exists
+        
+        // Open creates schema automatically
+        let mut conn = db::open(tmp_db.to_str().unwrap()).unwrap();
+        
+        // With no matches, should return empty ratings
+        let ratings = recalculate_and_save_ratings(&mut conn).unwrap();
+        assert!(ratings.is_empty(), "Expected no ratings for empty DB");
+        
+        // Cleanup
+        let _ = std::fs::remove_file(&tmp_db);
+    }
+    
+    /// Test basic Elo rating calculation with one match
+    #[test]
+    fn test_recalculate_ratings_single_match() {
+        let tmp_db = std::env::temp_dir().join("tftimer_test_match.db");
+        let _ = std::fs::remove_file(&tmp_db);
+        
+        let mut conn = db::open(tmp_db.to_str().unwrap()).unwrap();
+        
+        // Insert a player (Alice)
+        conn.execute(
+            "INSERT INTO players (name) VALUES (?1)",
+            ["Alice"],
+        ).unwrap();
+        
+        // Insert a session
+        conn.execute(
+            "INSERT INTO sessions (started_at, duration_s) VALUES (?1, ?2)",
+            ["2025-01-01 00:00:00", "3600"],
+        ).unwrap();
+        
+        // Insert a match (Alice's team won 5-3)
+        conn.execute(
+            "INSERT INTO matches (session_id, team1_score, team2_score, winner) VALUES (?1, ?2, ?3, ?4)",
+            [1, 5, 3, 1],
+        ).unwrap();
+        
+        // Alice is on team 1
+        conn.execute(
+            "INSERT INTO match_players (match_id, team, player_id) VALUES (?1, ?2, ?3)",
+            [1, 1, 1],
+        ).unwrap();
+        
+        let ratings = recalculate_and_save_ratings(&mut conn).unwrap();
+        assert_eq!(ratings.len(), 1, "Expected 1 rating for 1 player");
+        assert_eq!(ratings[0].player.id, 1);
+        assert_eq!(ratings[0].player.name, "Alice");
+        
+        // Cleanup
+        let _ = std::fs::remove_file(&tmp_db);
+    }
+}
+

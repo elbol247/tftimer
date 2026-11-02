@@ -131,22 +131,20 @@ fn compute_elapsed_duration(conn: &Connection, session_id: i64) -> Result<i64, H
     Ok((elapsed_secs / 60) * 60)
 }
 
-fn fmt_duration(secs: i64) -> String {
-    let h = secs / 3600;
-    let m = (secs % 3600) / 60;
-    let s = secs % 60;
-    if h > 0 {
-        format!("{h}h{m:02}m")
-    } else if m > 0 {
-        format!("{m}m{s:02}s")
-    } else {
-        format!("{s}s")
-    }
-}
-
-fn fmt_duration_opt(secs: Option<i64>) -> String {
+fn fmt_duration(secs: Option<i64>) -> String {
     match secs {
-        Some(s) => fmt_duration(s),
+        Some(s) => {
+            let h = s / 3600;
+            let m = (s % 3600) / 60;
+            let s = s % 60;
+            if h > 0 {
+                format!("{h}h{m:02}m")
+            } else if m > 0 {
+                format!("{m}m{s:02}s")
+            } else {
+                format!("{s}s")
+            }
+        }
         None => "Ongoing".to_string(),
     }
 }
@@ -156,7 +154,7 @@ fn session_view(s: &Session) -> SessionView {
         id: s.id,
         started_at: s.started_at.clone(),
         duration_s: s.duration_s,
-        duration: fmt_duration_opt(s.duration_s),
+        duration: fmt_duration(s.duration_s),
         team1: s.team1.iter().map(player_view).collect(),
         team2: s.team2.iter().map(player_view).collect(),
     }
@@ -446,7 +444,6 @@ pub async fn create_session(data: web::Json<CreateSession>) -> impl Responder {
         },
         None => None,
     };
-    eprintln!("DEBUG: dur = {:?}", dur);
     let mut conn = match connect() {
         Ok(c) => c,
         Err(e) => return e,
@@ -456,12 +453,11 @@ pub async fn create_session(data: web::Json<CreateSession>) -> impl Responder {
         .unwrap_or_else(|| Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
     match insert_session(&mut conn, &started, dur, &body.team1, &body.team2) {
         Ok(id) => {
-            eprintln!("DEBUG: create_session returning id={}, dur={:?}", id, dur);
             HttpResponse::Created().json(CreateSessionResponse {
                 id,
                 started_at: started,
                 duration_s: dur,
-                duration: fmt_duration_opt(dur),
+                duration: fmt_duration(dur),
                 team1: body.team1,
                 team2: body.team2,
             })
@@ -525,7 +521,7 @@ pub async fn update_session(
         Ok(_) => HttpResponse::Ok().json(UpdateSessionResponse {
             id: session_id,
             duration_s: dur,
-            duration: fmt_duration_opt(Some(dur)),
+            duration: fmt_duration(Some(dur)),
         }),
         Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
             "error": format!("Failed to update session: {e}")
@@ -591,7 +587,7 @@ pub async fn get_session(path: web::Path<i64>) -> impl Responder {
                 matches: matches.iter().map(match_view).collect(),
                 match_count,
                 avg_match_s: avg_match_s.round() as i64,
-                avg_match_time: fmt_duration(avg_match_s.round() as i64),
+                avg_match_time: fmt_duration(Some(avg_match_s.round() as i64)),
             })
         }
         Ok(None) => HttpResponse::NotFound().json(serde_json::json!({
@@ -652,6 +648,22 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
     let session_id = path.into_inner();
     let body = data.into_inner();
 
+    // Validate player names in the request (before connecting to DB)
+    for name in &body.team1 {
+        if let Err(_) = validate_player_name(name) {
+            return HttpResponse::BadRequest().json(serde_json::json!({
+                "error": format!("Invalid team 1 name '{name}'")
+            }));
+        }
+    }
+    for name in &body.team2 {
+        if let Err(_) = validate_player_name(name) {
+            return HttpResponse::BadRequest().json(serde_json::json!({
+                "error": format!("Invalid team 2 name '{name}'")
+            }));
+        }
+    }
+
     // teams are optional - if not specified, use session defaults
 
     let mut conn = match connect() {
@@ -667,7 +679,11 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
     match crate::models::insert_match(&mut conn, session_id, &body.team1, &body.team2, t1s, t2s, body.winner) {
         Ok(id) => {
             // Recalculate and save ratings after match insertion
-            let _ = crate::elo::recalculate_and_save_ratings(&mut conn);
+            if let Err(e) = crate::elo::recalculate_and_save_ratings(&mut conn) {
+                return HttpResponse::InternalServerError().json(serde_json::json!({
+                    "error": format!("Rating recalculation failed: {e}")
+                }))
+            }
             HttpResponse::Created().json(CreateMatchResponse {
                 id,
                 session_id,
@@ -708,7 +724,11 @@ pub async fn delete_match(
     match crate::models::delete_match(&mut conn, match_id) {
         Ok(deleted) => {
             // Recalculate and save ratings after match deletion
-            let _ = crate::elo::recalculate_and_save_ratings(&mut conn);
+            if let Err(e) = crate::elo::recalculate_and_save_ratings(&mut conn) {
+                return HttpResponse::InternalServerError().json(serde_json::json!({
+                    "error": format!("Rating recalculation failed: {e}")
+                }))
+            }
             HttpResponse::Ok().json(serde_json::json!({
                 "success": true,
                 "deleted": deleted
@@ -765,6 +785,22 @@ pub async fn update_match(
         return HttpResponse::NotFound().json(serde_json::json!({
             "error": format!("Match #{match_id} does not exist.")
         }));
+    }
+    
+    // Validate player names in the request
+    for name in &body.team1 {
+        if let Err(_) = validate_player_name(name) {
+            return HttpResponse::BadRequest().json(serde_json::json!({
+                "error": format!("Invalid team 1 name '{name}'")
+            }));
+        }
+    }
+    for name in &body.team2 {
+        if let Err(_) = validate_player_name(name) {
+            return HttpResponse::BadRequest().json(serde_json::json!({
+                "error": format!("Invalid team 2 name '{name}'")
+            }));
+        }
     }
     
     // Wrap all operations in a transaction for atomicity
@@ -838,7 +874,10 @@ pub async fn update_match(
             
             // Recalculate and save ratings after successful commit
             if let Err(e) = crate::elo::recalculate_and_save_ratings(&mut conn) {
-                eprintln!("Rating recalculation failed after match update: {e}")
+                // Rating recalculation failure is critical - return error to prevent stale ratings
+                return HttpResponse::InternalServerError().json(serde_json::json!({
+                    "error": format!("Rating recalculation failed: {e}")
+                }))
             }
             
             // Return the updated match
@@ -967,7 +1006,7 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
                 player: player_view(&s.player),
                 sessions: s.sessions,
                 total_s: s.total_s,
-                play_time: fmt_duration(s.total_s),
+                play_time: fmt_duration(Some(s.total_s)),
                 matches: s.matches,
                 wins: s.wins,
                 losses: s.losses,
@@ -1020,13 +1059,13 @@ pub async fn global_stats(query: web::Query<StatsQuery>) -> impl Responder {
                 matches: g.matches,
                 players: g.players,
                 total_play_s: g.total_play_s,
-                total_play_time: fmt_duration(g.total_play_s),
+                total_play_time: fmt_duration(Some(g.total_play_s)),
                 avg_session_s: g.avg_session_s.round() as i64,
-                avg_session_time: fmt_duration(g.avg_session_s.round() as i64),
+                avg_session_time: fmt_duration(Some(g.avg_session_s.round() as i64)),
                 avg_match_s: g.avg_match_s.round() as i64,
-                avg_match_time: fmt_duration(g.avg_match_s.round() as i64),
+                avg_match_time: fmt_duration(Some(g.avg_match_s.round() as i64)),
                 longest_session_s: g.longest_session_s,
-                longest_session_time: fmt_duration(g.longest_session_s),
+                longest_session_time: fmt_duration(Some(g.longest_session_s)),
             })
         }
         Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
@@ -1432,7 +1471,7 @@ pub async fn get_player(path: web::Path<i64>) -> impl Responder {
     };
     
     let (total_sessions, total_play_time, total_matches, wins, losses, draws, win_pct) = if let Some(s) = &stats {
-        (s.sessions, fmt_duration(s.total_s), s.matches, s.wins, s.losses, s.draws,
+        (s.sessions, fmt_duration(Some(s.total_s)), s.matches, s.wins, s.losses, s.draws,
          if s.wins + s.losses > 0 {
              format!("{:.0}", (s.wins as f64 / (s.wins + s.losses) as f64) * 100.0)
          } else {
