@@ -19,15 +19,7 @@ const K_FACTOR: f64 = 12.0;
 const MOV_COEF: f64 = 0.6;
 const MOV_CAP: f64 = 2.5;
 
-/// Calculate Elo ratings for all players and save them to the database.
-/// 
-/// This function:
-/// 1. Clears existing match ratings
-/// 2. Recalculates from scratch
-/// 3. Saves each player's rating after every match they played
-/// 
-/// Returns the current ratings (as of the most recent match)
-pub fn recalculate_and_save_ratings(conn: &Connection) -> Result<Vec<EloRating>> {
+pub fn recalculate_and_save_ratings(conn: &mut Connection) -> Result<Vec<EloRating>> {
     // Clear existing match ratings
     conn.execute("DELETE FROM match_ratings", [])?;
     
@@ -222,17 +214,25 @@ pub fn get_elo_stats(conn: &Connection) -> Result<EloStats> {
 
 /// Predict match outcome based on current ratings
 /// Returns (win_prob_team1, win_prob_team2)
+/// 
+/// Validates that both teams have at least one player before computing.
 pub fn predict_match(
     conn: &Connection,
     team1_players: &[i64],
     team2_players: &[i64],
 ) -> Result<(f64, f64)> {
+    // Validate inputs
+    if team1_players.is_empty() || team2_players.is_empty() {
+        return Err(rusqlite::Error::StatementChangedRows(0));
+    }
+    
     let ratings = get_elo_ratings(conn)?;
     let rating_map: std::collections::HashMap<i64, f64> = ratings
         .iter()
         .map(|r| (r.player.id, r.rating))
         .collect();
     
+    // Check if all player IDs exist (if not found, use initial rating)
     let team1_rating: f64 = team1_players
         .iter()
         .map(|&id| rating_map.get(&id).copied().unwrap_or(INITIAL_RATING))

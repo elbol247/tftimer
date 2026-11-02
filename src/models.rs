@@ -174,13 +174,13 @@ pub fn insert_match(
     team2_score: Option<i64>,
     winner: Option<i64>,
 ) -> Result<i64> {
-    let tx = conn.transaction()?;
-    
     // Get default teams for this session
-    let (default_team1, default_team2) = match db::get_session_teams(&tx, session_id) {
+    let (default_team1, default_team2) = match db::get_session_teams(conn, session_id) {
         Ok((t1, t2)) => (t1, t2),
         Err(_) => return Err(rusqlite::Error::StatementChangedRows(0)),
     };
+    
+    let tx = conn.transaction()?;
 
     // Resolve team1: use provided players or defaults
     let resolved_team1 = if team1.is_empty() {
@@ -368,7 +368,12 @@ pub fn replace_match_players(
 }
 
 pub fn session_exists(conn: &rusqlite::Connection, session_id: i64) -> Result<bool> {
-    db::session_exists(conn, session_id)
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sessions WHERE id = ?1",
+        [session_id],
+        |r| r.get(0),
+    )?;
+    Ok(count > 0)
 }
 
 #[derive(Debug, Clone)]

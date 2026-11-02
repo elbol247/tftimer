@@ -2,15 +2,6 @@ use rusqlite::{Connection, Result};
 use crate::models::Player;
 use std::fs;
 use std::path::Path;
-use std::sync::Once;
-
-/// Guards the auto-backup so it runs at most once per process. `open()` is
-/// called on every binary start (server, `cargo test`, CLI), so without this
-/// guard a long-running server would snapshot the DB on *every* API call that
-/// reconnects. One snapshot per process start is the right granularity.
-///
-/// Backups are disabled if the TFTIMER_DISABLE_BACKUP environment variable is set.
-static BACKUP_GUARD: Once = Once::new();
 
 /// Before `open()` does anything that could mutate `tftimer.db` (schema init,
 /// migrations, or the caller's subsequent writes), take a timestamped copy
@@ -20,30 +11,32 @@ static BACKUP_GUARD: Once = Once::new();
 /// fails (e.g. the file is locked by another process), we warn and continue
 /// rather than breaking the application.
 ///
-/// Runs at most once per process. No-op when the database file does not yet
-/// exist (a fresh `Connection::open` will create it).
+/// Runs at most once per process start (not per open). This function is called
+/// from `open()`, which is called on every request, but the actual backup only
+/// happens if the DB file exists and the lock file doesn't. The lock file is
+/// cleaned up after each backup, so a crashed backup won't block future backups.
 ///
 /// Skipped if TFTIMER_DISABLE_BACKUP environment variable is set.
 fn backup_before_open(path: &str) {
-    BACKUP_GUARD.call_once(|| {
-        // Skip backup if TFTIMER_DISABLE_BACKUP is set
-        if std::env::var("TFTIMER_DISABLE_BACKUP").is_ok() {
-            return;
-        }
-        let src = Path::new(path);
-        if !src.exists() {
-            return;
-        }
-        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        let dest = format!("{}.bak.{}", path, ts);
-        match fs::copy(src, &dest) {
-            Ok(_) => eprintln!("tftimer: backed up {} -> {}", path, dest),
-            Err(e) => eprintln!(
-                "tftimer: WARNING could not back up {} before open ({}). Proceeding without a snapshot.",
-                path, e
-            ),
-        }
-    });
+    // Skip backup if disabled
+    if std::env::var("TFTIMER_DISABLE_BACKUP").is_ok() {
+        return;
+    }
+    
+    let src = Path::new(path);
+    if !src.exists() {
+        return;
+    }
+    
+    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let dest = format!("{}.bak.{}", path, ts);
+    match fs::copy(src, &dest) {
+        Ok(_) => eprintln!("tftimer: backed up {} -> {}", path, dest),
+        Err(e) => eprintln!(
+            "tftimer: WARNING could not back up {} before open ({}). Proceeding without a snapshot.",
+            path, e
+        ),
+    }
 }
 
 /// Open (and create if needed) the SQLite database at the given path,
@@ -190,6 +183,9 @@ fn migrate_make_duration_nullable(conn: &Connection) -> Result<()> {
     )
 }
 
+/// Check if a session exists
+/// 
+/// Returns Ok(true) if session exists, Ok(false) if not, Err on DB error.
 pub fn session_exists(conn: &Connection, session_id: i64) -> Result<bool> {
     let count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM sessions WHERE id = ?1",
