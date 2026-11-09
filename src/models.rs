@@ -3,7 +3,7 @@ use rusqlite::{params, types::Value, Result};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Player {
     pub id: i64,
     pub name: String,
@@ -886,6 +886,7 @@ pub fn team_stats(
 /// Daily statistics for a single player
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayerDailyStats {
+    pub player: Player,
     pub sessions: i64,
     pub matches: i64,
     pub wins: i64,
@@ -911,6 +912,6 @@ pub struct DailySummary {
     pub session_count: i64,
     pub match_count: i64,
     pub total_duration_s: i64,
-    pub player_stats: std::collections::HashMap<i64, PlayerDailyStats>,
+    pub player_stats: std::collections::HashMap<String, PlayerDailyStats>,
     pub team_stats: std::collections::HashMap<String, TeamDailyStats>,
 }

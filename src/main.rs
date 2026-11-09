@@ -1,4 +1,5 @@
 mod db;
+mod daily_summary;
 mod elo;
 mod handlers;
 mod models;
@@ -61,6 +62,7 @@ async fn main() -> std::io::Result<()> {
             .route("/elo/recalculate", web::post().to(handlers::recalculate_ratings))
             .route("/openapi.json", web::get().to(handlers::openapi_json))
             .route("/swagger-ui", web::get().to(handlers::swagger_ui))
+            .route("/daily", web::get().to(handlers::daily_summary))
     })
     .bind((host, port))?
     .run()

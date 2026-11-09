@@ -30,8 +30,9 @@ pub fn get_daily_summary(conn: &Connection, date: &str) -> Result<DailySummary> 
     )?;
 
     // Get player stats
-    let mut player_stats: std::collections::HashMap<i64, PlayerDailyStats> = std::collections::HashMap::new();
+    let mut player_stats: std::collections::HashMap<String, PlayerDailyStats> = std::collections::HashMap::new();
 
+    // Get players who played today
     let player_rows: Vec<(i64, String)> = conn.prepare(
         "SELECT DISTINCT p.id, p.name 
          FROM players p 
@@ -44,7 +45,7 @@ pub fn get_daily_summary(conn: &Connection, date: &str) -> Result<DailySummary> 
         Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
     })?.collect::<Result<Vec<_>>>()?;
 
-    for (player_id, _player_name) in player_rows {
+    for (player_id, player_name) in player_rows {
         let matches: i64 = conn.query_row(
             "SELECT COUNT(DISTINCT m.id) 
              FROM matches m 
@@ -103,23 +104,27 @@ pub fn get_daily_summary(conn: &Connection, date: &str) -> Result<DailySummary> 
             |r| r.get(0),
         )?;
 
-        // Calculate Elo delta using LAG window function
+        // Calculate Elo delta for today
+        // First compute all ratings with LAG over full history (so the first
+        // match of the day sees the rating from the previous session), then
+        // filter by date.
         let elo_delta: f64 = conn.query_row(
-            "SELECT COALESCE(SUM(mr.rating - mr.rating_before), 0) 
-             FROM (
-                 SELECT mr.rating,
+            "WITH rated AS (
+                 SELECT mr.player_id, mr.match_id, mr.rating,
                         LAG(mr.rating) OVER (PARTITION BY mr.player_id ORDER BY mr.match_id) AS rating_before
                  FROM match_ratings mr
-                 JOIN matches m ON m.id = mr.match_id
-                 JOIN sessions s ON s.id = m.session_id
-                 WHERE mr.player_id = ?1 AND DATE(s.started_at) = DATE(?2)
-             ) mr
-             WHERE mr.rating_before IS NOT NULL",
+             )
+             SELECT COALESCE(SUM(r.rating - COALESCE(r.rating_before, 1200.0)), 0)
+             FROM rated r
+             JOIN matches m ON m.id = r.match_id
+             JOIN sessions s ON s.id = m.session_id
+             WHERE r.player_id = ?1 AND DATE(s.started_at) = DATE(?2)",
             (player_id, date),
             |r| r.get(0),
-        ).unwrap_or(0.0);
+        )?;
 
-        player_stats.insert(player_id, PlayerDailyStats {
+        player_stats.insert(player_name.clone(), PlayerDailyStats {
+            player: crate::models::Player { id: player_id, name: player_name.clone() },
             sessions,
             matches,
             wins,

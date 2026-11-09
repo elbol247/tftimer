@@ -227,6 +227,7 @@
         <button onclick="app.show('create')" class="active">Create Session</button>
         <button onclick="app.show('sessions')">Sessions</button>
         <button onclick="app.show('stats')">Stats</button>
+        <button onclick="app.show('daily')">Daily</button>
     </div>
 
     <!-- Create Session with Player List -->
@@ -425,6 +426,27 @@
         </div>
     </div>
 
+    <!-- Daily Summary -->
+    <div id="daily" class="hidden">
+        <h2>Daily Summary</h2>
+        <div class="form-row">
+            <div>
+                <label>Date (YYYY-MM-DD)</label>
+                <input type="date" id="daily-date" value="">
+            </div>
+            <div>
+                <button onclick="app.loadDailySummary()" class="primary">Refresh</button>
+            </div>
+        </div>
+        <div id="daily-error" class="error hidden"></div>
+        <div id="daily-success" class="success hidden"></div>
+        
+        <!-- Daily Summary Stats -->
+        <div id="daily-stats-content" style="margin-top: 20px;">
+            <!-- Content will be injected here -->
+        </div>
+    </div>
+
     <!-- Player Detail Modal -->
     <div id="player-modal" class="hidden" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; border-radius: 8px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); z-index: 1000; max-width: 90%; max-height: 90vh; overflow-y: auto;">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px;">
@@ -480,6 +502,12 @@
                 this.loadTeamStats();
             }
             if (view === 'global') this.loadGlobalStats();
+            if (view === 'daily') {
+                // Set today's date as default
+                const today = new Date().toISOString().split('T')[0];
+                document.getElementById('daily-date').value = today;
+                this.loadDailySummary();
+            }
         },
         
         async createSession(e) {
@@ -1695,6 +1723,154 @@
                 <td>${t.total_score_against}</td>
                 <td style="font-weight: 500; ${t.score_diff > 0 ? 'color: #28a745;' : t.score_diff < 0 ? 'color: #dc3545;' : ''}">${t.score_diff > 0 ? '+' : ''}${t.score_diff}</td>
             </tr>`;
+        },
+        
+        async loadDailySummary() {
+            this.clearErrors();
+            
+            const date = document.getElementById('daily-date').value || new Date().toISOString().split('T')[0];
+            
+            try {
+                const res = await fetch(`/daily?date=${encodeURIComponent(date)}`);
+                const data = await res.json();
+                
+                if (!res.ok) {
+                    this.showError('daily-error', data.error || 'Failed to load daily summary');
+                    return;
+                }
+                
+                this.renderDailySummary(data);
+                document.getElementById('daily-success').classList.remove('hidden');
+                document.getElementById('daily-success').innerText = `Loaded daily summary for ${date}`;
+            } catch (err) {
+                console.error('Failed to load daily summary:', err);
+                this.showError('daily-error', 'Network error. Check console for details.');
+            }
+        },
+        
+        renderDailySummary(data) {
+            const html = `
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-bottom: 20px;">
+                    <div style="padding: 15px; background: #f0f7ff; border-radius: 8px; text-align: center;">
+                        <div style="font-size: 24px; font-weight: bold; color: #1e70bf;">${data.session_count}</div>
+                        <div style="color: #666; font-size: 12px;">Sessions</div>
+                    </div>
+                    <div style="padding: 15px; background: #f0f7ff; border-radius: 8px; text-align: center;">
+                        <div style="font-size: 24px; font-weight: bold; color: #1e70bf;">${data.match_count}</div>
+                        <div style="color: #666; font-size: 12px;">Matches</div>
+                    </div>
+                    <div style="padding: 15px; background: #f0f7ff; border-radius: 8px; text-align: center;">
+                        <div style="font-size: 24px; font-weight: bold; color: #1e70bf;">${this.formatDuration(data.total_duration_s)}</div>
+                        <div style="color: #666; font-size: 12px;">Total Duration</div>
+                    </div>
+                </div>
+                
+                <h3 style="margin-top: 20px;">Player Statistics</h3>
+                ${this.renderPlayerStats(data.player_stats)}
+                
+                <h3 style="margin-top: 20px;">Team Statistics</h3>
+                ${this.renderTeamStats(data.team_stats)}
+            `;
+            
+            document.getElementById('daily-stats-content').innerHTML = html;
+        },
+        
+        renderPlayerStats(playerStats) {
+            const players = Object.entries(playerStats).map(([id, stats]) => ({
+                id: parseInt(id),
+                ...stats
+            }));
+            
+            if (players.length === 0) {
+                return '<p style="color: #666;">No matches played on this day.</p>';
+            }
+            
+            const sorted = [...players].sort((a, b) => b.matches - a.matches);
+            
+            return `
+                <div style="overflow-x: auto;">
+                    <table style="width: 100%; border-collapse: collapse;">
+                        <thead>
+                            <tr style="background: #f8f9fa;">
+                                <th style="padding: 10px; text-align: left; border-bottom: 2px solid #e0e0e0;">Player</th>
+                                <th style="padding: 10px; text-align: center; border-bottom: 2px solid #e0e0e0;">Sessions</th>
+                                <th style="padding: 10px; text-align: center; border-bottom: 2px solid #e0e0e0;">Matches</th>
+                                <th style="padding: 10px; text-align: center; border-bottom: 2px solid #e0e0e0;">Wins</th>
+                                <th style="padding: 10px; text-align: center; border-bottom: 2px solid #e0e0e0;">Losses</th>
+                                <th style="padding: 10px; text-align: center; border-bottom: 2px solid #e0e0e0;">Draws</th>
+                                <th style="padding: 10px; text-align: center; border-bottom: 2px solid #e0e0e0;">Time</th>
+                                <th style="padding: 10px; text-align: center; border-bottom: 2px solid #e0e0e0;">Elo Δ</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${sorted.map(p => this.renderDailyPlayer(p)).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        },
+        
+        renderDailyPlayer(p) {
+            return `<tr>
+                <td style="padding: 10px; font-weight: 500;">${p.player.name}</td>
+                <td style="padding: 10px; text-align: center;">${p.sessions}</td>
+                <td style="padding: 10px; text-align: center;">${p.matches}</td>
+                <td style="padding: 10px; text-align: center; color: #28a745;">${p.wins}</td>
+                <td style="padding: 10px; text-align: center; color: #dc3545;">${p.losses}</td>
+                <td style="padding: 10px; text-align: center;">${p.draws}</td>
+                <td style="padding: 10px; text-align: center;">${this.formatDuration(p.time_s)}</td>
+                <td style="padding: 10px; text-align: center; font-weight: 500; ${p.elo_delta > 0 ? 'color: #28a745;' : p.elo_delta < 0 ? 'color: #dc3545;' : ''}">${p.elo_delta > 0 ? '+' : ''}${p.elo_delta.toFixed(2)}</td>
+            </tr>`;
+        },
+        
+        renderTeamStats(teamStats) {
+            const teams = Object.entries(teamStats).map(([key, stats]) => ({
+                key,
+                ...stats
+            }));
+            
+            if (teams.length === 0) {
+                return '<p style="color: #666;">No matches played on this day.</p>';
+            }
+            
+            const sorted = [...teams].sort((a, b) => b.matches - a.matches);
+            
+            return `
+                <div style="overflow-x: auto;">
+                    <table style="width: 100%; border-collapse: collapse;">
+                        <thead>
+                            <tr style="background: #f8f9fa;">
+                                <th style="padding: 10px; text-align: left; border-bottom: 2px solid #e0e0e0;">Team</th>
+                                <th style="padding: 10px; text-align: center; border-bottom: 2px solid #e0e0e0;">Matches</th>
+                                <th style="padding: 10px; text-align: center; border-bottom: 2px solid #e0e0e0;">Wins</th>
+                                <th style="padding: 10px; text-align: center; border-bottom: 2px solid #e0e0e0;">Losses</th>
+                                <th style="padding: 10px; text-align: center; border-bottom: 2px solid #e0e0e0;">Draws</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${sorted.map(t => this.renderDailyTeam(t)).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        },
+        
+        renderDailyTeam(t) {
+            return `<tr>
+                <td style="padding: 10px; font-weight: 500;">${t.key}</td>
+                <td style="padding: 10px; text-align: center;">${t.matches}</td>
+                <td style="padding: 10px; text-align: center; color: #28a745;">${t.wins}</td>
+                <td style="padding: 10px; text-align: center; color: #dc3545;">${t.losses}</td>
+                <td style="padding: 10px; text-align: center;">${t.draws}</td>
+            </tr>`;
+        },
+        
+        formatDuration(seconds) {
+            if (!seconds || seconds <= 0) return '0m';
+            const h = Math.floor(seconds / 3600);
+            const m = Math.floor((seconds % 3600) / 60);
+            if (h > 0) return `${h}h ${m}m`;
+            return `${m}m`;
         },
         
         async loadGlobalStats() {

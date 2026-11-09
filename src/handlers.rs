@@ -1,5 +1,6 @@
 use crate::models::{self, Player, Session, Match, TeamStat, GlobalStats, EloRating, EloStats};
 use crate::models::{MatchRating, MatchRatings};
+use crate::daily_summary::get_daily_summary;
 use actix_web::{web, HttpResponse, Responder};
 use chrono::{Local, NaiveDateTime, TimeZone};
 use rusqlite::Connection;
@@ -256,6 +257,13 @@ pub struct StatsQuery {
     /// Filter teams to only those containing this player
     #[serde(default)]
     pub team_player: Option<String>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct DailySummaryQuery {
+    /// Date in "YYYY-MM-DD" format. Defaults to today.
+    #[serde(default)]
+    pub date: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1640,6 +1648,24 @@ pub async fn get_player(path: web::Path<i64>) -> impl Responder {
         current_elo,
         matches: matches_with_ratings,
     })
+}
+
+/// Get daily summary for a specific date.
+/// Query param `date` in "YYYY-MM-DD" format. Defaults to today.
+pub async fn daily_summary(path: web::Query<DailySummaryQuery>) -> impl Responder {
+    let date = path.date.clone().unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string());
+    
+    let conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
+    
+    match get_daily_summary(&conn, &date) {
+        Ok(summary) => HttpResponse::Ok().json(summary),
+        Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
+            "error": format!("Failed to get daily summary: {e}")
+        })),
+    }
 }
 
 #[cfg(test)]
