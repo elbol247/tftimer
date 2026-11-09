@@ -141,11 +141,11 @@ pub fn get_daily_summary(conn: &Connection, date: &str) -> Result<DailySummary> 
     // Get unique team pairings for the day
     let team_rows: Vec<String> = conn.prepare(
         "SELECT DISTINCT 
-                (SELECT GROUP_CONCAT(p2.id, ',') 
+                (SELECT GROUP_CONCAT(p2.name, ' & ') 
                  FROM match_players mp2 
                  JOIN players p2 ON p2.id = mp2.player_id 
                  WHERE mp2.match_id = m.id AND mp2.team = mp.team 
-                 ORDER BY p2.id) AS team_key
+                 ORDER BY p2.name) AS team_key
          FROM matches m 
          JOIN match_players mp ON mp.match_id = m.id 
          JOIN sessions s ON s.id = m.session_id 
@@ -158,11 +158,11 @@ pub fn get_daily_summary(conn: &Connection, date: &str) -> Result<DailySummary> 
              FROM matches m 
              JOIN match_players mp ON mp.match_id = m.id 
              JOIN sessions s ON s.id = m.session_id 
-             WHERE (SELECT GROUP_CONCAT(p2.id, ',') 
+             WHERE (SELECT GROUP_CONCAT(p2.name, ' & ') 
                     FROM match_players mp2 
                     JOIN players p2 ON p2.id = mp2.player_id 
                     WHERE mp2.match_id = m.id AND mp2.team = mp.team 
-                    ORDER BY p2.id) = ?1 
+                    ORDER BY p2.name) = ?1 
                AND DATE(s.started_at) = DATE(?2)",
             (&team_key, date),
             |r| r.get(0),
@@ -173,11 +173,11 @@ pub fn get_daily_summary(conn: &Connection, date: &str) -> Result<DailySummary> 
              FROM matches m 
              JOIN match_players mp ON mp.match_id = m.id 
              JOIN sessions s ON s.id = m.session_id 
-             WHERE (SELECT GROUP_CONCAT(p2.id, ',') 
+             WHERE (SELECT GROUP_CONCAT(p2.name, ' & ') 
                     FROM match_players mp2 
                     JOIN players p2 ON p2.id = mp2.player_id 
                     WHERE mp2.match_id = m.id AND mp2.team = mp.team 
-                    ORDER BY p2.id) = ?1 
+                    ORDER BY p2.name) = ?1 
                AND m.winner = mp.team 
                AND DATE(s.started_at) = DATE(?2)",
             (&team_key, date),
@@ -189,11 +189,11 @@ pub fn get_daily_summary(conn: &Connection, date: &str) -> Result<DailySummary> 
              FROM matches m 
              JOIN match_players mp ON mp.match_id = m.id 
              JOIN sessions s ON s.id = m.session_id 
-             WHERE (SELECT GROUP_CONCAT(p2.id, ',') 
+             WHERE (SELECT GROUP_CONCAT(p2.name, ' & ') 
                     FROM match_players mp2 
                     JOIN players p2 ON p2.id = mp2.player_id 
                     WHERE mp2.match_id = m.id AND mp2.team = mp.team 
-                    ORDER BY p2.id) = ?1 
+                    ORDER BY p2.name) = ?1 
                AND m.winner IS NOT NULL AND m.winner <> mp.team 
                AND DATE(s.started_at) = DATE(?2)",
             (&team_key, date),
@@ -205,11 +205,11 @@ pub fn get_daily_summary(conn: &Connection, date: &str) -> Result<DailySummary> 
              FROM matches m 
              JOIN match_players mp ON mp.match_id = m.id 
              JOIN sessions s ON s.id = m.session_id 
-             WHERE (SELECT GROUP_CONCAT(p2.id, ',') 
+             WHERE (SELECT GROUP_CONCAT(p2.name, ' & ') 
                     FROM match_players mp2 
                     JOIN players p2 ON p2.id = mp2.player_id 
                     WHERE mp2.match_id = m.id AND mp2.team = mp.team 
-                    ORDER BY p2.id) = ?1 
+                    ORDER BY p2.name) = ?1 
                AND m.winner IS NULL 
                AND DATE(s.started_at) = DATE(?2)",
             (&team_key, date),
