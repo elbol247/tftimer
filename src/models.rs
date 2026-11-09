@@ -1,6 +1,6 @@
 use crate::db;
 use rusqlite::{params, types::Value, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
