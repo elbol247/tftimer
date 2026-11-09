@@ -1769,7 +1769,7 @@
                 ${this.renderPlayerStats(data.player_stats)}
                 
                 <h3 style="margin-top: 20px;">Team Statistics</h3>
-                ${this.renderTeamStats(data.team_stats)}
+                ${this.renderDailyTeamStats(data.team_stats)}
             `;
             
             document.getElementById('daily-stats-content').innerHTML = html;
@@ -1823,7 +1823,7 @@
             </tr>`;
         },
         
-        renderTeamStats(teamStats) {
+        renderDailyTeamStats(teamStats) {
             const teams = Object.entries(teamStats).map(([key, stats]) => ({
                 key,
                 ...stats
