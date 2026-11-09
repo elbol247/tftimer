@@ -882,3 +882,35 @@ pub fn team_stats(
     
     Ok(result)
 }
+
+/// Daily statistics for a single player
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerDailyStats {
+    pub sessions: i64,
+    pub matches: i64,
+    pub wins: i64,
+    pub losses: i64,
+    pub draws: i64,
+    pub time_s: i64,
+    pub elo_delta: f64,
+}
+
+/// Daily statistics for a single team (player pairing)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamDailyStats {
+    pub matches: i64,
+    pub wins: i64,
+    pub losses: i64,
+    pub draws: i64,
+}
+
+/// Daily summary of all sessions, matches, and player/team statistics for a single day
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailySummary {
+    pub date: String,
+    pub session_count: i64,
+    pub match_count: i64,
+    pub total_duration_s: i64,
+    pub player_stats: std::collections::HashMap<i64, PlayerDailyStats>,
+    pub team_stats: std::collections::HashMap<String, TeamDailyStats>,
+}
