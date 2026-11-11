@@ -912,6 +912,6 @@ pub struct DailySummary {
     pub session_count: i64,
     pub match_count: i64,
     pub total_duration_s: i64,
-    pub player_stats: std::collections::HashMap<String, PlayerDailyStats>,
-    pub team_stats: std::collections::HashMap<String, TeamDailyStats>,
+    pub player_stats: std::collections::BTreeMap<String, PlayerDailyStats>,
+    pub team_stats: std::collections::BTreeMap<String, TeamDailyStats>,
 }

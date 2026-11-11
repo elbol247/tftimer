@@ -30,7 +30,7 @@ pub fn get_daily_summary(conn: &Connection, date: &str) -> Result<DailySummary> 
     )?;
 
     // Get player stats
-    let mut player_stats: std::collections::HashMap<String, PlayerDailyStats> = std::collections::HashMap::new();
+    let mut player_stats: std::collections::BTreeMap<String, PlayerDailyStats> = std::collections::BTreeMap::new();
 
     // Get players who played today
     let player_rows: Vec<(i64, String)> = conn.prepare(
@@ -136,7 +136,7 @@ pub fn get_daily_summary(conn: &Connection, date: &str) -> Result<DailySummary> 
     }
 
     // Get team stats
-    let mut team_stats: std::collections::HashMap<String, TeamDailyStats> = std::collections::HashMap::new();
+    let mut team_stats: std::collections::BTreeMap<String, TeamDailyStats> = std::collections::BTreeMap::new();
 
     // Get unique team pairings for the day
     let team_rows: Vec<String> = conn.prepare(
@@ -149,7 +149,8 @@ pub fn get_daily_summary(conn: &Connection, date: &str) -> Result<DailySummary> 
          FROM matches m 
          JOIN match_players mp ON mp.match_id = m.id 
          JOIN sessions s ON s.id = m.session_id 
-         WHERE DATE(s.started_at) = DATE(?1)"
+         WHERE DATE(s.started_at) = DATE(?1)
+         ORDER BY team_key"
     )?.query_map([date], |row| Ok(row.get::<_, String>(0)?))?.collect::<Result<Vec<_>>>()?;
 
     for team_key in team_rows {
