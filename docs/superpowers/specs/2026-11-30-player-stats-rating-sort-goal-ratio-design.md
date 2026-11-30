@@ -18,8 +18,8 @@ rather than kept alongside).
 - Player sort dropdown lists Elo Rating first, so it is the default.
 - `PlayerStatRow.score_diff` and `TeamStatRow.score_diff` →
   `score_ratio: Option<f64>` = for / against, `null` when against is 0.
-  Internal model fields and SQL stay (team SQL uses goal difference as a
-  tie-break for the wins order).
+  `TeamStat.score_diff` stays internal (team SQL uses it as a tie-break for
+  the win % order); the unused `PlayerStat.score_diff` is removed.
 - Column headers "Goal Ratio"; value with 2 decimals; green > 1, red < 1,
   neutral = 1. `-` when no goals either way, `∞` when goals for > 0 and
   against = 0.

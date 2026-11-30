@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Player and team stats default to Elo sort and show goals-for ÷ goals-against instead of goal difference.
+**Goal:** Player stats default to Elo sort (team stats keep win %); both show goals-for ÷ goals-against instead of goal difference.
 
-**Architecture:** Extract both leaderboard sorts into testable functions with `elo` as default; replace `score_diff` with `score_ratio` in `PlayerStatRow`/`TeamStatRow`; update `frontend.html` dropdowns, headers and cells.
+**Architecture:** Extract both leaderboard sorts into testable functions (player default `elo`, team default unchanged); replace `score_diff` with `score_ratio` in `PlayerStatRow`/`TeamStatRow`; update `frontend.html` dropdowns, headers and cells.
 
 **Tech Stack:** Rust, actix-web, vanilla JS.
 
@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - AGENTS.md rules: no stable DB/server/release build. Dev server on 8082 only.
-- Models/SQL unchanged (`PlayerStat.score_diff`, `TeamStat.score_diff` stay internal).
+- `TeamStat.score_diff` stays internal (SQL tie-break); the unused `PlayerStat.score_diff` and its SQL column are removed.
 
 ## Review Focus
 
@@ -50,4 +50,4 @@
 - [ ] **Step 1:** Elo Rating option first in the player `#stats-sort` dropdown; team dropdown unchanged.
 - [ ] **Step 2:** Headers "Difference"/"Diff" → "Goal Ratio"; shared `formatGoalRatio(ratio, scoreFor)` returning the cell: `toFixed(2)`, green > 1, red < 1; `null` ⇒ `∞` if `scoreFor > 0` else `-`.
 - [ ] **Step 3: Verify** on dev 8082 in browser: both tabs open with Elo selected and rows in rating order; ratios match for/against; no console errors.
-- [ ] **Step 4:** Commit `feat: stats UI — Elo default sort, goal ratio column`.
+- [ ] **Step 4:** Commit `feat: stats UI — Elo default player sort, goal ratio column`.
