@@ -143,12 +143,11 @@ pub fn replay(
                 / team.len() as f64
         };
         let team1_expected = expected_score(team_avg(&m.team1, &state), team_avg(&m.team2, &state));
-        let team2_expected = 1.0 - team1_expected;
 
-        let (team1_actual, team2_actual) = match m.winner {
-            Some(1) => (1.0, 0.0),
-            Some(2) => (0.0, 1.0),
-            _ => (0.5, 0.5),
+        let team1_actual = match m.winner {
+            Some(1) => 1.0,
+            Some(2) => 0.0,
+            _ => 0.5,
         };
 
         // Margin-of-victory factor: starts at exactly 1.0 for a 1-goal game
@@ -177,26 +176,25 @@ pub fn replay(
         };
 
         // Everything below is computed from the pre-match `state`, so team
-        // order doesn't leak into the result. Each team's total change is
-        // `n * K * mov * (actual - E_team)`; it is then split between the
+        // order doesn't leak into the result. Team 1's total change is
+        // `n_avg * K * mov * (actual - E_team1)` with `n_avg` the average team
+        // size, and team 2's total is its negation, so every match is
+        // zero-sum (even with uneven team sizes) and equals the plain Elo
+        // update for equal-size teams. Each total is then split between the
         // teammates by their individual odds (see `split_team_change`), so
         // the weaker teammate gains more from a win and the stronger one
-        // loses more from a defeat. Totals are unchanged, so every match
-        // stays zero-sum across the teams.
+        // loses more from a defeat.
+        let n_avg = (m.team1.len() + m.team2.len()) as f64 / 2.0;
+        let team1_total = n_avg * K_FACTOR * mov_factor * (team1_actual - team1_expected);
+        let totals = [team1_total, -team1_total];
         let opp_avg = [team_avg(&m.team2, &state), team_avg(&m.team1, &state)];
         let mut shares: Vec<Vec<f64>> = Vec::with_capacity(2);
-        for (i, (team, actual, expected)) in [
-            (&m.team1, team1_actual, team1_expected),
-            (&m.team2, team2_actual, team2_expected),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (i, team) in [&m.team1, &m.team2].into_iter().enumerate() {
             let ratings: Vec<f64> = team
                 .iter()
                 .map(|id| state.get(id).map_or(INITIAL_RATING, |s| s.0))
                 .collect();
-            let total = team.len() as f64 * K_FACTOR * mov_factor * (actual - expected);
+            let total = totals[i];
             shares.push(split_team_change(&ratings, opp_avg[i], total));
         }
 
@@ -804,28 +802,52 @@ mod tests {
             }
         });
         assert_eq!(snaps.len(), 3);
-        // Team totals are n * K * mov * (actual - E_team) (unchanged by the
-        // split), so with uneven sizes the match is not zero-sum, exactly as
-        // under the old rule; what the split guarantees is that each team's
-        // shares add up to that team's total.
+        // Zero-sum pot: team 1's total is n_avg * K * mov * (actual - E_team1)
+        // with n_avg = 1.5, team 2's total is its negation.
         let delta = |ids: &[i64]| -> f64 {
             snaps.iter().filter(|(p, _)| ids.contains(p)).map(|(p, r)| r - before[p].0).sum()
         };
         let e1 = expected_score((before[&1].0 + before[&4].0) / 2.0, before[&3].0);
         let mov = (1.0 + MOV_COEF * (5.0_f64.ln() - 2.0_f64.ln())).clamp(1.0, MOV_CAP);
-        assert!((delta(&[1, 4]) - 2.0 * K_FACTOR * mov * (0.0 - e1)).abs() < 1e-9);
-        assert!((delta(&[3]) - K_FACTOR * mov * (1.0 - (1.0 - e1))).abs() < 1e-9);
+        let total1 = 1.5 * K_FACTOR * mov * (0.0 - e1);
+        assert!((delta(&[1, 4]) - total1).abs() < 1e-9);
+        assert!((delta(&[3]) + total1).abs() < 1e-9);
+        assert!((delta(&[1, 4, 3])).abs() < 1e-9, "match must be zero-sum");
         // The 2-player team's individual shares follow the weighted split
         // (stronger teammate loses more), not an equal split.
         let t1 = [before[&1].0, before[&4].0];
         let opp = before[&3].0;
-        let want = split_team_change(&t1, opp, 2.0 * K_FACTOR * mov * (0.0 - e1));
+        let want = split_team_change(&t1, opp, total1);
         for (id, w) in [(1, want[0]), (4, want[1])] {
             let got = snaps.iter().find(|(p, _)| *p == id).unwrap().1 - before[&id].0;
             assert!((got - w).abs() < 1e-9, "player {id}: {got} vs {w}");
         }
-        let equal = 2.0 * K_FACTOR * mov * (0.0 - e1) / 2.0;
+        let equal = total1 / 2.0;
         assert!((want[0] - equal).abs() > 1e-3, "weighted split must differ from equal split");
+    }
+
+    #[test]
+    fn uneven_sizes_are_zero_sum() {
+        // 2v1, everyone at 1200, the pair wins by one goal (mov 1).
+        let mut d: HashMap<i64, f64> = HashMap::new();
+        replay(&[rm(1, &[1, 2], &[3], Some(1), Some((10, 9)))], |_, p, r| {
+            d.insert(p, r - INITIAL_RATING);
+        });
+        assert!((d[&1] - 4.5).abs() < 1e-9 && (d[&2] - 4.5).abs() < 1e-9);
+        assert!((d[&3] + 9.0).abs() < 1e-9);
+        assert!(d.values().sum::<f64>().abs() < 1e-9);
+
+        // 1v2 loss from seeded uneven ratings.
+        let before = replay(&seeded_prelim(), |_, _, _| {});
+        let mut all = seeded_prelim();
+        all.push(rm(4, &[3], &[1, 4], Some(2), Some((4, 10))));
+        let mut sum = 0.0;
+        replay(&all, |m, p, r| {
+            if m == 4 {
+                sum += r - before[&p].0;
+            }
+        });
+        assert!(sum.abs() < 1e-9, "1v2 match must be zero-sum, got {sum}");
     }
 
     #[test]
