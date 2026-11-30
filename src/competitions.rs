@@ -230,6 +230,36 @@ pub fn check_tournament(conn: &Connection, id: i64, require_active: bool) -> Res
     Ok(())
 }
 
+/// A competition resolved for stats: its sessions and its own Elo.
+pub struct Scope {
+    pub competition: Competition,
+    pub session_ids: Vec<i64>,
+    /// Player id -> competition Elo (only players with matches in it).
+    pub ratings: std::collections::HashMap<i64, f64>,
+}
+
+impl Scope {
+    /// `(1,2,3)` for `IN` clauses; `()` when empty (valid in SQLite, matches
+    /// nothing). Ids are integers from the database, so inlining is safe.
+    pub fn sql_ids(&self) -> String {
+        let ids: Vec<String> = self.session_ids.iter().map(i64::to_string).collect();
+        format!("({})", ids.join(","))
+    }
+}
+
+/// Resolve competition `id` into a [`Scope`]; `None` if it doesn't exist.
+pub fn load_scope(conn: &Connection, id: i64, now: &str) -> rusqlite::Result<Option<Scope>> {
+    let Some(competition) = get(conn, id, now)? else {
+        return Ok(None);
+    };
+    let session_ids = session_ids(conn, &competition)?;
+    let ratings = crate::elo::competition_ratings(conn, &session_ids)?
+        .into_iter()
+        .map(|r| (r.player.id, r.rating))
+        .collect();
+    Ok(Some(Scope { competition, session_ids, ratings }))
+}
+
 /// Attach a session to a tournament (or detach with `None`).
 /// `require_active` rejects finished tournaments (used when creating sessions).
 pub fn set_session_tournament(

@@ -444,6 +444,7 @@ pub fn player_full_stats(
     conn: &rusqlite::Connection,
     range: Option<(String, String)>,
     name: Option<&str>,
+    scope: Option<&crate::competitions::Scope>,
 ) -> Result<Vec<PlayerStat>> {
     // NOTE: The session join (players -> session_players -> sessions) and the
     // match join (players -> match_players -> matches) are TWO INDEPENDENT
@@ -459,16 +460,21 @@ pub fn player_full_stats(
 
     // Date range constrains the session (for play time) and the match's parent
     // session (for records). Both are applied inside their own CTE.
-    let s_range = if has_range {
-        "AND s.started_at BETWEEN ?1 AND ?2"
+    let mut s_range = if has_range {
+        "AND s.started_at BETWEEN ?1 AND ?2".to_string()
     } else {
-        ""
+        String::new()
     };
-    let m_range = if has_range {
-        "AND m.session_id IN (SELECT id FROM sessions WHERE started_at BETWEEN ?1 AND ?2)"
+    let mut m_range = if has_range {
+        "AND m.session_id IN (SELECT id FROM sessions WHERE started_at BETWEEN ?1 AND ?2)".to_string()
     } else {
-        ""
+        String::new()
     };
+    // A competition scope narrows both CTEs to its sessions (on top of any range).
+    if let Some(sc) = scope {
+        s_range.push_str(&format!(" AND s.id IN {}", sc.sql_ids()));
+        m_range.push_str(&format!(" AND m.session_id IN {}", sc.sql_ids()));
+    }
 
     // Keep the name filter parameter index stable regardless of whether the
     // range parameters (?1, ?2) are present.
@@ -562,29 +568,51 @@ pub struct GlobalStats {
 pub fn global_stats(
     conn: &rusqlite::Connection,
     range: Option<(String, String)>,
+    scope: Option<&crate::competitions::Scope>,
 ) -> Result<GlobalStats> {
     let mut sql = String::from(
         "SELECT COUNT(DISTINCT s.id) AS sessions,\n\
          (SELECT COUNT(*) FROM matches m2\n",
     );
     let mut params: Vec<rusqlite::types::Value> = Vec::new();
-    let range_filter = if range.is_some() {
-        "WHERE m2.session_id IN (SELECT id FROM sessions WHERE started_at BETWEEN ?1 AND ?2)"
+    let mut range_filter = if range.is_some() {
+        "WHERE m2.session_id IN (SELECT id FROM sessions WHERE started_at BETWEEN ?1 AND ?2)".to_string()
     } else {
-        ""
+        String::new()
+    };
+    // Scoped: matches and sessions limited to the competition, and "players"
+    // counts who actually played in it rather than everyone ever registered.
+    let players_sql = match scope {
+        None => "(SELECT COUNT(*) FROM players)".to_string(),
+        Some(sc) => {
+            let ids = sc.sql_ids();
+            range_filter = if range_filter.is_empty() {
+                format!("WHERE m2.session_id IN {ids}")
+            } else {
+                format!("{range_filter} AND m2.session_id IN {ids}")
+            };
+            format!(
+                "(SELECT COUNT(DISTINCT mp.player_id) FROM match_players mp \
+                  JOIN matches m3 ON m3.id = mp.match_id WHERE m3.session_id IN {ids})"
+            )
+        }
     };
     sql.push_str(&format!(
         "  {range_filter}) AS matches,\n\
          COALESCE(SUM(s.duration_s), 0) AS total_play_s,\n\
          COALESCE(AVG(s.duration_s), 0) AS avg_session_s,\n\
          COALESCE(MAX(s.duration_s), 0) AS longest_session_s,\n\
-         (SELECT COUNT(*) FROM players) AS players\n\
+         {players_sql} AS players\n\
          FROM sessions s"
     ));
     if let Some((from, to)) = &range {
         sql.push_str("\nWHERE s.started_at BETWEEN ?1 AND ?2");
         params.push(from.clone().into());
         params.push(to.clone().into());
+    }
+    if let Some(sc) = scope {
+        let joiner = if range.is_some() { "AND" } else { "WHERE" };
+        sql.push_str(&format!("\n{joiner} s.id IN {}", sc.sql_ids()));
     }
 
     let mut stmt = conn.prepare(&sql)?;
@@ -635,11 +663,19 @@ pub struct TeamStat {
 /// If `session_id` is `None`, all matches across all sessions are aggregated.
 ///
 /// If `filter_player_name` is `Some`, only teams containing this player are included.
+///
+/// If `scope` is `Some` (and `session_id` is `None`), only that competition's
+/// matches count and each team's Elo is the average of its players'
+/// competition Elo. `scope` is ignored when `session_id` is given.
 pub fn team_stats(
     conn: &rusqlite::Connection,
     session_id: Option<i64>,
     filter_player_name: Option<&str>,
+    scope: Option<&crate::competitions::Scope>,
 ) -> Result<Vec<TeamStat>> {
+    let scope_sql = scope
+        .map(|sc| format!("WHERE m.session_id IN {}", sc.sql_ids()))
+        .unwrap_or_default();
     // We need to aggregate by actual player pairings, not by team number (1 or 2)
     // A team is defined by the set of players who play together (order doesn't matter).
     // For matches with 2 players per team, we create a team identifier from player IDs.
@@ -754,6 +790,7 @@ pub fn team_stats(
             ) AS team_players
           FROM matches m
           JOIN match_players mp ON m.id = mp.match_id
+          {scope_sql}
           GROUP BY m.id, mp.team
         ),
         team_match_stats AS (
@@ -784,7 +821,7 @@ pub fn team_stats(
           score_against,
           score_for - score_against AS score_diff
         FROM team_match_stats
-        ORDER BY win_pct DESC, score_diff DESC"#, having_sql = having_sql)
+        ORDER BY win_pct DESC, score_diff DESC"#, having_sql = having_sql, scope_sql = scope_sql)
     };
 
     let mut stmt = conn.prepare(&sql)?;
@@ -837,7 +874,13 @@ pub fn team_stats(
         let team_name = player_names.join(" + ");
         
         // Calculate team Elo rating (average of player ratings)
-        let elo_rating = {
+        let elo_rating = if let Some(sc) = scope {
+            let sum: f64 = player_ids
+                .iter()
+                .map(|pid| sc.ratings.get(pid).copied().unwrap_or(crate::elo::INITIAL_RATING))
+                .sum();
+            if player_ids.is_empty() { crate::elo::INITIAL_RATING } else { sum / player_ids.len() as f64 }
+        } else {
             // Get current Elo ratings for each player
             let mut total_rating = 0.0;
             let mut count = 0;
@@ -920,4 +963,123 @@ pub struct DailySummary {
     pub total_duration_s: i64,
     pub player_stats: std::collections::BTreeMap<String, PlayerDailyStats>,
     pub team_stats: std::collections::BTreeMap<String, TeamDailyStats>,
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+    use crate::competitions::{self, Kind, Scope};
+    use crate::elo::INITIAL_RATING;
+    use rusqlite::Connection;
+
+    const NOW: &str = "2026-11-30 12:00:00";
+    // One 10-9 win between equal 1200 players: +/- K/2 = 6.
+    const ONE_GOAL_WIN: f64 = 6.0;
+
+    struct Fixture { s1: i64, s2: i64, t: i64 }
+
+    /// S1 @ 2026-01-01, S2 @ 2026-06-01, tournament T tags the S2 session.
+    /// Alice beats Bob 10-9 in S1; Bob beats Alice 10-9 in S2.
+    fn seed(conn: &mut Connection) -> Fixture {
+        let s1 = competitions::create(conn, Kind::Season, "S1", "2026-01-01").unwrap();
+        let s2 = competitions::create(conn, Kind::Season, "S2", "2026-06-01").unwrap();
+        let t = competitions::create(conn, Kind::Tournament, "Cup", "2026-07-01").unwrap();
+        let a = vec!["Alice".to_string()];
+        let b = vec!["Bob".to_string()];
+        let sess1 = insert_session(conn, "2026-03-01 18:00:00", Some(600), &a, &b, None).unwrap();
+        let sess2 = insert_session(conn, "2026-07-01 18:00:00", Some(900), &a, &b, Some(t)).unwrap();
+        let tx = conn.transaction().unwrap();
+        insert_match(&tx, sess1, &[], &[], Some(10), Some(9), Some(1)).unwrap();
+        insert_match(&tx, sess2, &[], &[], Some(9), Some(10), Some(2)).unwrap();
+        crate::elo::recalculate_in(&tx).unwrap();
+        tx.commit().unwrap();
+        Fixture { s1, s2, t }
+    }
+
+    fn scope(conn: &Connection, id: i64) -> Scope {
+        competitions::load_scope(conn, id, NOW).unwrap().unwrap()
+    }
+
+    fn record(stats: &[PlayerStat], name: &str) -> (i64, i64, i64) {
+        let s = stats.iter().find(|s| s.player.name == name).unwrap();
+        (s.matches, s.wins, s.losses)
+    }
+
+    #[test]
+    fn scoped_player_stats() {
+        let (path, mut conn) = db::open_temp("scope_players");
+        let f = seed(&mut conn);
+        let s2 = player_full_stats(&conn, None, None, Some(&scope(&conn, f.s2))).unwrap();
+        assert_eq!(record(&s2, "Alice"), (1, 0, 1));
+        assert_eq!(record(&s2, "Bob"), (1, 1, 0));
+        let t = player_full_stats(&conn, None, None, Some(&scope(&conn, f.t))).unwrap();
+        assert_eq!(record(&t, "Bob"), (1, 1, 0), "tournament counts like its season");
+        let all = player_full_stats(&conn, None, None, None).unwrap();
+        assert_eq!(record(&all, "Alice"), (2, 1, 1), "and globally");
+        // Play time is scoped too: only the S2 session (900 s).
+        assert_eq!(s2.iter().find(|s| s.player.name == "Alice").unwrap().total_s, 900);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn scoped_ratings_are_fresh() {
+        let (path, mut conn) = db::open_temp("scope_ratings");
+        let f = seed(&mut conn);
+        let sc = scope(&conn, f.s2);
+        let bob = conn.query_row("SELECT id FROM players WHERE name = 'Bob'", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(sc.ratings[&bob], INITIAL_RATING + ONE_GOAL_WIN);
+        assert_eq!(sc.sql_ids(), format!("({})", sc.session_ids[0]));
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn scoped_global_stats() {
+        let (path, mut conn) = db::open_temp("scope_global");
+        let f = seed(&mut conn);
+        let g = global_stats(&conn, None, Some(&scope(&conn, f.s1))).unwrap();
+        assert_eq!((g.sessions, g.matches, g.players, g.total_play_s), (1, 1, 2, 600));
+        let all = global_stats(&conn, None, None).unwrap();
+        assert_eq!((all.sessions, all.matches), (2, 2));
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn scoped_team_stats_uses_competition_elo() {
+        let (path, mut conn) = db::open_temp("scope_teams");
+        let f = seed(&mut conn);
+        let teams = team_stats(&conn, None, None, Some(&scope(&conn, f.s2))).unwrap();
+        let bob = teams.iter().find(|t| t.team_name == "Bob").unwrap();
+        assert_eq!((bob.matches, bob.wins), (1, 1));
+        assert_eq!(bob.elo_rating, INITIAL_RATING + ONE_GOAL_WIN);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn scoped_stats_empty_competition() {
+        let (path, mut conn) = db::open_temp("scope_empty");
+        seed(&mut conn);
+        let s3 = competitions::create(&conn, Kind::Season, "S3", "2027-01-01").unwrap();
+        let sc = scope(&conn, s3);
+        assert!(sc.session_ids.is_empty());
+        assert_eq!(sc.sql_ids(), "()");
+        let players = player_full_stats(&conn, None, None, Some(&sc)).unwrap();
+        assert!(players.iter().all(|p| p.matches == 0));
+        let g = global_stats(&conn, None, Some(&sc)).unwrap();
+        assert_eq!((g.sessions, g.matches, g.avg_match_s), (0, 0, 0.0));
+        assert!(team_stats(&conn, None, None, Some(&sc)).unwrap().is_empty());
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn load_scope_unknown_id_is_none() {
+        let (path, conn) = db::open_temp("scope_unknown");
+        assert!(competitions::load_scope(&conn, 999, NOW).unwrap().is_none());
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
 }

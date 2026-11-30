@@ -115,12 +115,12 @@ mod test_db {
     fn test_team_stats() {
         let (path, mut conn) = db::open_temp("team_stats");
         seed(&mut conn);
-        let stats = models::team_stats(&conn, None, None).unwrap();
+        let stats = models::team_stats(&conn, None, None, None).unwrap();
         // Pairs: Alice+Bob, Carol+Dave (2 matches each), Alice+Carol, Bob+Dave (1 each).
         assert_eq!(stats.len(), 4);
         assert_eq!(stats.iter().map(|s| s.matches).sum::<i64>(), 6);
 
-        let session_stats = models::team_stats(&conn, Some(1), None).unwrap();
+        let session_stats = models::team_stats(&conn, Some(1), None, None).unwrap();
         assert_eq!(session_stats.len(), 4);
         drop(conn);
         let _ = std::fs::remove_file(path);

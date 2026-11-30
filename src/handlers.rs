@@ -262,6 +262,26 @@ pub struct StatsQuery {
     /// Filter teams to only those containing this player
     #[serde(default)]
     pub team_player: Option<String>,
+    /// Scope to a season or tournament id (records and Elo from it only).
+    #[serde(default)]
+    pub competition: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct EloRatingsQuery {
+    /// Scope to a season or tournament id: Elo replayed from its matches only.
+    #[serde(default)]
+    pub competition: Option<i64>,
+}
+
+/// Resolve `?competition=<id>`; unknown ids are a 404.
+fn resolve_scope(conn: &Connection, competition: Option<i64>) -> Result<Option<crate::competitions::Scope>, HttpResponse> {
+    let Some(id) = competition else { return Ok(None) };
+    match crate::competitions::load_scope(conn, id, &crate::competitions::now_string()) {
+        Ok(Some(scope)) => Ok(Some(scope)),
+        Ok(None) => Err(not_found(format!("Competition #{id} does not exist."))),
+        Err(e) => Err(server_error("Failed to load competition", e)),
+    }
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -331,10 +351,16 @@ pub struct PlayerStatsResponse {
     pub range: String,
     pub count: usize,
     pub players: Vec<PlayerStatRow>,
+    /// The competition these stats are scoped to (omitted when unscoped).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub competition: Option<crate::competitions::Competition>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct GlobalStatsResponse {
+    /// The competition these stats are scoped to (omitted when unscoped).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub competition: Option<crate::competitions::Competition>,
     pub range: String,
     pub sessions: i64,
     pub matches: i64,
@@ -369,6 +395,9 @@ pub struct TeamStatsResponse {
     pub range: String,
     pub count: usize,
     pub teams: Vec<TeamStatRow>,
+    /// The competition these stats are scoped to (omitted when unscoped).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub competition: Option<crate::competitions::Competition>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -943,7 +972,11 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
         Ok(c) => c,
         Err(e) => return e,
     };
-    let mut stats = match player_full_stats(&conn, range.clone(), query.player.as_deref()) {
+    let scope = match resolve_scope(&conn, query.competition) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    let mut stats = match player_full_stats(&conn, range.clone(), query.player.as_deref(), scope.as_ref()) {
         Ok(s) => s,
         Err(e) => {
             return HttpResponse::InternalServerError().json(serde_json::json!({
@@ -954,12 +987,16 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
 
     let by = query.by.as_deref().unwrap_or("wins");
 
-    // Get current ratings for all players (needed for the "elo" sort order).
-    let current_ratings = crate::elo::get_elo_ratings(&conn).unwrap_or_default();
-    let rating_map: std::collections::HashMap<i64, f64> = current_ratings
-        .iter()
-        .map(|r| (r.player.id, r.rating))
-        .collect();
+    // Ratings for the Elo column and the "elo" sort: the competition's own Elo
+    // when scoped, otherwise current global Elo.
+    let rating_map: std::collections::HashMap<i64, f64> = match &scope {
+        Some(sc) => sc.ratings.clone(),
+        None => crate::elo::get_elo_ratings(&conn)
+            .unwrap_or_default()
+            .iter()
+            .map(|r| (r.player.id, r.rating))
+            .collect(),
+    };
 
     match by {
         "time" => stats.sort_by(|a, b| {
@@ -986,7 +1023,8 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
 
     let rows: Vec<PlayerStatRow> = stats
         .into_iter()
-        .filter(|s| s.total_s > 0 || s.matches > 0)
+        // Scoped leaderboards list only players who played in the competition.
+        .filter(|s| if scope.is_some() { s.matches > 0 } else { s.total_s > 0 || s.matches > 0 })
         .map(|s| {
             let decided = s.wins + s.losses;
             let win_pct = if decided > 0 {
@@ -1023,6 +1061,7 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
         range: label,
         count: rows.len(),
         players: rows,
+        competition: scope.map(|sc| sc.competition),
     })
 }
 
@@ -1041,13 +1080,18 @@ pub async fn global_stats(query: web::Query<StatsQuery>) -> impl Responder {
         Ok(c) => c,
         Err(e) => return e,
     };
-    match models_global_stats(&conn, range.clone()) {
+    let scope = match resolve_scope(&conn, query.competition) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    match models_global_stats(&conn, range.clone(), scope.as_ref()) {
         Ok(g) => {
             let label = range
                 .as_ref()
                 .map(|(f, t)| format!("{f} .. {t}"))
                 .unwrap_or_default();
             HttpResponse::Ok().json(GlobalStatsResponse {
+                competition: scope.map(|sc| sc.competition),
                 range: label,
                 sessions: g.sessions,
                 matches: g.matches,
@@ -1074,6 +1118,7 @@ pub async fn global_stats(query: web::Query<StatsQuery>) -> impl Responder {
     params(StatsQuery),
     responses(
         (status = 200, description = "Team leaderboard", body = TeamStatsResponse),
+        (status = 404, description = "Unknown competition", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
@@ -1089,7 +1134,11 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
     
     // If a range is specified, we need to get matches within that range
     // For now, we'll ignore the range for team stats (could be added later)
-    let stats = match models_team_stats(&conn, None, team_player) {
+    let scope = match resolve_scope(&conn, query.competition) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    let stats = match models_team_stats(&conn, None, team_player, scope.as_ref()) {
         Ok(s) => s,
         Err(e) => {
             return HttpResponse::InternalServerError().json(serde_json::json!({
@@ -1154,6 +1203,7 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
         range: label,
         count: rows.len(),
         teams: rows,
+        competition: scope.map(|sc| sc.competition),
     })
 }
 
@@ -1246,30 +1296,51 @@ fn get_session_model(c: &Connection, id: i64) -> rusqlite::Result<Option<Session
 fn models_list_players(c: &Connection) -> rusqlite::Result<Vec<Player>> {
     crate::models::list_players(c)
 }
-fn models_global_stats(c: &Connection, r: Option<(String, String)>) -> rusqlite::Result<GlobalStats> {
-    crate::models::global_stats(c, r)
+fn models_global_stats(
+    c: &Connection,
+    r: Option<(String, String)>,
+    scope: Option<&crate::competitions::Scope>,
+) -> rusqlite::Result<GlobalStats> {
+    crate::models::global_stats(c, r, scope)
 }
 
 
-fn models_team_stats(c: &Connection, s: Option<i64>, p: Option<&str>) -> rusqlite::Result<Vec<TeamStat>> {
-    crate::models::team_stats(c, s, p)
+fn models_team_stats(
+    c: &Connection,
+    s: Option<i64>,
+    p: Option<&str>,
+    scope: Option<&crate::competitions::Scope>,
+) -> rusqlite::Result<Vec<TeamStat>> {
+    crate::models::team_stats(c, s, p, scope)
 }
 
 // Elo ratings endpoints
 #[utoipa::path(
     get,
     path = "/elo/ratings",
+    params(EloRatingsQuery),
     responses(
-        (status = 200, description = "Current Elo ratings", body = EloStats),
+        (status = 200, description = "Current Elo ratings (global, or a competition's own)", body = EloStats),
+        (status = 404, description = "Unknown competition", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn elo_ratings_handler() -> impl Responder {
+pub async fn elo_ratings_handler(query: web::Query<EloRatingsQuery>) -> impl Responder {
     let conn = match connect() {
         Ok(c) => c,
         Err(e) => return e,
     };
-    match crate::elo::get_elo_stats(&conn) {
+    let scope = match resolve_scope(&conn, query.competition) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    let result = crate::elo::get_elo_stats(&conn).and_then(|mut stats| {
+        if let Some(sc) = &scope {
+            stats.ratings = crate::elo::competition_ratings(&conn, &sc.session_ids)?;
+        }
+        Ok(stats)
+    });
+    match result {
         Ok(stats) => HttpResponse::Ok().json(stats),
         Err(e) => HttpResponse::InternalServerError().json(format!("Error: {}", e)),
     }
@@ -1463,7 +1534,7 @@ pub async fn get_player(path: web::Path<i64>) -> impl Responder {
     };
     
     // Calculate player stats
-    let stats = match player_full_stats(&conn, None, Some(&player.name)) {
+    let stats = match player_full_stats(&conn, None, Some(&player.name), None) {
         Ok(s) => s.get(0).cloned(),
         Err(_) => None,
     };
