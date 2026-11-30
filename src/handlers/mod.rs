@@ -257,6 +257,8 @@ pub struct MatchView {
     pub team2: Vec<Player>,
     pub score: Option<MatchScore>,
     pub winner: Option<i64>,
+    /// Team 1's pre-match Elo win probability (0..1); null when the match is unrated.
+    pub team1_win_prob: Option<f64>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -385,7 +387,7 @@ fn player_view(p: &Player) -> Player {
     p.clone()
 }
 
-fn match_view(m: &Match) -> MatchView {
+fn match_view(m: &Match, team1_win_prob: Option<f64>) -> MatchView {
     let score = match (m.team1_score, m.team2_score) {
         (Some(a), Some(b)) => Some(MatchScore { team1: Some(a), team2: Some(b) }),
         _ => None,
@@ -397,6 +399,7 @@ fn match_view(m: &Match) -> MatchView {
         team2: m.team2.iter().map(player_view).collect(),
         score,
         winner: m.winner,
+        team1_win_prob,
     }
 }
 

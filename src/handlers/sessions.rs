@@ -200,6 +200,7 @@ pub async fn get_session(path: web::Path<i64>) -> Result<HttpResponse, ApiError>
         .ok_or_else(|| ApiError::NotFound(format!("Session #{id} not found.")))?;
     let matches = get_matches_for_session(&conn, id).unwrap_or_default();
     let match_count = matches.len() as i64;
+    let win_probs = crate::elo::session_win_probabilities(&conn, id).ctx("Failed to compute win probabilities")?;
     // Average match length is derived from the session duration
     // divided by the number of matches (individual matches don't
     // store their own duration).
@@ -209,7 +210,7 @@ pub async fn get_session(path: web::Path<i64>) -> Result<HttpResponse, ApiError>
     };
     Ok(HttpResponse::Ok().json(SessionDetail {
         session: session_view(&s),
-        matches: matches.iter().map(match_view).collect(),
+        matches: matches.iter().map(|m| match_view(m, win_probs.get(&m.id).copied())).collect(),
         match_count,
         avg_match_s: avg_match_s.round() as i64,
         avg_match_time: fmt_duration(Some(avg_match_s.round() as i64)),

@@ -1599,14 +1599,11 @@
             const t2 = teamAvg(match.team2);
             let ratingSummary = '';
             if (t1 && t2) {
-                // Predict using the ratings *at the start of the match*
-                // (beforeAvg), not the post-match ratings. Otherwise the
-                // "win probability" reflects the outcome that already
-                // happened rather than the odds before the match was played.
-                const t1Pred = t1.beforeAvg !== null ? t1.beforeAvg : t1.afterAvg;
-                const t2Pred = t2.beforeAvg !== null ? t2.beforeAvg : t2.afterAvg;
-                const diff = t1Pred - t2Pred;
-                const winProb = 100 / (1 + Math.pow(10, -diff / 400));
+                // Pre-match win probability comes from the server (same Elo
+                // formula as the rating updates); null for unrated matches.
+                const winProbHtml = (match.team1_win_prob === null || match.team1_win_prob === undefined) ? ''
+                    : `<span style="color: #999; margin: 0 8px;">|</span>
+                    🎯 Team 1 win: ${fixed(match.team1_win_prob * 100, 1)}%`;
                 const teamStr = (t, color, label) => {
                     if (t.beforeAvg === null) {
                         return `<span style="color: ${color}; font-weight: 500;">${label} avg: ${fixed(t.afterAvg, 2)}</span>`;
@@ -1619,8 +1616,7 @@
                     ${teamStr(t1, '#1976d2', 'Team 1')}
                     <span style="color: #999; margin: 0 8px;">|</span>
                     ${teamStr(t2, '#d32f2f', 'Team 2')}
-                    <span style="color: #999; margin: 0 8px;">|</span>
-                    🎯 Team 1 win: ${fixed(winProb, 1)}%
+                    ${winProbHtml}
                 </div>`;
             }
 

@@ -209,7 +209,11 @@ pub async fn update_match(
     let m = matches.into_iter().find(|m| m.id == match_id).ok_or_else(|| {
         ApiError::NotFound(format!("Match #{match_id} does not exist in session #{session_id}."))
     })?;
-    Ok(HttpResponse::Ok().json(match_view(&m)))
+    let win_prob = crate::elo::session_win_probabilities(&conn, session_id)
+        .ctx("Match updated but could not be reloaded")?
+        .get(&match_id)
+        .copied();
+    Ok(HttpResponse::Ok().json(match_view(&m, win_prob)))
 }
 
 

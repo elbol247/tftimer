@@ -211,6 +211,50 @@ pub fn competition_ratings(conn: &Connection, session_ids: &[i64]) -> Result<Vec
     Ok(out)
 }
 
+/// Team 1's pre-match win probability for every rated match in a session,
+/// keyed by match id: the Elo expected score of team 1's average
+/// `rating_before` against team 2's, the same formula the replay uses.
+/// Stored snapshots are rounded to 2 decimals, so this can differ from the
+/// replay's own expectation in the far decimals only. Unrated matches (one
+/// side empty) are absent.
+pub fn session_win_probabilities(conn: &Connection, session_id: i64) -> Result<HashMap<i64, f64>> {
+    let ratings = get_match_ratings_for_session(conn, session_id)?;
+    let mut stmt = conn.prepare(
+        "SELECT mp.match_id, mp.player_id, mp.team FROM match_players mp
+         JOIN matches m ON m.id = mp.match_id WHERE m.session_id = ?1",
+    )?;
+    // match_id -> (team1 player ids, team2 player ids)
+    let mut rosters: HashMap<i64, (Vec<i64>, Vec<i64>)> = HashMap::new();
+    for row in stmt.query_map([session_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
+        let (match_id, player_id, team) = row?;
+        let entry = rosters.entry(match_id).or_default();
+        match team {
+            1 => entry.0.push(player_id),
+            2 => entry.1.push(player_id),
+            _ => {}
+        }
+    }
+
+    let mut out = HashMap::new();
+    for (match_id, (team1, team2)) in rosters {
+        let Some(snaps) = ratings.get(&match_id) else { continue };
+        let team_avg = |team: &[i64]| -> Option<f64> {
+            if team.is_empty() {
+                return None;
+            }
+            let sum = team
+                .iter()
+                .map(|id| snaps.iter().find(|s| s.player.id == *id).map(|s| s.rating_before))
+                .sum::<Option<f64>>()?;
+            Some(sum / team.len() as f64)
+        };
+        if let (Some(a), Some(b)) = (team_avg(&team1), team_avg(&team2)) {
+            out.insert(match_id, expected_score(a, b));
+        }
+    }
+    Ok(out)
+}
+
 /// Standard Elo expected score of a team rated `a` against a team rated `b`.
 fn expected_score(a: f64, b: f64) -> f64 {
     1.0 / (1.0 + 10.0f64.powf((b - a) / 400.0))
@@ -561,6 +605,29 @@ mod tests {
         seed_1v1(&conn, &[]);
         assert!(competition_ratings(&conn, &[]).unwrap().is_empty());
         assert!(competition_ratings(&conn, &[1]).unwrap().is_empty(), "session with no matches");
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+    #[test]
+    fn test_session_win_probabilities() {
+        let (path, mut conn) = db::open_temp("elo_win_prob");
+        // Match 1: Alice beats Bob; match 2: rematch; match 3: Bob alone (no opponent).
+        seed_1v1(&conn, &[(10, 5, Some(1)), (10, 8, Some(1))]);
+        conn.execute("INSERT INTO matches (id, session_id) VALUES (3, 1)", []).unwrap();
+        conn.execute("INSERT INTO match_players VALUES (3, 2, 1)", []).unwrap();
+        recalculate_and_save_ratings(&mut conn).unwrap();
+
+        let probs = session_win_probabilities(&conn, 1).unwrap();
+        // Both start at the initial rating: a coin flip.
+        assert!((probs[&1] - 0.5).abs() < 1e-9);
+        // Before the rematch Alice is ahead, so team 1 is the favourite, and the
+        // value is the standard Elo expectation of the pre-match ratings.
+        let r = &get_match_ratings_for_session(&conn, 1).unwrap()[&2];
+        let before = |id: i64| r.iter().find(|m| m.player.id == id).unwrap().rating_before;
+        assert!((probs[&2] - expected_score(before(1), before(2))).abs() < 1e-9);
+        assert!(probs[&2] > 0.5);
+        // A match with an empty side is not rated, so it has no probability.
+        assert!(!probs.contains_key(&3));
         drop(conn);
         let _ = std::fs::remove_file(path);
     }
