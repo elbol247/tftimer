@@ -49,6 +49,28 @@ impl ResponseError for ApiError {
     }
 }
 
+/// Answer a request-parsing failure with the standard `{"error": "<actix text>"}`
+/// JSON body, keeping the status actix would have used.
+fn json_extractor_error<E: ResponseError + 'static>(err: E, status: StatusCode) -> actix_web::Error {
+    let resp = HttpResponse::build(status).json(serde_json::json!({ "error": err.to_string() }));
+    actix_web::error::InternalError::from_response(err, resp).into()
+}
+
+/// Register JSON/query/path extractor error handlers (used by `main` and tests).
+pub fn extractor_errors(cfg: &mut actix_web::web::ServiceConfig) {
+    use actix_web::web::{JsonConfig, PathConfig, QueryConfig};
+    cfg.app_data(JsonConfig::default().error_handler(|e, _| {
+        let status = e.status_code();
+        json_extractor_error(e, status)
+    }))
+    .app_data(QueryConfig::default().error_handler(|e, _| {
+        let status = e.status_code();
+        json_extractor_error(e, status)
+    }))
+    // actix's default path handler answers 404, not the PathError's own 400.
+    .app_data(PathConfig::default().error_handler(|e, _| json_extractor_error(e, StatusCode::NOT_FOUND)));
+}
+
 /// `result.ctx("Failed to load session")?` turns any displayable error into a
 /// 500 whose message is `"<context>: <error>"`.
 pub trait Context<T> {
@@ -79,6 +101,33 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         let body = actix_web::body::to_bytes(resp.into_body()).await.unwrap();
         assert_eq!(&body[..], br#"{"error":"gone"}"#);
+    }
+
+    #[actix_web::test]
+    async fn extractor_errors_are_json_and_keep_actix_status() {
+        use actix_web::{test, web, App};
+        let app = test::init_service(
+            App::new()
+                .configure(extractor_errors)
+                .route("/j", web::post().to(|b: web::Json<serde_json::Value>| async move { HttpResponse::Ok().json(b.into_inner()) }))
+                .route("/p/{id}", web::get().to(|p: web::Path<i64>| async move { HttpResponse::Ok().json(p.into_inner()) })),
+        )
+        .await;
+        let req = test::TestRequest::post()
+            .uri("/j")
+            .insert_header(("content-type", "application/json"))
+            .set_payload("{bad json")
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.headers().get("content-type").unwrap(), "application/json");
+        let v: serde_json::Value = test::read_body_json(resp).await;
+        assert!(v["error"].as_str().unwrap().starts_with("Json deserialize error"));
+
+        let resp = test::call_service(&app, test::TestRequest::get().uri("/p/abc").to_request()).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let v: serde_json::Value = test::read_body_json(resp).await;
+        assert!(v["error"].is_string());
     }
 
     #[test]

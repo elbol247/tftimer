@@ -1262,11 +1262,8 @@ pub async fn elo_ratings_handler(query: web::Query<EloRatingsQuery>) -> Result<H
         }
         Ok(stats)
     });
-    // Legacy wording kept byte-identical: this failure body is a bare JSON string.
-    Ok(match result {
-        Ok(stats) => HttpResponse::Ok().json(stats),
-        Err(e) => HttpResponse::InternalServerError().json(format!("Error: {}", e)),
-    })
+    let stats = result.map_err(|e| ApiError::Internal(format!("Error: {e}")))?;
+    Ok(HttpResponse::Ok().json(stats))
 }
 
 #[utoipa::path(
@@ -1309,23 +1306,21 @@ pub async fn elo_match_ratings_handler(
         |r| r.get(0),
     ).unwrap_or(0);
     
-    // Legacy wording kept byte-identical: these bodies are bare JSON strings.
     if match_exists == 0 {
-        return Ok(HttpResponse::NotFound().json(format!("Match {} not found", match_id)));
+        return Err(ApiError::NotFound(format!("Match {match_id} not found")));
     }
 
-    Ok(match crate::elo::get_match_rating_snapshots(&conn, match_id) {
-        Ok(ratings) => HttpResponse::Ok().json(MatchRatingsResponse {
-            match_id,
-            ratings: ratings.into_iter().map(|r| models::MatchRating {
-                match_id: r.match_id,
-                player: r.player,
-                rating: r.rating,
-                rating_before: r.rating_before,
-            }).collect(),
-        }),
-        Err(e) => HttpResponse::InternalServerError().json(format!("Error: {}", e)),
-    })
+    let ratings = crate::elo::get_match_rating_snapshots(&conn, match_id)
+        .map_err(|e| ApiError::Internal(format!("Error: {e}")))?;
+    Ok(HttpResponse::Ok().json(MatchRatingsResponse {
+        match_id,
+        ratings: ratings.into_iter().map(|r| models::MatchRating {
+            match_id: r.match_id,
+            player: r.player,
+            rating: r.rating,
+            rating_before: r.rating_before,
+        }).collect(),
+    }))
 }
 
 #[utoipa::path(
