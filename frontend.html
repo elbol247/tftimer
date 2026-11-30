@@ -396,8 +396,8 @@
                     <div>
                         <label>Sort By</label>
                         <select id="stats-sort">
-                            <option value="wins">Wins</option>
                             <option value="elo">Elo Rating</option>
+                            <option value="wins">Wins</option>
                             <option value="time">Play Time</option>
                         </select>
                     </div>
@@ -1587,7 +1587,7 @@
                                 <th>Elo Rating</th>
                                 <th>Goals For</th>
                                 <th>Goals Against</th>
-                                <th>Difference</th>
+                                <th>Goal Ratio</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -1600,6 +1600,16 @@
             document.getElementById('stats-content').innerHTML = html;
         },
         
+        // Goals for / goals against. The API sends null when nothing was
+        // conceded: "∞" if goals were scored, "-" if there were no goals at all.
+        goalRatioCell(ratio, scoreFor) {
+            if (ratio === null || ratio === undefined) {
+                return `<td style="font-weight: 500;${scoreFor > 0 ? ' color: #28a745;' : ''}">${scoreFor > 0 ? '∞' : '-'}</td>`;
+            }
+            const color = ratio > 1 ? ' color: #28a745;' : ratio < 1 ? ' color: #dc3545;' : '';
+            return `<td style="font-weight: 500;${color}">${ratio.toFixed(2)}</td>`;
+        },
+
         renderPlayerStat(p) {
             return `<tr>
                 <td style="font-weight: 500;"><a href="#" onclick="app.showPlayerDetail(${p.player.id}, event);" style="color: #007bff; text-decoration: underline; cursor: pointer;">${p.player.name}</a></td>
@@ -1613,7 +1623,7 @@
                 <td style="font-weight: 600; color: #666;">${p.elo_rating !== null && p.elo_rating !== undefined ? p.elo_rating.toFixed(2) : '-'}</td>
                 <td style="color: #28a745; font-weight: 600;">${p.score_for}</td>
                 <td style="color: #dc3545; font-weight: 600;">${p.score_against}</td>
-                <td style="font-weight: 500; ${p.score_diff > 0 ? 'color: #28a745;' : p.score_diff < 0 ? 'color: #dc3545;' : ''}">${p.score_diff > 0 ? '+' : ''}${p.score_diff}</td>
+                ${this.goalRatioCell(p.score_ratio, p.score_for)}
             </tr>`;
         },
         
@@ -1676,7 +1686,7 @@
                                 <th>Elo</th>
                                 <th>Score For</th>
                                 <th>Score Against</th>
-                                <th>Diff</th>
+                                <th>Goal Ratio</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -1701,7 +1711,7 @@
                 <td style="font-weight: 600; color: #1e70bf;">${t.elo_rating.toFixed(2)}</td>
                 <td>${t.total_score_for}</td>
                 <td>${t.total_score_against}</td>
-                <td style="font-weight: 500; ${t.score_diff > 0 ? 'color: #28a745;' : t.score_diff < 0 ? 'color: #dc3545;' : ''}">${t.score_diff > 0 ? '+' : ''}${t.score_diff}</td>
+                ${this.goalRatioCell(t.score_ratio, t.total_score_for)}
             </tr>`;
         },
         
