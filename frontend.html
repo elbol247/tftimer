@@ -17,6 +17,7 @@
         .nav {
             display: flex;
             gap: 10px;
+            flex-wrap: wrap;
             margin-bottom: 20px;
             padding-bottom: 10px;
             border-bottom: 1px solid #ddd;
@@ -33,7 +34,7 @@
             background: #007bff;
             color: white;
         }
-        .hidden { display: none; }
+        .hidden { display: none !important; }
         .card {
             background: white;
             border-radius: 8px;
@@ -112,11 +113,12 @@
             border-radius: 16px;
             font-size: 14px;
         }
+        [role="dialog"]:focus { outline: none; }
         .team-picker { display: flex; gap: 12px; }
         .team-picker-col { flex: 1; min-height: 60px; padding: 10px; border-radius: 6px; border: 1px dashed #ccc; }
         .team-picker-col.t1 { background: #e3f2fd; }
         .team-picker-col.t2 { background: #ffebee; }
-        .team-picker-col .player-chip { display: inline-block; margin: 0 6px 6px 0; cursor: pointer; user-select: none; background: #fff; border: 1px solid #ccc; }
+        .team-picker-col .player-chip { display: inline-block; margin: 0 6px 6px 0; cursor: pointer; user-select: none; background: #fff; border: 1px solid #ccc; font-family: inherit; }
         .team-picker-col .player-chip:hover { border-color: #666; }
         .session-list {
             display: grid;
@@ -197,6 +199,43 @@
             color: #007bff;
         }
         .stat-label { font-size: 11px; color: #666; }
+        /* Stat tiles (player modal, daily summary) */
+        .tile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px; }
+        .tile-grid + .tile-grid { margin-top: 10px; }
+        .tile-grid.wide { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 20px; }
+        .tile { padding: 8px; border-radius: 6px; text-align: center; background: #f8f9fa; }
+        .tile-value { font-size: 16px; font-weight: bold; }
+        .tile-label { font-size: 11px; color: #666; }
+        .tile.lg { padding: 10px; }
+        .tile.lg .tile-value { font-size: 24px; }
+        .tile.lg .tile-label { font-size: 12px; }
+        .tile.daily { padding: 15px; border-radius: 8px; background: #f0f7ff; }
+        .tile.daily .tile-value { color: #1e70bf; }
+        .tile.blue { background: #e3f2fd; } .tile.blue .tile-value { color: #1976d2; }
+        .tile.green { background: #e8f5e9; } .tile.green .tile-value { color: #2e7d32; }
+        .tile.orange { background: #fff3e0; } .tile.orange .tile-value { color: #f57c00; }
+        .tile.purple { background: #f3e5f5; } .tile.purple .tile-value { color: #7b1fa2; }
+        .tile.red { background: #ffebee; } .tile.red .tile-value { color: #c62828; }
+        .tile.grey { background: #eceff1; } .tile.grey .tile-value { color: #546e7a; }
+        /* Elo deltas */
+        .delta { font-weight: 600; }
+        .delta.up { color: #2e7d32; }
+        .delta.down { color: #c62828; }
+        .delta.flat { color: #888; }
+        /* Wide tables scroll sideways instead of stretching the page */
+        .table-scroll { overflow-x: auto; }
+        /* Buttons that look like text/links, and clickable cards */
+        button.link-btn { background: none; border: none; padding: 0; font: inherit; font-weight: 500; color: #007bff; text-decoration: underline; cursor: pointer; }
+        button.modal-close { background: none; border: none; font-size: 24px; cursor: pointer; color: #666; line-height: 1; }
+        .session-card:focus-visible, button:focus-visible, .player-chip:focus-within { outline: 2px solid #007bff; outline-offset: 2px; }
+        /* Player chips in the Create view: name + explicit Team 1 / Team 2 buttons */
+        .player-chip.pickable { cursor: pointer; user-select: none; display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; }
+        .team-badge { font-size: 11px; font-weight: bold; padding: 0 5px; border-radius: 8px; color: #fff; }
+        .team-badge.t1 { background: #28a745; }
+        .team-badge.t2 { background: #dc3545; }
+        .chip-add { border: 1px solid #aaa; background: #fff; border-radius: 10px; font-size: 12px; padding: 2px 8px; cursor: pointer; min-height: 24px; }
+        .chip-add:hover { border-color: #333; }
+        button.player-chip { border: 1px solid #ccc; font-family: inherit; }
         .error { color: #dc3545; margin-bottom: 10px; padding: 10px; background: #f8d7da; border-radius: 4px; }
         .success { color: #155724; margin-bottom: 10px; padding: 10px; background: #d4edda; border-radius: 4px; }
         .player-stats-table { width: 100%; border-collapse: collapse; }
@@ -213,20 +252,14 @@
             <h2>Global Statistics</h2>
             <div class="form-row" style="margin-bottom: 0; align-items: center;">
                 <div>
-                    <label style="margin-right: 5px;">Competition:</label>
+                    <label for="global-competition" style="margin-right: 5px;">Competition:</label>
                     <select id="global-competition" class="competition-picker" onchange="app.loadGlobalStats()">
                         <option value="">All Time</option>
                     </select>
                 </div>
                 <div>
-                    <label style="margin-right: 5px;">Range:</label>
-                    <select id="global-range" onchange="app.loadGlobalStats()">
-                        <option value="">All Time</option>
-                        <option value="this-month">This Month</option>
-                        <option value="this-year">This Year</option>
-                        <option value="past-30">Last 30 Days</option>
-                        <option value="past-7">Last 7 Days</option>
-                    </select>
+                    <label for="global-range" style="margin-right: 5px;">Range:</label>
+                    <select id="global-range" class="range-select" onchange="app.loadGlobalStats()"></select>
                 </div>
                 <button onclick="app.loadGlobalStats()" class="primary">Refresh</button>
                 <button onclick="app.recalculateEloRatings()" class="secondary" title="Recalculate all Elo ratings from match history">⚡ Recalculate</button>
@@ -236,7 +269,7 @@
         <div id="global-stats-content"></div>
     </div>
     
-    <div class="nav">
+    <div class="nav" role="navigation" aria-label="Main">
         <button onclick="app.show('create')" class="active">Create Session</button>
         <button onclick="app.show('sessions')">Sessions</button>
         <button onclick="app.show('stats')">Stats</button>
@@ -252,25 +285,25 @@
         <form onsubmit="app.createSession(event)">
             <div class="form-row">
                 <div>
-                    <label>Team 1 Players (comma-separated)</label>
+                    <label for="team1-input">Team 1 Players (comma-separated)</label>
                     <input type="text" id="team1-input" placeholder="e.g., Alice, Bob, Charlie">
                 </div>
             </div>
             <div class="form-row">
                 <div>
-                    <label>Team 2 Players (comma-separated)</label>
+                    <label for="team2-input">Team 2 Players (comma-separated)</label>
                     <input type="text" id="team2-input" placeholder="e.g., Dave, Eve, Frank">
                 </div>
             </div>
             <div class="form-row">
                 <div>
-                    <label>Duration (optional)</label>
+                    <label for="duration-input">Duration (optional)</label>
                     <input type="text" id="duration-input" placeholder="e.g., 45m, 1h30m, 90">
                 </div>
             </div>
             <div class="form-row">
                 <div>
-                    <label>Tournament (optional)</label>
+                    <label for="session-tournament">Tournament (optional)</label>
                     <select id="session-tournament">
                         <option value="">None</option>
                     </select>
@@ -288,8 +321,8 @@
                 <p style="color: #666; margin: 0;">Loading players...</p>
             </div>
             <div style="font-size: 11px; color: #999; margin-top: 5px;">
-                <div><span style="color: #28a745;">✓</span> Click to add to Team 1</div>
-                <div><span style="color: #dc3545;">✓</span> Right-click to add to Team 2</div>
+                <div>Click a name (or press <strong>+1</strong>) to add to Team 1; right-click (or press <strong>+2</strong>) to add to Team 2.</div>
+                <div><span class="team-badge t1">1</span> in Team 1 &nbsp; <span class="team-badge t2">2</span> in Team 2</div>
             </div>
         </div>
     </div>
@@ -304,10 +337,10 @@
     </div>
 
     <!-- Session Detail Modal -->
-    <div id="session-modal" class="hidden" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; border-radius: 8px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); z-index: 1000; max-width: 90%; max-height: 90vh; overflow-y: auto;">
+    <div id="session-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="session-modal-title" tabindex="-1" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; border-radius: 8px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); z-index: 1000; max-width: 90%; max-height: 90vh; overflow-y: auto;">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px;">
             <h2 id="session-modal-title">Session Details</h2>
-            <button onclick="app.closeSessionModal()" style="background: none; border: none; font-size: 24px; cursor: pointer; color: #666; line-height: 1;">&times;</button>
+            <button type="button" class="modal-close" aria-label="Close" onclick="app.closeSessionModal()">&times;</button>
         </div>
         
         <!-- Tabs -->
@@ -326,20 +359,20 @@
                     <div class="form-row">
                         <div style="width: 100%;">
                             <label id="match-teams-label">Teams</label>
-                            <div id="match-teams"></div>
+                            <div id="match-teams" role="group" aria-labelledby="match-teams-label"></div>
                         </div>
                     </div>
                     <div class="match-form score-row">
                         <div class="form-row">
-                            <label>Score:</label>
-                            <input type="number" id="match-score-team1" class="score-input" min="0" placeholder="?">
+                            <label for="match-score-team1">Score:</label>
+                            <input type="number" id="match-score-team1" class="score-input" min="0" placeholder="?" aria-label="Team 1 score">
                             <span style="margin: 0 10px; font-weight: bold;">-</span>
-                            <input type="number" id="match-score-team2" class="score-input" min="0" placeholder="?">
+                            <input type="number" id="match-score-team2" class="score-input" min="0" placeholder="?" aria-label="Team 2 score">
                         </div>
                     </div>
                     <div class="form-row">
                         <div>
-                            <label>Winner (optional)</label>
+                            <label for="match-winner">Winner (optional)</label>
                             <select id="match-winner">
                                 <option value="">Draw / Unknown</option>
                                 <option value="1">Team 1</option>
@@ -360,7 +393,7 @@
             <div style="flex: 1;">
                 <div id="finish-error" class="error hidden" style="margin-bottom: 10px;"></div>
                 <div id="finish-success" class="success hidden" style="margin-bottom: 10px;"></div>
-                <input type="text" id="finish-duration" class="finish-duration-input" placeholder="Duration (optional — auto-fills if empty, e.g. 45m, 1h30m)">
+                <input type="text" id="finish-duration" class="finish-duration-input" aria-label="Session duration" placeholder="Duration (optional — auto-fills if empty, e.g. 45m, 1h30m)">
                 <button type="button" id="finish-session-btn" onclick="app.finishSession()" class="finish-session disabled" disabled data-tooltip="Session is ongoing - click to finish">
                     <span>✓ Finish Session</span>
                 </button>
@@ -382,23 +415,17 @@
                 <h2>Player Statistics</h2>
                 <div class="form-row">
                     <div>
-                        <label>Competition</label>
+                        <label for="stats-competition">Competition</label>
                         <select id="stats-competition" class="competition-picker">
                             <option value="">All Time</option>
                         </select>
                     </div>
                     <div>
-                        <label>Range</label>
-                        <select id="stats-range">
-                            <option value="">All Time</option>
-                            <option value="this-month">This Month</option>
-                            <option value="this-year">This Year</option>
-                            <option value="past-30">Last 30 Days</option>
-                            <option value="past-7">Last 7 Days</option>
-                        </select>
+                        <label for="stats-range">Range</label>
+                        <select id="stats-range" class="range-select"></select>
                     </div>
                     <div>
-                        <label>Sort By</label>
+                        <label for="stats-sort">Sort By</label>
                         <select id="stats-sort">
                             <option value="elo">Elo Rating</option>
                             <option value="wins">Wins</option>
@@ -416,23 +443,17 @@
                 <h2>Team Statistics</h2>
                 <div class="form-row">
                     <div>
-                        <label>Competition</label>
+                        <label for="team-stats-competition">Competition</label>
                         <select id="team-stats-competition" class="competition-picker">
                             <option value="">All Time</option>
                         </select>
                     </div>
                     <div>
-                        <label>Range</label>
-                        <select id="team-stats-range">
-                            <option value="">All Time</option>
-                            <option value="this-month">This Month</option>
-                            <option value="this-year">This Year</option>
-                            <option value="past-30">Last 30 Days</option>
-                            <option value="past-7">Last 7 Days</option>
-                        </select>
+                        <label for="team-stats-range">Range</label>
+                        <select id="team-stats-range" class="range-select"></select>
                     </div>
                     <div>
-                        <label>Sort By</label>
+                        <label for="team-sort-by">Sort By</label>
                         <select id="team-sort-by">
                             <option value="wins">Win %</option>
                             <option value="elo">Elo Rating</option>
@@ -440,11 +461,11 @@
                         </select>
                     </div>
                     <div>
-                        <label>Min Matches</label>
+                        <label for="team-min-matches">Min Matches</label>
                         <input type="number" id="team-min-matches" value="0" min="0" style="width: 80px;">
                     </div>
                     <div>
-                        <label>Filter Player</label>
+                        <label for="team-player-filter">Filter Player</label>
                         <select id="team-player-filter">
                             <option value="">All Players</option>
                         </select>
@@ -462,7 +483,7 @@
         <h2>Daily Summary</h2>
         <div class="form-row">
             <div>
-                <label>Date (YYYY-MM-DD)</label>
+                <label for="daily-date">Date</label>
                 <input type="date" id="daily-date" value="">
             </div>
             <div>
@@ -489,22 +510,22 @@
             <div id="competitions-error" class="error hidden"></div>
             <form onsubmit="app.createCompetition(event, 'season')" class="form-row">
                 <div>
-                    <label>New season name</label>
+                    <label for="new-season-name">New season name</label>
                     <input type="text" id="new-season-name" placeholder="e.g., Winter 2026" maxlength="50">
                 </div>
                 <div>
-                    <label>Starts (optional, default now)</label>
+                    <label for="new-season-start">Starts (optional, default now)</label>
                     <input type="date" id="new-season-start">
                 </div>
                 <button type="submit" class="primary">Start Season</button>
             </form>
             <form onsubmit="app.createCompetition(event, 'tournament')" class="form-row">
                 <div>
-                    <label>New tournament name</label>
+                    <label for="new-tournament-name">New tournament name</label>
                     <input type="text" id="new-tournament-name" placeholder="e.g., Xmas Cup" maxlength="50">
                 </div>
                 <div>
-                    <label>Starts (optional, default now)</label>
+                    <label for="new-tournament-start">Starts (optional, default now)</label>
                     <input type="date" id="new-tournament-start">
                 </div>
                 <button type="submit" class="primary">Create Tournament</button>
@@ -514,10 +535,10 @@
     </div>
 
     <!-- Player Detail Modal -->
-    <div id="player-modal" class="hidden" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; border-radius: 8px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); z-index: 1000; max-width: 90%; max-height: 90vh; overflow-y: auto;">
+    <div id="player-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="player-modal-title" tabindex="-1" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; border-radius: 8px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); z-index: 1000; max-width: 90%; max-height: 90vh; overflow-y: auto;">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px;">
             <h2 id="player-modal-title">Player Details</h2>
-            <button onclick="document.getElementById('player-modal').classList.add('hidden');" style="background: none; border: none; font-size: 24px; cursor: pointer; color: #666; line-height: 1;">&times;</button>
+            <button type="button" class="modal-close" aria-label="Close" onclick="app.closePlayerModal()">&times;</button>
         </div>
         
         <div id="player-error" class="error hidden" style="margin-bottom: 15px;"></div>
@@ -590,6 +611,47 @@
         return Number.isFinite(n) ? n.toFixed(digits) : '–';
     }
 
+    // Elo change as text ("+1.25", "-0.50", "0.00", "–" when not a number).
+    function eloDeltaText(delta) {
+        return (delta > 0 ? '+' : '') + fixed(delta, 2);
+    }
+
+    // Colour class for an Elo change (up / down / flat).
+    function eloDeltaClass(delta) {
+        return delta > 0 ? 'up' : (delta < 0 ? 'down' : 'flat');
+    }
+
+    // The one Elo-delta renderer; parens wraps the text as "(+1.25)".
+    function eloDeltaHtml(delta, parens) {
+        const text = eloDeltaText(delta);
+        return `<span class="delta ${eloDeltaClass(delta)}">${parens ? `(${text})` : text}</span>`;
+    }
+
+    // The one list behind every Range <select>.
+    const RANGE_OPTIONS = [
+        ['', 'All Time'],
+        ['this-month', 'This Month'],
+        ['this-year', 'This Year'],
+        ['past-30', 'Last 30 Days'],
+        ['past-7', 'Last 7 Days']
+    ];
+
+    // Build "path?a=1&b=2" from a params object, skipping empty values
+    // (null, undefined, '' and false). No "?" when nothing is left.
+    function statsUrl(path, params) {
+        const qs = new URLSearchParams();
+        Object.entries(params || {}).forEach(([k, v]) => {
+            if (v !== null && v !== undefined && v !== '' && v !== false) qs.append(k, String(v));
+        });
+        const text = qs.toString();
+        return text ? `${path}?${text}` : path;
+    }
+
+    // One stat tile for the player modal / daily summary. cls: colour and size modifiers.
+    function tileHtml(value, label, cls) {
+        return `<div class="tile ${cls || ''}"><div class="tile-value">${value}</div><div class="tile-label">${label}</div></div>`;
+    }
+
     // JSON request helper for bodies: api(url, jsonOpts('POST', payload)).
     function jsonOpts(method, payload) {
         return {
@@ -625,20 +687,54 @@
             // the later `show('create')` (after `await loadSessions()`) can run
             // AFTER the user has already clicked a tab (e.g. Stats) and silently
             // override/hide it, making the tab appear to show nothing.
+            document.querySelectorAll('select.range-select').forEach(sel => {
+                sel.innerHTML = RANGE_OPTIONS.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+            });
             this.show('create');
-            // One delegated listener for the player chips: click adds to team 1,
-            // right-click to team 2. The name comes from data-name, never from
-            // inline JS.
+            // Delegated listeners (names come from data-name, never inline JS).
+            // Player chips: click on the chip = Team 1, right-click = Team 2,
+            // and the explicit +1 / +2 buttons work for touch and keyboard.
             const chips = document.getElementById('existing-players-container');
             chips.addEventListener('click', e => {
                 const chip = e.target.closest('.player-chip[data-name]');
-                if (chip) this.addPlayerToTeam1(chip.dataset.name);
+                if (!chip) return;
+                const btn = e.target.closest('.chip-add');
+                const team = btn ? Number(btn.dataset.team) : 1;
+                this.addPlayerToTeam(team, chip.dataset.name);
+                if (btn) this.focusChipButton(chip.dataset.name, team);
             });
             chips.addEventListener('contextmenu', e => {
                 const chip = e.target.closest('.player-chip[data-name]');
                 if (!chip) return;
                 e.preventDefault();
-                this.addPlayerToTeam2(chip.dataset.name);
+                this.addPlayerToTeam(2, chip.dataset.name);
+            });
+            // Session cards are role="button": click, Enter and Space open them.
+            const sessionList = document.getElementById('sessions-list');
+            const openCard = e => {
+                const card = e.target.closest('.session-card[data-session-id]');
+                if (card) this.showSessionDetail(Number(card.dataset.sessionId));
+            };
+            sessionList.addEventListener('click', openCard);
+            sessionList.addEventListener('keydown', e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    if (!e.target.closest('.session-card[data-session-id]')) return;
+                    e.preventDefault();
+                    openCard(e);
+                }
+            });
+            // Team pickers re-render their buttons, so one document listener.
+            document.addEventListener('click', e => {
+                const chip = e.target.closest('[data-picker-move]');
+                if (chip) this.movePickerPlayer(chip.dataset.pickerMove, chip.dataset.team, Number(chip.dataset.index));
+                const player = e.target.closest('[data-player-id]');
+                if (player) this.showPlayerDetail(Number(player.dataset.playerId), e);
+            });
+            // Escape closes the topmost open modal.
+            document.addEventListener('keydown', e => {
+                if (e.key !== 'Escape') return;
+                if (this.isModalOpen('player-modal')) this.closePlayerModal();
+                else if (this.isModalOpen('session-modal')) this.closeSessionModal();
             });
             this.loadVersion();
             await this.loadCompetitions();
@@ -829,47 +925,41 @@
                     const inTeam1 = team1Players.includes(player);
                     const inTeam2 = team2Players.includes(player);
                     
-                    let checkmark = '';
-                    if (inTeam1 && inTeam2) {
-                        checkmark = '<span style="color: #808080; margin-right: 6px;">✓</span>'; // gray for both
-                    } else if (inTeam1) {
-                        checkmark = '<span style="color: #28a745; margin-right: 6px;">✓</span>';
-                    } else if (inTeam2) {
-                        checkmark = '<span style="color: #dc3545; margin-right: 6px;">✓</span>';
-                    }
+                    // Membership shows as text ("1"/"2"), not just colour.
+                    const badges =
+                        (inTeam1 ? '<span class="team-badge t1" title="In Team 1">1</span>' : '') +
+                        (inTeam2 ? '<span class="team-badge t2" title="In Team 2">2</span>' : '');
+                    const name = esc(player);
                     
                     // Name travels in data-name; handlers are delegated (see init).
-                    return '<span class="player-chip" style="cursor: pointer; user-select: none;" data-name="' + esc(player) + '" title="Click to add to Team 1 | Right-click to add to Team 2">' +
-                        checkmark + esc(player) +
+                    return '<span class="player-chip pickable" data-name="' + name + '" title="Click to add to Team 1 | Right-click to add to Team 2">' +
+                        badges + '<span>' + name + '</span>' +
+                        '<button type="button" class="chip-add" data-team="1" aria-label="Add ' + name + ' to Team 1">+1</button>' +
+                        '<button type="button" class="chip-add" data-team="2" aria-label="Add ' + name + ' to Team 2">+2</button>' +
                     '</span>';
                 }).join('')}
             </div>`;
         },
         
-        addPlayerToTeam1(playerName) {
-            const currentInput = document.getElementById('team1-input').value;
-            const players = currentInput.split(',').map(s => s.trim()).filter(s => s.length > 0);
+        addPlayerToTeam(team, playerName) {
+            const input = document.getElementById(`team${team}-input`);
+            const players = input.value.split(',').map(s => s.trim()).filter(s => s.length > 0);
             
             if (!players.includes(playerName)) {
                 players.push(playerName);
-                document.getElementById('team1-input').value = players.join(', ');
+                input.value = players.join(', ');
             }
             
-            // Refresh the player list to show checkmarks
+            // Refresh the player list to show the team badges
             this.updatePlayerList();
         },
-        
-        addPlayerToTeam2(playerName) {
-            const currentInput = document.getElementById('team2-input').value;
-            const players = currentInput.split(',').map(s => s.trim()).filter(s => s.length > 0);
-            
-            if (!players.includes(playerName)) {
-                players.push(playerName);
-                document.getElementById('team2-input').value = players.join(', ');
-            }
-            
-            // Refresh the player list to show checkmarks
-            this.updatePlayerList();
+
+        // The list was re-rendered; give the pressed +1/+2 button its focus back.
+        focusChipButton(playerName, team) {
+            const chip = [...document.querySelectorAll('#existing-players-container .player-chip[data-name]')]
+                .find(c => c.dataset.name === playerName);
+            const btn = chip && chip.querySelector(`.chip-add[data-team="${team}"]`);
+            if (btn) btn.focus();
         },
         
         updatePlayerList() {
@@ -886,7 +976,7 @@
             const team1Str = this.teamNames(lineup.team1);
             const team2Str = this.teamNames(lineup.team2);
             
-            return `<div class="session-card" onclick="app.showSessionDetail(${session.id})">
+            return `<div class="session-card" role="button" tabindex="0" data-session-id="${session.id}" aria-label="Open session #${session.id}">
                 <h3>Session #${session.id}</h3>
                 <div class="session-meta">
                     <span>📅 ${started}</span>
@@ -1058,7 +1148,7 @@
             // Switch to overview tab by default
             this.switchSessionTab('overview');
             
-            document.getElementById('session-modal').classList.remove('hidden');
+            this.openModal('session-modal');
         },
         
         switchSessionTab(tabName) {
@@ -1131,13 +1221,12 @@
             }
 
             const current = this.startRequest('player');
-            const modal = document.getElementById('player-modal');
             this.clearMessage('player-error');
             try {
                 const data = await api(`/players/${playerId}`);
                 if (!current()) return;
                 this.renderPlayerDetail(data);
-                modal.classList.remove('hidden');
+                this.openModal('player-modal');
             } catch (err) {
                 if (!current()) return;
                 console.error('Failed to load player details:', err);
@@ -1146,7 +1235,7 @@
                 document.getElementById('player-stats-summary').innerHTML = '';
                 document.getElementById('player-match-list').innerHTML = '';
                 this.showError('player-error', 'Failed to load player details: ' + err.message);
-                modal.classList.remove('hidden');
+                this.openModal('player-modal');
             }
         },
         
@@ -1160,33 +1249,15 @@
                 : '<strong>Current Elo:</strong> N/A (no matches)';
             
             const statsSummary = `
-                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
-                    <div style="background: #e3f2fd; padding: 10px; border-radius: 6px; text-align: center;">
-                        <div style="font-size: 24px; font-weight: bold; color: #1976d2;">${data.total_sessions}</div>
-                        <div style="font-size: 12px; color: #666;">Sessions</div>
-                    </div>
-                    <div style="background: #e8f5e9; padding: 10px; border-radius: 6px; text-align: center;">
-                        <div style="font-size: 24px; font-weight: bold; color: #2e7d32;">${data.total_matches}</div>
-                        <div style="font-size: 12px; color: #666;">Matches</div>
-                    </div>
-                    <div style="background: #fff3e0; padding: 10px; border-radius: 6px; text-align: center;">
-                        <div style="font-size: 24px; font-weight: bold; color: #f57c00;">${data.win_pct}%</div>
-                        <div style="font-size: 12px; color: #666;">Win Rate</div>
-                    </div>
+                <div class="tile-grid">
+                    ${tileHtml(data.total_sessions, 'Sessions', 'lg blue')}
+                    ${tileHtml(data.total_matches, 'Matches', 'lg green')}
+                    ${tileHtml(`${data.win_pct}%`, 'Win Rate', 'lg orange')}
                 </div>
-                <div style="margin-top: 10px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
-                    <div style="background: #f3e5f5; padding: 8px; border-radius: 6px; text-align: center;">
-                        <div style="font-size: 16px; font-weight: bold; color: #7b1fa2;">${data.wins}W</div>
-                        <div style="font-size: 11px; color: #666;">Wins</div>
-                    </div>
-                    <div style="background: #ffebee; padding: 8px; border-radius: 6px; text-align: center;">
-                        <div style="font-size: 16px; font-weight: bold; color: #c62828;">${data.losses}L</div>
-                        <div style="font-size: 11px; color: #666;">Losses</div>
-                    </div>
-                    <div style="background: #eceff1; padding: 8px; border-radius: 6px; text-align: center;">
-                        <div style="font-size: 16px; font-weight: bold; color: #546e7a;">${data.draws}D</div>
-                        <div style="font-size: 11px; color: #666;">Draws</div>
-                    </div>
+                <div class="tile-grid">
+                    ${tileHtml(`${data.wins}W`, 'Wins', 'purple')}
+                    ${tileHtml(`${data.losses}L`, 'Losses', 'red')}
+                    ${tileHtml(`${data.draws}D`, 'Draws', 'grey')}
                 </div>
                 <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid #ddd; font-size: 14px;">
                     ${currentEloHtml}
@@ -1241,11 +1312,9 @@
             let ratingHtml = '';
             if (m.rating_before !== null && m.rating_before !== undefined && m.rating_after !== null && m.rating_after !== undefined) {
                 const delta = m.rating_after - m.rating_before;
-                const sign = delta > 0 ? '+' : '';
-                const dColor = delta > 0 ? '#2e7d32' : (delta < 0 ? '#c62828' : '#888');
                 ratingHtml = `<div style="font-size: 12px; color: #666; text-align: center; margin-top: 8px;">
                     <span style="color: #888;">Rating:</span> ${fixed(m.rating_before, 2)} → ${fixed(m.rating_after, 2)}
-                    <span style="color: ${dColor}; font-weight: 600;">(${sign}${fixed(delta, 2)})</span>
+                    ${eloDeltaHtml(delta, true)}
                 </div>`;
             }
             
@@ -1486,11 +1555,9 @@
                     const before = (r.rating_before !== undefined && r.rating_before !== null)
                         ? Number(r.rating_before) : after;
                     const delta = after - before;
-                    const sign = delta > 0 ? '+' : '';
-                    const dColor = delta > 0 ? '#2e7d32' : (delta < 0 ? '#c62828' : '#888');
                     return `${esc(p.name)} <span style="color: #888; font-weight: 400; font-size: 12px;">`
                         + `${fixed(before, 2)} → ${fixed(after, 2)} `
-                        + `<span style="color: ${dColor}; font-weight: 600;">(${sign}${fixed(delta, 2)})</span>`
+                        + eloDeltaHtml(delta, true)
                         + `</span>`;
                 }
                 return esc(p.name);
@@ -1545,10 +1612,8 @@
                         return `<span style="color: ${color}; font-weight: 500;">${label} avg: ${fixed(t.afterAvg, 2)}</span>`;
                     }
                     const d = t.afterAvg - t.beforeAvg;
-                    const sign = d > 0 ? '+' : '';
-                    const dColor = d > 0 ? '#2e7d32' : (d < 0 ? '#c62828' : '#888');
                     return `<span style="color: ${color}; font-weight: 500;">${label} avg: ${fixed(t.beforeAvg, 2)} → ${fixed(t.afterAvg, 2)} `
-                        + `<span style="color: ${dColor}; font-weight: 600;">(${sign}${fixed(d, 2)})</span></span>`;
+                        + `${eloDeltaHtml(d, true)}</span>`;
                 };
                 ratingSummary = `<div style="margin-top: 12px; padding: 8px 12px; background: #f5f5f5; border-radius: 6px; font-size: 13px; color: #555;">
                     ${teamStr(t1, '#1976d2', 'Team 1')}
@@ -1597,14 +1662,11 @@
             const range = document.getElementById('stats-range').value;
             const sort = document.getElementById('stats-sort').value;
             
-            let url = '/stats';
-            const params = new URLSearchParams();
-            const competition = document.getElementById('stats-competition').value;
-            if (competition) params.append('competition', competition);
-            if (range) params.append('range', range);
-            params.append('by', sort);
-            const qs = params.toString();
-            if (qs) url += '?' + qs;
+            const url = statsUrl('/stats', {
+                competition: document.getElementById('stats-competition').value,
+                range,
+                by: sort
+            });
             
             const current = this.startRequest('stats');
             try {
@@ -1630,7 +1692,7 @@
                 html += '<p>No stats available for the selected criteria.</p>';
             } else {
                 html += `
-                    <table class="player-stats-table">
+                    <div class="table-scroll"><table class="player-stats-table">
                         <thead>
                             <tr>
                                 <th>Player</th>
@@ -1650,7 +1712,7 @@
                         <tbody>
                             ${data.players.map(p => this.renderPlayerStat(p)).join('')}
                         </tbody>
-                    </table>
+                    </table></div>
                 `;
             }
             
@@ -1669,7 +1731,7 @@
 
         renderPlayerStat(p) {
             return `<tr>
-                <td style="font-weight: 500;"><a href="#" onclick="app.showPlayerDetail(${p.player.id}, event);" style="color: #007bff; text-decoration: underline; cursor: pointer;">${esc(p.player.name)}</a></td>
+                <td style="font-weight: 500;"><button type="button" class="link-btn" data-player-id="${p.player.id}">${esc(p.player.name)}</button></td>
                 <td>${p.sessions}</td>
                 <td>${esc(p.play_time)}</td>
                 <td>${p.matches}</td>
@@ -1690,16 +1752,13 @@
             const minMatches = parseInt(document.getElementById('team-min-matches').value) || 0;
             const teamPlayer = document.getElementById('team-player-filter').value;
             
-            let url = '/stats/teams';
-            const params = new URLSearchParams();
-            const competition = document.getElementById('team-stats-competition').value;
-            if (competition) params.append('competition', competition);
-            if (range) params.append('range', range);
-            if (sortBy) params.append('by', sortBy);
-            if (minMatches > 0) params.append('min_matches', minMatches.toString());
-            if (teamPlayer) params.append('team_player', teamPlayer);
-            const qs = params.toString();
-            if (qs) url += '?' + qs;
+            const url = statsUrl('/stats/teams', {
+                competition: document.getElementById('team-stats-competition').value,
+                range,
+                by: sortBy,
+                min_matches: minMatches > 0 ? minMatches : '',
+                team_player: teamPlayer
+            });
             
             const current = this.startRequest('team-stats');
             try {
@@ -1726,7 +1785,7 @@
                 html += '<p>No team stats available for the selected criteria.</p>';
             } else {
                 html += `
-                    <table class="player-stats-table">
+                    <div class="table-scroll"><table class="player-stats-table">
                         <thead>
                             <tr>
                                 <th>Team</th>
@@ -1744,7 +1803,7 @@
                         <tbody>
                             ${data.teams.map(t => this.renderTeamStat(t)).join('')}
                         </tbody>
-                    </table>
+                    </table></div>
                 `;
             }
             
@@ -1787,21 +1846,12 @@
         
         renderDailySummary(data) {
             const html = `
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-bottom: 20px;">
-                    <div style="padding: 15px; background: #f0f7ff; border-radius: 8px; text-align: center;">
-                        <div style="font-size: 24px; font-weight: bold; color: #1e70bf;">${data.session_count}</div>
-                        <div style="color: #666; font-size: 12px;">Sessions</div>
-                    </div>
-                    <div style="padding: 15px; background: #f0f7ff; border-radius: 8px; text-align: center;">
-                        <div style="font-size: 24px; font-weight: bold; color: #1e70bf;">${data.match_count}</div>
-                        <div style="color: #666; font-size: 12px;">Matches</div>
-                    </div>
-                    <div style="padding: 15px; background: #f0f7ff; border-radius: 8px; text-align: center;">
-                        <div style="font-size: 24px; font-weight: bold; color: #1e70bf;">${this.formatDuration(data.total_duration_s)}</div>
-                        <div style="color: #666; font-size: 12px;">Total Duration</div>
-                    </div>
+                <div class="tile-grid wide">
+                    ${tileHtml(data.session_count, 'Sessions', 'lg daily')}
+                    ${tileHtml(data.match_count, 'Matches', 'lg daily')}
+                    ${tileHtml(this.formatDuration(data.total_duration_s), 'Total Duration', 'lg daily')}
                 </div>
-                
+
                 <h3 style="margin-top: 20px;">Player Statistics</h3>
                 ${this.renderPlayerStats(data.player_stats)}
                 
@@ -1825,7 +1875,7 @@
             const sorted = [...players].sort((a, b) => b.matches - a.matches);
             
             return `
-                <div style="overflow-x: auto;">
+                <div class="table-scroll">
                     <table style="width: 100%; border-collapse: collapse;">
                         <thead>
                             <tr style="background: #f8f9fa;">
@@ -1856,7 +1906,7 @@
                 <td style="padding: 10px; text-align: center; color: #dc3545;">${p.losses}</td>
                 <td style="padding: 10px; text-align: center;">${p.draws}</td>
                 <td style="padding: 10px; text-align: center;">${this.formatDuration(p.time_s)}</td>
-                <td style="padding: 10px; text-align: center; font-weight: 500; ${p.elo_delta > 0 ? 'color: #28a745;' : p.elo_delta < 0 ? 'color: #dc3545;' : ''}">${p.elo_delta > 0 ? '+' : ''}${fixed(p.elo_delta, 2)}</td>
+                <td style="padding: 10px; text-align: center;">${eloDeltaHtml(p.elo_delta)}</td>
             </tr>`;
         },
         
@@ -1873,7 +1923,7 @@
             const sorted = [...teams].sort((a, b) => b.matches - a.matches);
             
             return `
-                <div style="overflow-x: auto;">
+                <div class="table-scroll">
                     <table style="width: 100%; border-collapse: collapse;">
                         <thead>
                             <tr style="background: #f8f9fa;">
@@ -1915,13 +1965,10 @@
 
             const range = document.getElementById('global-range').value;
             
-            let url = '/stats/global';
-            const params = new URLSearchParams();
-            const competition = document.getElementById('global-competition').value;
-            if (competition) params.append('competition', competition);
-            if (range) params.append('range', range);
-            const qs = params.toString();
-            if (qs) url += '?' + qs;
+            const url = statsUrl('/stats/global', {
+                competition: document.getElementById('global-competition').value,
+                range
+            });
             
             const current = this.startRequest('global-stats');
             try {
@@ -2143,7 +2190,7 @@
                 <div class="team-picker-col ${cls}">
                     <div style="font-size: 12px; color: #666; margin-bottom: 6px;">${label}</div>
                     ${state[team].map((name, i) =>
-                        `<span class="player-chip" title="Move to the other team" onclick="app.movePickerPlayer('${containerId}', '${team}', ${i})">${this.esc(name)}</span>`
+                        `<button type="button" class="player-chip" title="Move to the other team" data-picker-move="${containerId}" data-team="${team}" data-index="${i}">${this.esc(name)}</button>`
                     ).join('') || '<span style="font-size: 12px; color: #c62828;">needs at least one player</span>'}
                 </div>`;
             const el = document.getElementById(containerId);
@@ -2165,6 +2212,9 @@
             const to = from === 'team1' ? 'team2' : 'team1';
             state[to].push(...state[from].splice(index, 1));
             this.drawTeamPicker(containerId);
+            // The pressed chip was re-created in the other column; keep keyboard focus on it.
+            const moved = document.querySelectorAll(`[data-picker-move="${containerId}"][data-team="${to}"]`);
+            if (moved.length) moved[moved.length - 1].focus();
         },
 
         readTeamPicker(containerId) {
@@ -2272,10 +2322,10 @@
                     </td>
                 </tr>`;
             };
-            container.innerHTML = `<table class="player-stats-table">
+            container.innerHTML = `<div class="table-scroll"><table class="player-stats-table">
                 <thead><tr><th>Type</th><th>Name</th><th>Starts</th><th>Status</th><th></th></tr></thead>
                 <tbody>${this.competitions.map(row).join('')}</tbody>
-            </table>`;
+            </table></div>`;
         },
 
         async createCompetition(e, kind) {
@@ -2404,7 +2454,45 @@
 
         closeSessionModal() {
             this._detailToken++;  // a load still in flight must not reopen it
-            document.getElementById('session-modal').classList.add('hidden');
+            this.closeModal('session-modal');
+        },
+
+        closePlayerModal() {
+            this.closeModal('player-modal');
+        },
+
+        isModalOpen(id) {
+            return !document.getElementById(id).classList.contains('hidden');
+        },
+
+        // Modal focus handling: remember the opener, move focus into the dialog,
+        // and give it back on close. Re-rendering an already open modal keeps focus.
+        _openers: {},
+        openModal(id) {
+            const modal = document.getElementById(id);
+            if (!modal.classList.contains('hidden')) return;
+            const opener = document.activeElement;
+            this._openers[id] = opener && opener !== document.body ? {
+                el: opener,
+                card: opener.dataset ? opener.dataset.sessionId : undefined
+            } : null;
+            modal.classList.remove('hidden');
+            modal.focus();
+        },
+
+        closeModal(id) {
+            const modal = document.getElementById(id);
+            const wasOpen = !modal.classList.contains('hidden');
+            modal.classList.add('hidden');
+            const opener = this._openers[id];
+            delete this._openers[id];
+            if (!wasOpen || !opener) return;
+            // The list may have been re-rendered while the modal was open.
+            let el = opener.el;
+            if (!el.isConnected && opener.card) {
+                el = document.querySelector(`.session-card[data-session-id="${opener.card}"]`);
+            }
+            if (el && el.isConnected) el.focus();
         }
     };
     
