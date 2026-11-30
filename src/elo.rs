@@ -1,7 +1,8 @@
 use crate::models::{MatchRating, MatchRatings, EloRating, EloStats, Player};
 use rusqlite::{Connection, Result};
+use std::collections::HashMap;
 
-const INITIAL_RATING: f64 = 1200.0;
+pub const INITIAL_RATING: f64 = 1200.0;
 
 // Base K-factor. Because the margin-of-victory multiplier below can amplify
 // per-match swings (especially for upset wins), K is kept lower than a plain
@@ -19,66 +20,75 @@ const K_FACTOR: f64 = 12.0;
 const MOV_COEF: f64 = 0.6;
 const MOV_CAP: f64 = 2.5;
 
+/// Recompute every rating from the full match history, in its own transaction.
 pub fn recalculate_and_save_ratings(conn: &mut Connection) -> Result<Vec<EloRating>> {
-    // Clear existing match ratings
+    let tx = conn.transaction()?;
+    let ratings = recalculate_in(&tx)?;
+    tx.commit()?;
+    Ok(ratings)
+}
+
+/// Recompute every rating from the full match history on the given connection.
+///
+/// Does not manage a transaction itself: callers pass a `Transaction` so the
+/// wipe + rebuild of `match_ratings` (and usually the match write that
+/// triggered it) is atomic, and so the thousands of inserts commit once
+/// instead of once per row.
+pub fn recalculate_in(conn: &Connection) -> Result<Vec<EloRating>> {
     conn.execute("DELETE FROM match_ratings", [])?;
-    
-    // Get all players
+
     let players = crate::models::list_players(conn)?;
-    
-    // Initialize ratings
-    let mut player_map: std::collections::HashMap<i64, EloRating> = players
+    let mut player_map: HashMap<i64, EloRating> = players
         .iter()
-        .map(|p| {
-            (
-                p.id,
-                EloRating {
-                    player: p.clone(),
-                    rating: INITIAL_RATING,
-                    matches: 0,
-                },
-            )
-        })
+        .map(|p| (p.id, EloRating { player: p.clone(), rating: INITIAL_RATING, matches: 0 }))
         .collect();
-    
-    // Get all matches in chronological order
-    let mut stmt = conn.prepare(
-        "SELECT id, team1_score, team2_score, winner 
-         FROM matches 
-         ORDER BY id ASC"
-    )?;
-    
-    let matches: Vec<(i64, Option<i64>, Option<i64>, Option<i64>)> = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, Option<i64>>(1)?,
-                row.get::<_, Option<i64>>(2)?,
-                row.get::<_, Option<i64>>(3)?,
-            ))
-        })?
+
+    // All rosters in one query: match_id -> (team1 ids, team2 ids).
+    let mut rosters: HashMap<i64, (Vec<i64>, Vec<i64>)> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT match_id, player_id, team FROM match_players ORDER BY match_id, player_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
+        for row in rows {
+            let (match_id, player_id, team) = row?;
+            let entry = rosters.entry(match_id).or_default();
+            match team {
+                1 => entry.0.push(player_id),
+                2 => entry.1.push(player_id),
+                _ => {}
+            }
+        }
+    }
+
+    // Matches in chronological order (ids are assigned in insertion order).
+    let matches: Vec<(i64, Option<i64>, Option<i64>, Option<i64>)> = conn
+        .prepare("SELECT id, team1_score, team2_score, winner FROM matches ORDER BY id ASC")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
         .collect::<Result<Vec<_>>>()?;
-    
-    // Process each match and save ratings
+
+    let mut insert = conn.prepare(
+        "INSERT OR REPLACE INTO match_ratings (match_id, player_id, rating) VALUES (?1, ?2, ?3)",
+    )?;
+
     for (match_id, t1_score, t2_score, winner) in matches {
-        let team1 = get_team_players(conn, match_id, 1)?;
-        let team2 = get_team_players(conn, match_id, 2)?;
-        
+        let Some((team1, team2)) = rosters.get(&match_id) else { continue };
         if team1.is_empty() || team2.is_empty() {
             continue;
         }
-        
-        // Calculate team ratings (average of player ratings)
-        let team1_rating: f64 = team1.iter().map(|&id| player_map[&id].rating).sum::<f64>() 
-            / team1.len() as f64;
-        let team2_rating: f64 = team2.iter().map(|&id| player_map[&id].rating).sum::<f64>() 
-            / team2.len() as f64;
-        
-        // Calculate expected scores
-        let team1_expected = 1.0 / (1.0 + 10.0f64.powf((team2_rating - team1_rating) / 400.0));
+
+        let team_avg = |team: &[i64], map: &HashMap<i64, EloRating>| {
+            team.iter()
+                .map(|id| map.get(id).map_or(INITIAL_RATING, |r| r.rating))
+                .sum::<f64>()
+                / team.len() as f64
+        };
+        let team1_rating = team_avg(team1, &player_map);
+        let team2_rating = team_avg(team2, &player_map);
+
+        let team1_expected = expected_score(team1_rating, team2_rating);
         let team2_expected = 1.0 - team1_expected;
-        
-        // Determine actual scores
+
         let (team1_actual, team2_actual) = match winner {
             Some(1) => (1.0, 0.0),
             Some(2) => (0.0, 1.0),
@@ -101,68 +111,42 @@ pub fn recalculate_and_save_ratings(conn: &mut Connection) -> Result<Vec<EloRati
         //   pd=5  -> 1.44
         //   pd=8  -> 1.90
         //   pd=10 -> 2.02
-        let mov_factor = match winner {
-            Some(_) => match (t1_score, t2_score) {
-                (Some(s1), Some(s2)) => {
-                    let pd = ((s1 - s2).abs() as f64) + 1.0;
-                    let f = 1.0 + MOV_COEF * (pd.ln() - 2.0_f64.ln());
-                    f.max(1.0).min(MOV_CAP)
-                }
-                _ => 1.0,
-            },
-            None => 1.0,
+        let mov_factor = match (winner, t1_score, t2_score) {
+            (Some(_), Some(s1), Some(s2)) => {
+                let pd = ((s1 - s2).abs() as f64) + 1.0;
+                let f = 1.0 + MOV_COEF * (pd.ln() - 2.0_f64.ln());
+                f.max(1.0).min(MOV_CAP)
+            }
+            _ => 1.0,
         };
-        
-        // Update ratings for team 1 players and save
-        for &player_id in &team1 {
-            let rating = player_map.get_mut(&player_id).unwrap();
-            rating.rating += K_FACTOR * mov_factor * (team1_actual - team1_expected);
-            rating.matches += 1;
-            
-            // Round to 2 decimal places and save
-            let rounded_rating = (rating.rating * 100.0).round() / 100.0;
-            
-            // Save rating snapshot for this match
-            conn.execute(
-                "INSERT OR REPLACE INTO match_ratings (match_id, player_id, rating) VALUES (?1, ?2, ?3)",
-                (match_id, player_id, rounded_rating),
-            )?;
-        }
-        
-        // Update ratings for team 2 players and save
-        for &player_id in &team2 {
-            let rating = player_map.get_mut(&player_id).unwrap();
-            rating.rating += K_FACTOR * mov_factor * (team2_actual - team2_expected);
-            rating.matches += 1;
-            
-            // Round to 2 decimal places and save
-            let rounded_rating = (rating.rating * 100.0).round() / 100.0;
-            
-            // Save rating snapshot for this match
-            conn.execute(
-                "INSERT OR REPLACE INTO match_ratings (match_id, player_id, rating) VALUES (?1, ?2, ?3)",
-                (match_id, player_id, rounded_rating),
-            )?;
+
+        for (team, actual, expected) in [
+            (team1, team1_actual, team1_expected),
+            (team2, team2_actual, team2_expected),
+        ] {
+            for &player_id in team {
+                let rating = player_map.entry(player_id).or_insert_with(|| EloRating {
+                    player: Player { id: player_id, name: String::new() },
+                    rating: INITIAL_RATING,
+                    matches: 0,
+                });
+                rating.rating += K_FACTOR * mov_factor * (actual - expected);
+                rating.matches += 1;
+                // Stored snapshot is rounded to 2 decimals; the running value is not.
+                let rounded = (rating.rating * 100.0).round() / 100.0;
+                insert.execute((match_id, player_id, rounded))?;
+            }
         }
     }
-    
-    // Return sorted by rating (descending)
+
     let mut ratings: Vec<EloRating> = player_map.into_values().collect();
-    ratings.sort_by(|a, b| b.rating.partial_cmp(&a.rating).unwrap());
+    ratings.sort_by(|a, b| b.rating.total_cmp(&a.rating));
     Ok(ratings)
 }
 
-/// Get players in a match team
-fn get_team_players(conn: &Connection, match_id: i64, team: i64) -> Result<Vec<i64>> {
-    let mut stmt = conn.prepare(
-        "SELECT player_id FROM match_players 
-         WHERE match_id = ?1 AND team = ?2
-         ORDER BY player_id"
-    )?;
-    
-    Ok(stmt
-        .query_map([match_id, team], |row| Ok(row.get::<_, i64>(0)?))?
-        .collect::<Result<Vec<_>>>()?)
+/// Standard Elo expected score of a team rated `a` against a team rated `b`.
+fn expected_score(a: f64, b: f64) -> f64 {
+    1.0 / (1.0 + 10.0f64.powf((b - a) / 400.0))
 }
 
 /// Get current Elo ratings (from database, or calculate if not saved)
@@ -198,7 +182,7 @@ pub fn get_elo_ratings(conn: &Connection) -> Result<Vec<EloRating>> {
         })?
         .collect::<Result<Vec<_>>>()?;
     let mut result: Vec<EloRating> = ratings;
-    result.sort_by(|a, b| b.rating.partial_cmp(&a.rating).unwrap());
+    result.sort_by(|a, b| b.rating.total_cmp(&a.rating));
     Ok(result)
 }
 
@@ -212,41 +196,46 @@ pub fn get_elo_stats(conn: &Connection) -> Result<EloStats> {
     })
 }
 
-/// Predict match outcome based on current ratings
-/// Returns (win_prob_team1, win_prob_team2)
-/// 
-/// Validates that both teams have at least one player before computing.
+/// Outcome of [`predict_match`].
+pub enum Prediction {
+    /// (win_prob_team1, win_prob_team2)
+    Probabilities(f64, f64),
+    /// A team was empty or referenced player ids that don't exist.
+    Invalid(String),
+}
+
+/// Predict match outcome based on current ratings.
 pub fn predict_match(
     conn: &Connection,
     team1_players: &[i64],
     team2_players: &[i64],
-) -> Result<(f64, f64)> {
-    // Validate inputs
+) -> Result<Prediction> {
     if team1_players.is_empty() || team2_players.is_empty() {
-        return Err(rusqlite::Error::StatementChangedRows(0));
+        return Ok(Prediction::Invalid("Both teams must have at least one player".into()));
     }
-    
-    let ratings = get_elo_ratings(conn)?;
-    let rating_map: std::collections::HashMap<i64, f64> = ratings
+
+    // get_elo_ratings lists every player (unrated ones at the initial rating),
+    // so an id missing from this map is not a player at all.
+    let rating_map: HashMap<i64, f64> = get_elo_ratings(conn)?
         .iter()
         .map(|r| (r.player.id, r.rating))
         .collect();
-    
-    // Check if all player IDs exist (if not found, use initial rating)
-    let team1_rating: f64 = team1_players
+
+    let mut unknown: Vec<i64> = team1_players
         .iter()
-        .map(|&id| rating_map.get(&id).copied().unwrap_or(INITIAL_RATING))
-        .sum::<f64>()
-        / team1_players.len() as f64;
-    
-    let team2_rating: f64 = team2_players
-        .iter()
-        .map(|&id| rating_map.get(&id).copied().unwrap_or(INITIAL_RATING))
-        .sum::<f64>()
-        / team2_players.len() as f64;
-    
-    let win_prob_team1 = 1.0 / (1.0 + 10.0f64.powf((team2_rating - team1_rating) / 400.0));
-    Ok((win_prob_team1, 1.0 - win_prob_team1))
+        .chain(team2_players)
+        .copied()
+        .filter(|id| !rating_map.contains_key(id))
+        .collect();
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        unknown.dedup();
+        return Ok(Prediction::Invalid(format!("Unknown player id(s): {unknown:?}")));
+    }
+
+    let avg = |team: &[i64]| team.iter().map(|id| rating_map[id]).sum::<f64>() / team.len() as f64;
+    let p1 = expected_score(avg(team1_players), avg(team2_players));
+    Ok(Prediction::Probabilities(p1, 1.0 - p1))
 }
 
 /// Get rating snapshots for a specific match, including each player's rating
@@ -340,64 +329,122 @@ pub fn get_match_ratings_for_session(conn: &Connection, session_id: i64) -> Resu
 mod tests {
     use super::*;
     use crate::db;
-    
-    /// Test that recalculate_and_save_ratings handles empty DB correctly
+
+    fn seed_1v1(conn: &Connection, matches: &[(i64, i64, Option<i64>)]) {
+        conn.execute_batch(
+            "INSERT INTO players (name) VALUES ('Alice'), ('Bob');
+             INSERT INTO sessions (started_at, duration_s) VALUES ('2026-01-01 00:00:00', 3600);",
+        ).unwrap();
+        for (i, &(s1, s2, w)) in matches.iter().enumerate() {
+            let id = i as i64 + 1;
+            conn.execute(
+                "INSERT INTO matches (id, session_id, team1_score, team2_score, winner) VALUES (?1, 1, ?2, ?3, ?4)",
+                (id, s1, s2, w),
+            ).unwrap();
+            conn.execute("INSERT INTO match_players VALUES (?1, 1, 1), (?1, 2, 2)", [id]).unwrap();
+        }
+    }
+
+    fn rating_of(ratings: &[EloRating], id: i64) -> f64 {
+        ratings.iter().find(|r| r.player.id == id).unwrap().rating
+    }
+
     #[test]
     fn test_recalculate_ratings_empty_db() {
-        // Use a temporary file for the test DB
-        let tmp_db = std::env::temp_dir().join("tftimer_test_empty.db");
-        let _ = std::fs::remove_file(&tmp_db); // Clean up if exists
-        
-        // Open creates schema automatically
-        let mut conn = db::open(tmp_db.to_str().unwrap()).unwrap();
-        
-        // With no matches, should return empty ratings
+        let (path, mut conn) = db::open_temp("elo_empty");
         let ratings = recalculate_and_save_ratings(&mut conn).unwrap();
-        assert!(ratings.is_empty(), "Expected no ratings for empty DB");
-        
-        // Cleanup
-        let _ = std::fs::remove_file(&tmp_db);
+        assert!(ratings.is_empty());
+        drop(conn);
+        let _ = std::fs::remove_file(path);
     }
-    
-    /// Test basic Elo rating calculation with one match
+
     #[test]
-    fn test_recalculate_ratings_single_match() {
-        let tmp_db = std::env::temp_dir().join("tftimer_test_match.db");
-        let _ = std::fs::remove_file(&tmp_db);
-        
-        let mut conn = db::open(tmp_db.to_str().unwrap()).unwrap();
-        
-        // Insert a player (Alice)
-        conn.execute(
-            "INSERT INTO players (name) VALUES (?1)",
-            ["Alice"],
-        ).unwrap();
-        
-        // Insert a session
-        conn.execute(
-            "INSERT INTO sessions (started_at, duration_s) VALUES (?1, ?2)",
-            ["2025-01-01 00:00:00", "3600"],
-        ).unwrap();
-        
-        // Insert a match (Alice's team won 5-3)
-        conn.execute(
-            "INSERT INTO matches (session_id, team1_score, team2_score, winner) VALUES (?1, ?2, ?3, ?4)",
-            [1, 5, 3, 1],
-        ).unwrap();
-        
-        // Alice is on team 1
-        conn.execute(
-            "INSERT INTO match_players (match_id, team, player_id) VALUES (?1, ?2, ?3)",
-            [1, 1, 1],
-        ).unwrap();
-        
-        let ratings = recalculate_and_save_ratings(&mut conn).unwrap();
-        assert_eq!(ratings.len(), 1, "Expected 1 rating for 1 player");
-        assert_eq!(ratings[0].player.id, 1);
-        assert_eq!(ratings[0].player.name, "Alice");
-        
-        // Cleanup
-        let _ = std::fs::remove_file(&tmp_db);
+    fn test_one_goal_win_is_plain_elo() {
+        let (path, mut conn) = db::open_temp("elo_plain");
+        seed_1v1(&conn, &[(10, 9, Some(1))]);
+        let r = recalculate_and_save_ratings(&mut conn).unwrap();
+        // Equal ratings, 1-goal margin: +/- K * 0.5 exactly.
+        assert_eq!(rating_of(&r, 1), INITIAL_RATING + K_FACTOR / 2.0);
+        assert_eq!(rating_of(&r, 2), INITIAL_RATING - K_FACTOR / 2.0);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_margin_of_victory_increases_swing() {
+        let (path, mut conn) = db::open_temp("elo_mov");
+        seed_1v1(&conn, &[(10, 0, Some(1))]);
+        let r = recalculate_and_save_ratings(&mut conn).unwrap();
+        let gain = rating_of(&r, 1) - INITIAL_RATING;
+        assert!(gain > K_FACTOR / 2.0, "blowout should gain more than a 1-goal win, got {gain}");
+        assert!(gain <= K_FACTOR / 2.0 * MOV_CAP);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_draw_between_equals_changes_nothing() {
+        let (path, mut conn) = db::open_temp("elo_draw");
+        seed_1v1(&conn, &[(5, 5, None)]);
+        let r = recalculate_and_save_ratings(&mut conn).unwrap();
+        assert_eq!(rating_of(&r, 1), INITIAL_RATING);
+        assert_eq!(rating_of(&r, 2), INITIAL_RATING);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_snapshots_and_rating_before() {
+        let (path, mut conn) = db::open_temp("elo_snap");
+        seed_1v1(&conn, &[(10, 9, Some(1)), (10, 9, Some(1))]);
+        recalculate_and_save_ratings(&mut conn).unwrap();
+        let snaps = get_match_rating_snapshots(&conn, 2).unwrap();
+        let alice = snaps.iter().find(|s| s.player.id == 1).unwrap();
+        assert_eq!(alice.rating_before, INITIAL_RATING + K_FACTOR / 2.0);
+        assert!(alice.rating > alice.rating_before);
+        // get_elo_ratings agrees with the latest snapshot.
+        let current = get_elo_ratings(&conn).unwrap();
+        assert_eq!(rating_of(&current, 1), alice.rating);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_predict_match() {
+        let (path, mut conn) = db::open_temp("elo_predict");
+        seed_1v1(&conn, &[(10, 9, Some(1))]);
+        recalculate_and_save_ratings(&mut conn).unwrap();
+        match predict_match(&conn, &[1], &[2]).unwrap() {
+            Prediction::Probabilities(p1, p2) => {
+                assert!(p1 > 0.5);
+                assert!((p1 + p2 - 1.0).abs() < 1e-12);
+            }
+            Prediction::Invalid(m) => panic!("unexpected: {m}"),
+        }
+        assert!(matches!(predict_match(&conn, &[1], &[42]).unwrap(), Prediction::Invalid(_)));
+        assert!(matches!(predict_match(&conn, &[], &[2]).unwrap(), Prediction::Invalid(_)));
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_dropped_transaction_rolls_back() {
+        let (path, mut conn) = db::open_temp("elo_rollback");
+        seed_1v1(&conn, &[(10, 9, Some(1))]);
+        recalculate_and_save_ratings(&mut conn).unwrap();
+        let count = |c: &Connection| -> i64 {
+            c.query_row("SELECT COUNT(*) FROM match_ratings", [], |r| r.get(0)).unwrap()
+        };
+        let before = count(&conn);
+
+        // Simulate an error path: work inside a transaction that is never committed.
+        {
+            let tx = conn.transaction().unwrap();
+            recalculate_in(&tx).unwrap();
+            tx.execute("DELETE FROM match_ratings", []).unwrap();
+        }
+        assert_eq!(count(&conn), before);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
     }
 }
-

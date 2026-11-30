@@ -105,22 +105,13 @@ pub fn insert_session(
 ) -> Result<i64> {
     let tx = conn.transaction()?;
     let duration_val = match duration_s {
-        Some(v) => {
-            eprintln!("DEBUG: duration_s is Some({})", v);
-            Value::Integer(v)
-        }
-        None => {
-            eprintln!("DEBUG: duration_s is None");
-            Value::Null
-        }
+        Some(v) => Value::Integer(v),
+        None => Value::Null,
     };
-    eprintln!("DEBUG: About to execute INSERT with params: {:?}, {:?}", started_at, duration_val);
-    let rows = tx.execute(
+    tx.execute(
         "INSERT INTO sessions (started_at, duration_s) VALUES (?1, ?2)",
         params![started_at, duration_val],
-    );
-    eprintln!("DEBUG: rows affected: {:?}", rows);
-    rows?;
+    )?;
     let session_id = tx.last_insert_rowid();
 
     // Store the default team composition: every player is recorded in
@@ -162,11 +153,12 @@ pub fn update_session_duration(
 /// Insert a match into a session.
 /// 
 /// If `team1` or `team2` is empty or not provided, the function uses the
-/// session's default team composition (derived from the session's first match).
-/// Partial team specification is allowed - players not specified will be filled
-/// from defaults.
+/// session's default team composition (stored in `session_players`).
+///
+/// Does not open its own transaction: the caller runs this inside one (together
+/// with the Elo recalculation) so the match and its ratings commit atomically.
 pub fn insert_match(
-    conn: &mut rusqlite::Connection,
+    tx: &rusqlite::Connection,
     session_id: i64,
     team1: &[String],
     team2: &[String],
@@ -174,13 +166,7 @@ pub fn insert_match(
     team2_score: Option<i64>,
     winner: Option<i64>,
 ) -> Result<i64> {
-    // Get default teams for this session
-    let (default_team1, default_team2) = match db::get_session_teams(conn, session_id) {
-        Ok((t1, t2)) => (t1, t2),
-        Err(_) => return Err(rusqlite::Error::StatementChangedRows(0)),
-    };
-    
-    let tx = conn.transaction()?;
+    let (default_team1, default_team2) = db::get_session_teams(tx, session_id)?;
 
     // Resolve team1: use provided players or defaults
     let resolved_team1 = if team1.is_empty() {
@@ -220,8 +206,14 @@ pub fn insert_match(
         )?;
     }
 
-    tx.commit()?;
     Ok(match_id)
+}
+
+/// Returns the session a match belongs to, or `None` if the match doesn't exist.
+pub fn match_session_id(conn: &rusqlite::Connection, match_id: i64) -> Result<Option<i64>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row("SELECT session_id FROM matches WHERE id = ?1", [match_id], |r| r.get(0))
+        .optional()
 }
 
 pub fn get_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Option<Session>> {

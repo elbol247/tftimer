@@ -231,7 +231,7 @@ pub struct UpdateMatch {
     /// Optional score, e.g. { "team1": 5, "team2": 3 }.
     #[serde(default)]
     pub score: Option<MatchScore>,
-    /// Winning team: 1, 2, or omitted to keep existing value.
+    /// Winning team: 1, 2, or omitted for a draw/unknown (overwrites the stored value).
     #[serde(default)]
     pub winner: Option<i64>,
 }
@@ -669,47 +669,116 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
     let session_id = path.into_inner();
     let body = data.into_inner();
 
-    // Validate player names in the request (before connecting to DB)
-    if let Err(e) = validate_team_names(&body.team1) {
+    // Teams are optional - if not specified, the session defaults are used.
+    if let Err(e) = validate_match_input(&body.team1, &body.team2, &body.score, body.winner) {
         return e;
     }
-    if let Err(e) = validate_team_names(&body.team2) {
-        return e;
-    }
-
-    // teams are optional - if not specified, use session defaults
 
     let mut conn = match connect() {
         Ok(c) => c,
         Err(e) => return e,
     };
 
+    match crate::db::session_exists(&conn, session_id) {
+        Ok(true) => {}
+        Ok(false) => return not_found(format!("Session #{session_id} does not exist.")),
+        Err(e) => return server_error("Failed to look up session", e),
+    }
+
     let (t1s, t2s) = match &body.score {
         Some(s) => (s.team1, s.team2),
         None => (None, None),
     };
 
-    match crate::models::insert_match(&mut conn, session_id, &body.team1, &body.team2, t1s, t2s, body.winner) {
-        Ok(id) => {
-            // Recalculate and save ratings after match insertion
-            if let Err(e) = crate::elo::recalculate_and_save_ratings(&mut conn) {
-                return HttpResponse::InternalServerError().json(serde_json::json!({
-                    "error": format!("Rating recalculation failed: {e}")
-                }))
-            }
-            HttpResponse::Created().json(CreateMatchResponse {
-                id,
-                session_id,
-                team1: body.team1,
-                team2: body.team2,
-                score: body.score,
-                winner: body.winner,
-            })
-        },
-        Err(_) => HttpResponse::NotFound().json(serde_json::json!({
-            "error": format!("Session #{session_id} does not exist or match already exists")
-        }))
+    let result = write_and_rerate(&mut conn, |tx| {
+        crate::models::insert_match(tx, session_id, &body.team1, &body.team2, t1s, t2s, body.winner)
+    });
+    match result {
+        Ok(id) => HttpResponse::Created().json(CreateMatchResponse {
+            id,
+            session_id,
+            team1: body.team1,
+            team2: body.team2,
+            score: body.score,
+            winner: body.winner,
+        }),
+        Err(e) => server_error("Failed to create match", e),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Match write helpers
+// ---------------------------------------------------------------------------
+
+fn not_found(msg: String) -> HttpResponse {
+    HttpResponse::NotFound().json(serde_json::json!({ "error": msg }))
+}
+
+fn server_error(context: &str, e: impl std::fmt::Display) -> HttpResponse {
+    HttpResponse::InternalServerError().json(serde_json::json!({ "error": format!("{context}: {e}") }))
+}
+
+/// Run a match write and the full Elo recalculation in ONE transaction, so a
+/// match is never saved without its ratings (or vice versa), and a failure
+/// leaves the database exactly as it was.
+fn write_and_rerate<T>(
+    conn: &mut Connection,
+    write: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    let tx = conn.transaction()?;
+    let out = write(&tx)?;
+    crate::elo::recalculate_in(&tx)?;
+    tx.commit()?;
+    Ok(out)
+}
+
+/// 404 unless `match_id` exists AND belongs to `session_id`.
+fn check_match_in_session(conn: &Connection, session_id: i64, match_id: i64) -> Result<(), HttpResponse> {
+    match crate::models::match_session_id(conn, match_id) {
+        Ok(Some(s)) if s == session_id => Ok(()),
+        Ok(_) => Err(not_found(format!("Match #{match_id} does not exist in session #{session_id}."))),
+        Err(e) => Err(server_error("Failed to look up match", e)),
+    }
+}
+
+/// Validate a create/update match request: player names, no player on both
+/// teams (or listed twice), non-negative scores, and winner ∈ {1, 2}.
+fn validate_match_input(
+    team1: &[String],
+    team2: &[String],
+    score: &Option<MatchScore>,
+    winner: Option<i64>,
+) -> Result<(), HttpResponse> {
+    validate_team_names(team1)?;
+    validate_team_names(team2)?;
+
+    // Player lookup is case-insensitive, so duplicates are too. Without this,
+    // a duplicate would be silently dropped by INSERT OR IGNORE.
+    let mut seen = std::collections::HashSet::new();
+    for name in team1.iter().chain(team2) {
+        if !seen.insert(name.trim().to_lowercase()) {
+            return Err(HttpResponse::BadRequest().json(serde_json::json!({
+                "error": format!("Player '{}' appears more than once in the match", name.trim())
+            })));
+        }
+    }
+
+    if let Some(s) = score {
+        if s.team1.is_some_and(|v| v < 0) || s.team2.is_some_and(|v| v < 0) {
+            return Err(HttpResponse::BadRequest().json(serde_json::json!({
+                "error": "Scores cannot be negative"
+            })));
+        }
+    }
+
+    if let Some(w) = winner {
+        if w != 1 && w != 2 {
+            return Err(HttpResponse::BadRequest().json(serde_json::json!({
+                "error": "winner must be 1, 2, or omitted for a draw"
+            })));
+        }
+    }
+    Ok(())
 }
 
 #[utoipa::path(
@@ -728,28 +797,22 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
 pub async fn delete_match(
     path: web::Path<(i64, i64)>,
 ) -> impl Responder {
-    let (_session_id, match_id) = path.into_inner();
+    let (session_id, match_id) = path.into_inner();
     let mut conn = match connect() {
         Ok(c) => c,
         Err(e) => return e,
     };
-    
-    match crate::models::delete_match(&mut conn, match_id) {
-        Ok(deleted) => {
-            // Recalculate and save ratings after match deletion
-            if let Err(e) = crate::elo::recalculate_and_save_ratings(&mut conn) {
-                return HttpResponse::InternalServerError().json(serde_json::json!({
-                    "error": format!("Rating recalculation failed: {e}")
-                }))
-            }
-            HttpResponse::Ok().json(serde_json::json!({
-                "success": true,
-                "deleted": deleted
-            }))
-        }
-        Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
-            "error": format!("Failed to delete match: {e}")
+
+    if let Err(e) = check_match_in_session(&conn, session_id, match_id) {
+        return e;
+    }
+
+    match write_and_rerate(&mut conn, |tx| crate::models::delete_match(tx, match_id)) {
+        Ok(deleted) => HttpResponse::Ok().json(serde_json::json!({
+            "success": true,
+            "deleted": deleted
         })),
+        Err(e) => server_error("Failed to delete match", e),
     }
 }
 
@@ -774,147 +837,47 @@ pub async fn update_match(
 ) -> impl Responder {
     let (session_id, match_id) = path.into_inner();
     let body = data.into_inner();
-    
+
+    if let Err(e) = validate_match_input(&body.team1, &body.team2, &body.score, body.winner) {
+        return e;
+    }
+
     let mut conn = match connect() {
         Ok(c) => c,
         Err(e) => return e,
     };
-    
-    // Verify session exists BEFORE creating transaction
-    if !crate::db::session_exists(&conn, session_id).unwrap_or(false) {
-        return HttpResponse::NotFound().json(serde_json::json!({
-            "error": format!("Session #{session_id} does not exist.")
-        }));
-    }
-    
-    // Verify match exists BEFORE creating transaction
-    let match_exists: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM matches WHERE id = ?1",
-        [match_id],
-        |r| r.get(0),
-    ).unwrap_or(0);
-    
-    if match_exists == 0 {
-        return HttpResponse::NotFound().json(serde_json::json!({
-            "error": format!("Match #{match_id} does not exist.")
-        }));
-    }
-    
-    // Validate player names in the request
-    if let Err(e) = validate_team_names(&body.team1) {
+
+    if let Err(e) = check_match_in_session(&conn, session_id, match_id) {
         return e;
     }
-    if let Err(e) = validate_team_names(&body.team2) {
-        return e;
-    }
-    
-    // Wrap all operations in a transaction for atomicity
-    let mut tx = match conn.transaction() {
-        Ok(t) => t,
-        Err(e) => return HttpResponse::InternalServerError().json(serde_json::json!({
-            "error": format!("Failed to create transaction: {e}")
-        }))
-    };
+
     let (t1s, t2s) = match &body.score {
         Some(s) => (s.team1, s.team2),
         None => (None, None),
     };
-    
-    match crate::models::update_match(
-        &mut tx,
-        match_id,
-        t1s,
-        t2s,
-        body.winner,
-    ) {
-        Ok(updated) => {
-            if updated == 0 {
-                return HttpResponse::InternalServerError().json(serde_json::json!({
-                    "error": "Match was not updated"
-                }));
-            }
-            
-            // Update match_players if teams were provided
-            if !body.team1.is_empty() || !body.team2.is_empty() {
-                // Use defaults for empty teams
-                let team1 = if body.team1.is_empty() {
-                    Vec::new()
-                } else {
-                    body.team1.clone()
-                };
-                let team2 = if body.team2.is_empty() {
-                    Vec::new()
-                } else {
-                    body.team2.clone()
-                };
-                
-                // Replace players for each team (within transaction)
-                if !team1.is_empty() {
-                    if let Err(e) = crate::models::replace_match_players(
-                        &tx, match_id, 1, &team1
-                    ) {
-                        return HttpResponse::InternalServerError().json(serde_json::json!({
-                            "error": format!("Failed to update team 1: {e}")
-                        }));
-                    }
-                }
-                if !team2.is_empty() {
-                    if let Err(e) = crate::models::replace_match_players(
-                        &tx, match_id, 2, &team2
-                    ) {
-                        return HttpResponse::InternalServerError().json(serde_json::json!({
-                            "error": format!("Failed to update team 2: {e}")
-                        }));
-                    }
-                }
-            }
-            
-            // Commit the transaction
-            match tx.commit() {
-                Ok(()) => {},
-                Err(e) => return HttpResponse::InternalServerError().json(serde_json::json!({
-                    "error": format!("Failed to commit transaction: {e}")
-                }))
-            }
-            
-            // Recalculate and save ratings after successful commit
-            if let Err(e) = crate::elo::recalculate_and_save_ratings(&mut conn) {
-                // Rating recalculation failure is critical - return error to prevent stale ratings
-                return HttpResponse::InternalServerError().json(serde_json::json!({
-                    "error": format!("Rating recalculation failed: {e}")
-                }))
-            }
-            
-            // Return the updated match
-            let updated_match = crate::models::get_matches_for_session(&conn, session_id)
-                .unwrap_or_default()
-                .into_iter()
-                .find(|m| m.id == match_id)
-                .unwrap_or_else(|| {
-                    // Fetch directly if not in session matches list
-                    let team1 = crate::models::players_in_match(&conn, match_id, 1).unwrap_or_default();
-                    let team2 = crate::models::players_in_match(&conn, match_id, 2).unwrap_or_default();
-                    let (t1_score, t2_score, winner) = conn.query_row(
-                        "SELECT team1_score, team2_score, winner FROM matches WHERE id = ?1",
-                        [match_id],
-                        |r| Ok((r.get(0).ok().flatten(), r.get(1).ok().flatten(), r.get(2).ok().flatten()))
-                    ).unwrap_or_default();
-                    crate::models::Match {
-                        id: match_id,
-                        session_id,
-                        team1_score: t1_score,
-                        team2_score: t2_score,
-                        winner,
-                        team1,
-                        team2,
-                    }
-                });
-            
-            HttpResponse::Ok().json(match_view(&updated_match))
+
+    // Scores/winner are always overwritten (omitted = NULL = draw/unknown);
+    // a team's roster is only replaced when that team is provided.
+    let result = write_and_rerate(&mut conn, |tx| {
+        crate::models::update_match(tx, match_id, t1s, t2s, body.winner)?;
+        if !body.team1.is_empty() {
+            crate::models::replace_match_players(tx, match_id, 1, &body.team1)?;
         }
-        Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
-            "error": format!("Failed to update match: {e}")
-        })),
+        if !body.team2.is_empty() {
+            crate::models::replace_match_players(tx, match_id, 2, &body.team2)?;
+        }
+        Ok(())
+    });
+    if let Err(e) = result {
+        return server_error("Failed to update match", e);
+    }
+
+    match crate::models::get_matches_for_session(&conn, session_id) {
+        Ok(matches) => match matches.into_iter().find(|m| m.id == match_id) {
+            Some(m) => HttpResponse::Ok().json(match_view(&m)),
+            None => not_found(format!("Match #{match_id} does not exist in session #{session_id}.")),
+        },
+        Err(e) => server_error("Match updated but could not be reloaded", e),
     }
 }
 
@@ -1353,31 +1316,26 @@ pub async fn elo_match_ratings_handler(
     request_body = EloPredictRequest,
     responses(
         (status = 200, description = "Match prediction", body = EloPrediction),
+        (status = 400, description = "Empty team or unknown player id", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
 pub async fn elo_predict_handler(
     web::Json(predict_req): web::Json<EloPredictRequest>,
 ) -> impl Responder {
-    // Validate inputs
-    if predict_req.team1.is_empty() || predict_req.team2.is_empty() {
-        return HttpResponse::BadRequest().json(serde_json::json!({
-            "error": "Both teams must have at least one player"
-        }));
-    }
-    
     let conn = match connect() {
         Ok(c) => c,
         Err(e) => return e,
     };
     match crate::elo::predict_match(&conn, &predict_req.team1, &predict_req.team2) {
-        Ok((prob_t1, prob_t2)) => HttpResponse::Ok().json(EloPrediction {
+        Ok(crate::elo::Prediction::Probabilities(prob_t1, prob_t2)) => HttpResponse::Ok().json(EloPrediction {
             team1_win_prob: prob_t1,
             team2_win_prob: prob_t2,
         }),
-        Err(_) => HttpResponse::BadRequest().json(serde_json::json!({
-            "error": "Invalid player IDs or teams"
-        })),
+        Ok(crate::elo::Prediction::Invalid(msg)) => {
+            HttpResponse::BadRequest().json(serde_json::json!({ "error": msg }))
+        }
+        Err(e) => server_error("Prediction failed", e),
     }
 }
 
@@ -1491,136 +1449,131 @@ pub async fn get_player(path: web::Path<i64>) -> impl Responder {
         .iter()
         .find(|r| r.player.id == player_id)
         .map(|r| r.rating);
-    
-    // Get match history with ratings
-    let mut matches_stmt = conn.prepare(
-        "SELECT m.id, m.session_id, m.team1_score, m.team2_score, m.winner,
-               mp.team,
-               s.started_at
-         FROM matches m
-         JOIN match_players mp ON m.id = mp.match_id
-         JOIN sessions s ON s.id = m.session_id
-         WHERE mp.player_id = ?1
-         ORDER BY s.started_at DESC, m.id DESC"
-    ).unwrap();
-    
-    let mut matches: Vec<(i64, i64, Option<i64>, Option<i64>, Option<i64>, i64, String)> = Vec::new();
-    let mut rows = matches_stmt.query(rusqlite::params![player_id]).unwrap();
-    
-    while let Ok(Some(row)) = rows.next() {
-        matches.push((
-            row.get(0).unwrap(),
-            row.get(1).unwrap(),
-            row.get(2).ok().flatten(),
-            row.get(3).ok().flatten(),
-            row.get(4).ok().flatten(),
-            row.get(5).unwrap(),
-            row.get(6).unwrap(),
-        ));
-    }
-    
-    // Get all match players for each match to build team compositions
-    let mut matches_with_ratings = Vec::new();
-    for m in matches {
-        let match_id = m.0;
-        let session_id = m.1;
-        let score_for = if m.5 == 1 { m.2 } else { m.3 };
-        let score_against = if m.5 == 1 { m.3 } else { m.2 };
-        let winner = m.4;
-        let team = m.5;
-        let date_str = m.6;
-        let date = chrono::NaiveDateTime::parse_from_str(&date_str, "%Y-%m-%d %H:%M:%S")
-            .map(|dt| dt.format("%Y-%m-%d").to_string())
-            .unwrap_or_else(|_| date_str.clone());
-        
-        // Get all players in this match
-        let mut match_players_stmt = conn.prepare(
-            "SELECT mp.player_id, mp.team, p.name
+
+    let matches_with_ratings = match player_match_history(&conn, player_id) {
+        Ok(m) => m,
+        Err(e) => return server_error("Failed to load match history", e),
+    };
+
+    HttpResponse::Ok().json(PlayerDetailView {
+        player,
+        total_sessions,
+        total_play_time,
+        total_matches,
+        wins,
+        losses,
+        draws,
+        win_pct,
+        current_elo,
+        matches: matches_with_ratings,
+    })
+}
+
+/// A player's match history, newest first, with Elo before/after and the
+/// pre-match win probability. Uses three queries total regardless of how many
+/// matches the player has played.
+fn player_match_history(conn: &Connection, player_id: i64) -> rusqlite::Result<Vec<PlayerMatchView>> {
+    use std::collections::HashMap;
+
+    let matches: Vec<(i64, i64, Option<i64>, Option<i64>, Option<i64>, i64, String)> = conn
+        .prepare(
+            "SELECT m.id, m.session_id, m.team1_score, m.team2_score, m.winner, mp.team, s.started_at
+             FROM matches m
+             JOIN match_players mp ON m.id = mp.match_id
+             JOIN sessions s ON s.id = m.session_id
+             WHERE mp.player_id = ?1
+             ORDER BY s.started_at DESC, m.id DESC",
+        )?
+        .query_map([player_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+
+    // Everyone who played in any of this player's matches: match_id -> [(player_id, team, name)]
+    let mut rosters: HashMap<i64, Vec<(i64, i64, String)>> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT mp.match_id, mp.player_id, mp.team, p.name
              FROM match_players mp
              JOIN players p ON p.id = mp.player_id
-             WHERE mp.match_id = ?1
-             ORDER BY mp.team, mp.player_id"
-        ).unwrap();
-        
-        let mut match_players: Vec<(i64, i64, String)> = Vec::new();
-        let mut players_rows = match_players_stmt.query(rusqlite::params![match_id]).unwrap();
-        while let Ok(Some(row)) = players_rows.next() {
-            match_players.push((
-                row.get(0).unwrap(),
-                row.get(1).unwrap(),
-                row.get(2).unwrap(),
-            ));
+             WHERE mp.match_id IN (SELECT match_id FROM match_players WHERE player_id = ?1)
+             ORDER BY mp.match_id, mp.team, mp.player_id",
+        )?;
+        let rows = stmt.query_map([player_id], |r| {
+            Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+        })?;
+        for row in rows {
+            let (match_id, entry) = row?;
+            rosters.entry(match_id).or_default().push(entry);
         }
-        
-        // Separate current player's team and opponent team
-        let current_team_players: Vec<&(i64, i64, String)> = match_players.iter()
-            .filter(|p| p.1 == team)
-            .collect();
-        let opponent_team_players: Vec<&(i64, i64, String)> = match_players.iter()
+    }
+
+    // (match_id, player_id) -> (rating_before, rating_after). LAG runs over the
+    // whole history before filtering so ratings carry across sessions.
+    let mut snapshots: HashMap<(i64, i64), (f64, f64)> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "WITH rated AS (
+                 SELECT player_id, match_id, rating,
+                        LAG(rating) OVER (PARTITION BY player_id ORDER BY match_id) AS rating_before
+                 FROM match_ratings
+             )
+             SELECT match_id, player_id, rating, rating_before FROM rated
+             WHERE match_id IN (SELECT match_id FROM match_players WHERE player_id = ?1)",
+        )?;
+        let rows = stmt.query_map([player_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?, r.get::<_, Option<f64>>(3)?))
+        })?;
+        for row in rows {
+            let (match_id, pid, after, before) = row?;
+            snapshots.insert((match_id, pid), (before.unwrap_or(crate::elo::INITIAL_RATING), after));
+        }
+    }
+
+    let empty = Vec::new();
+    let mut out = Vec::with_capacity(matches.len());
+    for (match_id, session_id, t1_score, t2_score, winner, team, date_str) in matches {
+        let (score_for, score_against) = if team == 1 { (t1_score, t2_score) } else { (t2_score, t1_score) };
+        let date = NaiveDateTime::parse_from_str(&date_str, "%Y-%m-%d %H:%M:%S")
+            .map(|dt| dt.format("%Y-%m-%d").to_string())
+            .unwrap_or_else(|_| date_str.clone());
+
+        let roster = rosters.get(&match_id).unwrap_or(&empty);
+
+        // Current player first, then teammates.
+        let mut own: Vec<&(i64, i64, String)> = roster.iter().filter(|p| p.1 == team).collect();
+        if let Some(pos) = own.iter().position(|p| p.0 == player_id) {
+            let me = own.remove(pos);
+            own.insert(0, me);
+        }
+        let current_player_first = own.iter().map(|p| p.2.as_str()).collect::<Vec<_>>().join(", ");
+        let opponent_team_name = roster
+            .iter()
             .filter(|p| p.1 != team)
-            .collect();
-        
-        // Put current player first, then teammates
-        let current_player_first: String = {
-            let mut players: Vec<&(i64, i64, String)> = current_team_players.clone();
-            // Find and move current player to front
-            let current_pos = players.iter().position(|p| p.0 == player_id);
-            if let Some(pos) = current_pos {
-                let current = players.remove(pos);
-                players.insert(0, current);
-            }
-            players.iter().map(|p| p.2.clone()).collect::<Vec<_>>().join(", ")
-        };
-        
-        let opponent_team_name: String = opponent_team_players.iter()
-            .map(|p| p.2.clone())
+            .map(|p| p.2.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        
-        let (rating_before, rating_after) = crate::elo::get_match_rating_snapshots(&conn, match_id)
-            .unwrap_or_default()
-            .iter()
-            .find(|r| r.player.id == player_id)
-            .map(|r| (Some(r.rating_before), Some(r.rating)))
+
+        let (rating_before, rating_after) = snapshots
+            .get(&(match_id, player_id))
+            .map(|&(b, a)| (Some(b), Some(a)))
             .unwrap_or((None, None));
-        
-        // Calculate win probability based on Elo ratings
-        let win_probability = {
-            // Get all players' ratings before this match
-            let match_ratings = crate::elo::get_match_rating_snapshots(&conn, match_id)
-                .unwrap_or_default();
-            
-            let team_ratings: Vec<f64> = match_players.iter()
-                .filter(|p| p.1 == team)
-                .filter_map(|p| {
-                    match_ratings.iter()
-                        .find(|r| r.player.id == p.0)
-                        .map(|r| r.rating_before)
-                })
+
+        // Win probability from the pre-match ratings of both teams.
+        let avg_before = |same_team: bool| {
+            let v: Vec<f64> = roster
+                .iter()
+                .filter(|p| (p.1 == team) == same_team)
+                .filter_map(|p| snapshots.get(&(match_id, p.0)).map(|s| s.0))
                 .collect();
-            
-            let opponent_ratings: Vec<f64> = match_players.iter()
-                .filter(|p| p.1 != team)
-                .filter_map(|p| {
-                    match_ratings.iter()
-                        .find(|r| r.player.id == p.0)
-                        .map(|r| r.rating_before)
-                })
-                .collect();
-            
-            if team_ratings.is_empty() || opponent_ratings.is_empty() {
-                50.0  // Default to 50% if no ratings available
-            } else {
-                let team_avg = team_ratings.iter().sum::<f64>() / team_ratings.len() as f64;
-                let opp_avg = opponent_ratings.iter().sum::<f64>() / opponent_ratings.len() as f64;
-                
-                // Calculate win probability using Elo formula
-                let diff = team_avg - opp_avg;
-                100.0 / (1.0 + 10.0f64.powf(-diff / 400.0))
-            }
+            (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
         };
-        
-        matches_with_ratings.push(PlayerMatchView {
+        let win_probability = match (avg_before(true), avg_before(false)) {
+            (Some(us), Some(them)) => 100.0 / (1.0 + 10.0f64.powf((them - us) / 400.0)),
+            _ => 50.0,
+        };
+
+        out.push(PlayerMatchView {
             match_id,
             session_id,
             date,
@@ -1635,19 +1588,7 @@ pub async fn get_player(path: web::Path<i64>) -> impl Responder {
             win_probability,
         });
     }
-    
-    HttpResponse::Ok().json(PlayerDetailView {
-        player,
-        total_sessions,
-        total_play_time,
-        total_matches,
-        wins,
-        losses,
-        draws,
-        win_pct,
-        current_elo,
-        matches: matches_with_ratings,
-    })
+    Ok(out)
 }
 
 /// Get daily summary for a specific date.

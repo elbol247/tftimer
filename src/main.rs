@@ -13,7 +13,7 @@ async fn main() -> std::io::Result<()> {
     let port: u16 = std::env::var("TFTIMER_PORT")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(8081);
+        .unwrap_or(8082);
 
     println!("tftimer API listening on http://{host}:{port}");
 
@@ -71,60 +71,92 @@ async fn main() -> std::io::Result<()> {
 
 #[cfg(test)]
 mod test_db {
-    use crate::models;
+    use crate::{db, elo, models};
+    use rusqlite::Connection;
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Session 1: Alice+Bob vs Carol+Dave, three matches.
+    fn seed(conn: &mut Connection) {
+        let sid = models::insert_session(conn, "2026-01-01 18:00:00", Some(3600),
+            &names(&["Alice", "Bob"]), &names(&["Carol", "Dave"])).unwrap();
+        let tx = conn.transaction().unwrap();
+        models::insert_match(&tx, sid, &[], &[], Some(10), Some(5), Some(1)).unwrap();
+        models::insert_match(&tx, sid, &[], &[], Some(8), Some(10), Some(2)).unwrap();
+        models::insert_match(&tx, sid, &names(&["Alice", "Carol"]), &names(&["Bob", "Dave"]),
+            Some(10), Some(9), Some(1)).unwrap();
+        elo::recalculate_in(&tx).unwrap();
+        tx.commit().unwrap();
+    }
 
     #[test]
     fn test_session_teams() {
-        let conn = crate::db::open("tftimer.db").unwrap();
-        let session = models::get_session(&conn, 1).unwrap();
-        println!("Session 1: {:?}", session);
-        if let Some(s) = session {
-            println!("  team1: {} players", s.team1.len());
-            println!("  team2: {} players", s.team2.len());
-        }
+        let (path, mut conn) = db::open_temp("session_teams");
+        seed(&mut conn);
+        let s = models::get_session(&conn, 1).unwrap().unwrap();
+        let t1: Vec<_> = s.team1.iter().map(|p| p.name.as_str()).collect();
+        let t2: Vec<_> = s.team2.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(t1, ["Alice", "Bob"]);
+        assert_eq!(t2, ["Carol", "Dave"]);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
     fn test_team_stats() {
-        let conn = crate::db::open("tftimer.db").unwrap();
+        let (path, mut conn) = db::open_temp("team_stats");
+        seed(&mut conn);
         let stats = models::team_stats(&conn, None, None).unwrap();
-        println!("\nTeam Stats:");
-        for s in &stats {
-            println!("  Team: {} - Wins: {}, Losses: {}, Draws: {}, Win%: {:.0}%", 
-                     s.team_name, s.wins, s.losses, s.draws, s.win_pct * 100.0);
-        }
-        assert!(stats.len() > 0, "Should have at least one team");
+        // Pairs: Alice+Bob, Carol+Dave (2 matches each), Alice+Carol, Bob+Dave (1 each).
+        assert_eq!(stats.len(), 4);
+        assert_eq!(stats.iter().map(|s| s.matches).sum::<i64>(), 6);
+
+        let session_stats = models::team_stats(&conn, Some(1), None).unwrap();
+        assert_eq!(session_stats.len(), 4);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
     }
 
-
     #[test]
-    fn test_session_team_stats() {
-        let conn = crate::db::open("tftimer.db").unwrap();
-        let stats = models::team_stats(&conn, Some(1), None).unwrap();
-        println!("\nSession 1 Team Stats:");
-        for s in &stats {
-            println!("  Team: {} - Wins: {}, Losses: {}, Draws: {}", 
-                     s.team_name, s.wins, s.losses, s.draws);
-        }
+    fn test_insert_match_uses_session_defaults() {
+        let (path, mut conn) = db::open_temp("defaults");
+        seed(&mut conn);
+        let m = &models::get_matches_for_session(&conn, 1).unwrap()[0];
+        assert_eq!(m.team1.len(), 2);
+        assert_eq!(m.team2.len(), 2);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
     }
 
+    #[test]
+    fn test_foreign_keys_enforced_and_cascade() {
+        let (path, mut conn) = db::open_temp("fk");
+        seed(&mut conn);
+        let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk, 1);
+
+        // A match in a non-existent session is rejected.
+        assert!(conn.execute("INSERT INTO matches (session_id) VALUES (999)", []).is_err());
+
+        // Deleting a match cascades to its players and ratings.
+        conn.execute("DELETE FROM matches WHERE id = 1", []).unwrap();
+        let left: i64 = conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM match_players WHERE match_id = 1)
+                  + (SELECT COUNT(*) FROM match_ratings WHERE match_id = 1)", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
-    fn test_min_matches_filter() {
-        let conn = crate::db::open("tftimer.db").unwrap();
-        let all_stats = models::team_stats(&conn, None, None).unwrap();
-        let filtered_stats: Vec<_> = all_stats
-            .clone()
-            .into_iter()
-            .filter(|s| s.matches >= 5)
-            .collect();
-        
-        // Should have fewer teams when filtering
-        assert!(filtered_stats.len() <= all_stats.len());
-        
-        // All filtered teams should have at least 5 matches
-        for s in &filtered_stats {
-            assert!(s.matches >= 5, "Team {} has {} matches, expected >= 5", s.team_name, s.matches);
-        }
+    fn test_match_session_id() {
+        let (path, mut conn) = db::open_temp("match_session");
+        seed(&mut conn);
+        assert_eq!(models::match_session_id(&conn, 1).unwrap(), Some(1));
+        assert_eq!(models::match_session_id(&conn, 999).unwrap(), None);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
     }
 }

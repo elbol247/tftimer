@@ -32,13 +32,25 @@ NEVER run dev against the stable DB. The two scripts already isolate them via
 - `db::open` runs `init_schema` + migrations on EVERY open. On an already
   migrated DB these are mostly no-ops, but schema changes apply live — be
   careful when editing `src/db.rs`.
-- DB is gitignored (`*.db`); live data is `data/stable/tftimer.db`. The root
-  `tftimer.db` is the default fallback (used by `cargo test` and bare runs),
-  not the live stable data.
+- DB is gitignored (`*.db`); live data is `data/stable/tftimer.db`. With
+  `TFTIMER_DB` unset, the server falls back to `data/dev/tftimer.db`
+  (`handlers::db_path`). A root `tftimer.db`, if present, is a leftover and
+  is not used by anything.
+- With `TFTIMER_PORT` unset the server binds **8082** (dev's port), so a bare
+  run can't collide with stable. Stable gets 8081 only because
+  `run-stable.sh` sets it explicitly; keep it that way.
+- `db::open` sets `busy_timeout` and turns on `PRAGMA foreign_keys` **after**
+  the migrations. Keep it that way: the legacy migrations rebuild tables with
+  `DROP TABLE`, which with foreign keys on would cascade-delete matches.
+- Every write that changes matches (create/update/delete) must go through
+  `handlers::write_and_rerate`, which runs the write and
+  `elo::recalculate_in` in ONE transaction. Do not call
+  `recalculate_and_save_ratings` after a separately committed write.
 
 ## Database rules
 - **DEV DB (`data/dev/tftimer.db`):** You can do whatever you want—no backup needed.
-- **STABLE DB (`data/stable/tftimer.db`):** Never read, modify, or touch in any way. The stable instance handles backups automatically via `db::open`.
+- **STABLE DB (`data/stable/tftimer.db`):** Never read, modify, or touch in any way. The stable instance handles backups automatically via `db::open` (one `tftimer.db.bak.<timestamp>` per process start).
+- **Stable backups (`data/stable/*.db.bak.*`):** Leave them alone. They are never pruned automatically, by design; the user cleans them up manually. Do not add automatic pruning or delete them.
 
 ## Pre-Action Checklist
 
@@ -49,8 +61,8 @@ Before running any command, follow this checklist to avoid affecting the stable 
 |---------|-------|-------|
 | `cargo build` | ✅ Yes | Safe to run, creates dev binary |
 | `cargo build --release` | ❌ No | **Requires explicit user permission** |
-| `cargo test` | ✅ Yes | Uses test DB, never affects stable |
-| `cargo run` | ✅ Yes | Uses dev DB by default |
+| `cargo test` | ✅ Yes | Each test uses its own temp DB (`db::open_temp`); no real DB is touched |
+| `cargo run` | ✅ Yes | Defaults to port 8082 + dev DB; prefer `./run-dev.sh` (also disables backups) |
 
 ### Server Operations
 | Action | Safe? | Notes |
@@ -123,14 +135,25 @@ If you need to perform a restricted action, ask clearly:
 - Run stable: `./run-stable.sh` (port 8081). **User must do this** - never start/stop stable yourself.
 - Run dev: `./run-dev.sh` (port 8082). You can restart dev as needed.
 - Build frozen binary: `cargo build --release`. **Requires explicit permission** - ask first.
-- Tests: `cargo test` (read-only against root `tftimer.db`; auto-backed-up).
+- Tests: `cargo test`. Tests seed throwaway SQLite files in the OS temp dir
+  via `db::open_temp`; never point a test at a real DB.
+- Regression check for Elo/query changes: run old and new binaries side by
+  side on COPIES of the dev DB (other ports, e.g. 8083/8084,
+  `TFTIMER_DISABLE_BACKUP=1`) and diff the API responses.
 - Promote dev→stable:
-  1. Increment version in `Cargo.toml` (e.g., `0.1.0` → `0.2.0`).
-  2. Commit changes: `git commit -am "v{version}"`.
-  3. Tag the commit: `git tag release/{version}`.
+  1. Increment version in `Cargo.toml` (e.g., `0.1.0` → `0.2.0`), and let
+     `cargo build` update `Cargo.lock` so it goes into the same commit.
+  2. Commit changes once: `git commit -am "v{version} - <summary>"`.
+  3. Tag that commit: `git tag release/{version}` (lightweight tag, like the
+     existing ones).
   4. Ask user to build: `cargo build --release`.
   5. Ask user to copy frontend: `cp frontend.html data/stable/`.
   6. Ask user to restart stable instance.
+
+## Git
+- The repo is **local only**: there is no remote. Never push, and don't
+  suggest PRs. The working branch is `master`.
+- Release tags are `release/{version}`, one per promoted version.
 
 ## Do NOT
 - Bind both instances to 8081, or point both at the same `TFTIMER_DB`.
@@ -141,6 +164,8 @@ If you need to perform a restricted action, ask clearly:
 - **Read, modify, or touch `data/stable/tftimer.db` in any way** - The stable DB is off-limits.
 - **Modify `data/stable/` files without explicit permission** - These are frozen copies.
 - Promote to stable without incrementing version and tagging the commit as `release/{version}`.
+- Delete or prune stable backups (`data/stable/*.db.bak.*`).
+- Change the server's default port (8082) to 8081.
 
 ## Important Rules (TL;DR)
 

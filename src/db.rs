@@ -45,10 +45,28 @@ fn backup_before_open(path: &str) {
 pub fn open(path: &str) -> Result<Connection> {
     backup_before_open(path);
     let conn = Connection::open(path)?;
+    // Every request opens its own connection and Actix runs several workers,
+    // so concurrent writers are normal. Wait for a lock instead of failing
+    // immediately with SQLITE_BUSY.
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
     init_schema(&conn)?;
     migrate_make_duration_nullable(&conn)?;
     migrate_add_session_players_team(&conn)?;
+    // Enforce FOREIGN KEY / ON DELETE CASCADE (SQLite leaves them off by
+    // default, per connection). This MUST come after the migrations: the
+    // legacy migrations rebuild tables via DROP TABLE, which with foreign
+    // keys enabled would cascade-delete dependent rows (e.g. all matches).
+    conn.pragma_update(None, "foreign_keys", true)?;
     Ok(conn)
+}
+
+/// Test helper: a fresh, empty database in the temp dir, unique per `name`.
+#[cfg(test)]
+pub fn open_temp(name: &str) -> (std::path::PathBuf, Connection) {
+    let path = std::env::temp_dir().join(format!("tftimer_test_{name}_{}.db", std::process::id()));
+    let _ = fs::remove_file(&path);
+    let conn = open(path.to_str().unwrap()).unwrap();
+    (path, conn)
 }
 
 fn init_schema(conn: &Connection) -> Result<()> {

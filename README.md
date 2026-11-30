@@ -73,8 +73,8 @@ When the dev build is verified good:
 | Variable | Default | Purpose |
 |---|---|---|
 | `TFTIMER_HOST` | `127.0.0.1` | Bind host |
-| `TFTIMER_PORT` | `8081` | Bind port |
-| `TFTIMER_DB` | `tftimer.db` | SQLite DB path (set per-instance by the scripts) |
+| `TFTIMER_PORT` | `8082` | Bind port (stable sets 8081 explicitly) |
+| `TFTIMER_DB` | `data/dev/tftimer.db` | SQLite DB path (set per-instance by the scripts) |
 | `TFTIMER_FRONTEND` | `frontend.html` | Frontend HTML path (set for stable to its frozen copy) |
 
 ## Database
