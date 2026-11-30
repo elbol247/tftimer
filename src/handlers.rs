@@ -175,6 +175,7 @@ pub(crate) fn session_view(s: &Session) -> SessionView {
             team1: s.lineup_team1.iter().map(player_view).collect(),
             team2: s.lineup_team2.iter().map(player_view).collect(),
         },
+        match_count: s.match_count,
         tournament_id: s.tournament_id,
         tournament_name: s.tournament_name.clone(),
     }
@@ -311,6 +312,8 @@ pub struct SessionView {
     /// Current lineup: who is on which side right now. New matches with no
     /// teams use it.
     pub lineup: LineupView,
+    /// Number of matches recorded in the session.
+    pub match_count: i64,
     /// Tournament this session belongs to (omitted when untagged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tournament_id: Option<i64>,
@@ -1906,6 +1909,7 @@ mod test_lineup {
             team2: vec![p(3, "C"), p(4, "D")],
             lineup_team1: vec![p(1, "A"), p(3, "C")],
             lineup_team2: vec![p(2, "B"), p(4, "D")],
+            match_count: 7,
             tournament_id: None,
             tournament_name: None,
         };
@@ -1913,6 +1917,7 @@ mod test_lineup {
         assert_eq!(v["team1"][1]["name"], "B");
         assert_eq!(v["lineup"]["team1"][1]["name"], "C");
         assert_eq!(v["lineup"]["team2"][0]["name"], "B");
+        assert_eq!(v["match_count"], 7);
     }
 }
 

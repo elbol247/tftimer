@@ -52,6 +52,8 @@ pub struct Session {
     /// Current lineup (who is on which side right now).
     pub lineup_team1: Vec<Player>,
     pub lineup_team2: Vec<Player>,
+    /// Number of matches recorded in the session.
+    pub match_count: i64,
     /// Tournament this session is attached to, if any.
     pub tournament_id: Option<i64>,
     pub tournament_name: Option<String>,
@@ -221,7 +223,8 @@ pub fn match_session_id(conn: &rusqlite::Connection, match_id: i64) -> Result<Op
 pub fn get_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Option<Session>> {
     let meta = conn
         .query_row(
-            "SELECT s.id, s.started_at, s.duration_s, s.tournament_id, c.name
+            "SELECT s.id, s.started_at, s.duration_s, s.tournament_id, c.name,
+                (SELECT COUNT(*) FROM matches m WHERE m.session_id = s.id)
              FROM sessions s LEFT JOIN competitions c ON c.id = s.tournament_id
              WHERE s.id = ?1",
             [session_id],
@@ -232,24 +235,26 @@ pub fn get_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Optio
                     row.get::<_, Option<i64>>(2)?,
                     row.get::<_, Option<i64>>(3)?,
                     row.get::<_, Option<String>>(4)?,
+                    row.get::<_, i64>(5)?,
                 ))
             },
         )
         .ok();
 
-    let Some((id, started_at, duration_s, tournament_id, tournament_name)) = meta else {
+    let Some((id, started_at, duration_s, tournament_id, tournament_name, match_count)) = meta else {
         return Ok(None);
     };
 
     let (team1, team2) = db::get_session_teams(conn, id).unwrap_or_default();
 
     let (lineup_team1, lineup_team2) = crate::lineup::get_lineup(conn, id).unwrap_or_default();
-    Ok(Some(Session { id, started_at, duration_s, team1, team2, lineup_team1, lineup_team2, tournament_id, tournament_name }))
+    Ok(Some(Session { id, started_at, duration_s, team1, team2, lineup_team1, lineup_team2, match_count, tournament_id, tournament_name }))
 }
 
 pub fn list_sessions(conn: &rusqlite::Connection) -> Result<Vec<Session>> {
     let mut stmt = conn.prepare(
-        "SELECT s.id, s.started_at, s.duration_s, s.tournament_id, c.name
+        "SELECT s.id, s.started_at, s.duration_s, s.tournament_id, c.name,
+                (SELECT COUNT(*) FROM matches m WHERE m.session_id = s.id)
          FROM sessions s LEFT JOIN competitions c ON c.id = s.tournament_id
          ORDER BY s.id DESC",
     )?;
@@ -261,14 +266,15 @@ pub fn list_sessions(conn: &rusqlite::Connection) -> Result<Vec<Session>> {
             dur,
             row.get::<_, Option<i64>>(3)?,
             row.get::<_, Option<String>>(4)?,
+            row.get::<_, i64>(5)?,
         ))
     })?.collect::<Result<Vec<_>>>()?;
 
     let mut out = Vec::new();
-    for (id, started_at, duration_s, tournament_id, tournament_name) in metas {
+    for (id, started_at, duration_s, tournament_id, tournament_name, match_count) in metas {
         let (team1, team2) = db::get_session_teams(conn, id).unwrap_or_default();
         let (lineup_team1, lineup_team2) = crate::lineup::get_lineup(conn, id).unwrap_or_default();
-        out.push(Session { id, started_at, duration_s, team1, team2, lineup_team1, lineup_team2, tournament_id, tournament_name });
+        out.push(Session { id, started_at, duration_s, team1, team2, lineup_team1, lineup_team2, match_count, tournament_id, tournament_name });
     }
     Ok(out)
 }
@@ -1115,6 +1121,22 @@ mod match_team_tests {
 
         let m = get_matches_for_session(&conn, sid).unwrap().pop().unwrap();
         assert_eq!((names(&m.team1), names(&m.team2)), (s(&["A", "C"]), s(&["B", "D"])));
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn sessions_report_their_match_count() {
+        let (path, mut conn) = crate::db::open_temp("session_match_count");
+        let busy = insert_session(&mut conn, "2026-11-30 10:00:00", None, &s(&["A"]), &s(&["B"]), None).unwrap();
+        let idle = insert_session(&mut conn, "2026-11-30 11:00:00", None, &s(&["A"]), &s(&["B"]), None).unwrap();
+        for _ in 0..3 {
+            insert_match(&conn, busy, &[], &[], Some(10), Some(5), Some(1)).unwrap();
+        }
+        assert_eq!(get_session(&conn, busy).unwrap().unwrap().match_count, 3);
+        let all = list_sessions(&conn).unwrap();
+        let count = |id: i64| all.iter().find(|x| x.id == id).unwrap().match_count;
+        assert_eq!((count(busy), count(idle)), (3, 0));
         drop(conn);
         let _ = std::fs::remove_file(path);
     }

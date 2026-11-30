@@ -797,6 +797,7 @@
                 <div class="session-meta">
                     <span>📅 ${started}</span>
                     <span>⏱️ ${duration}</span>
+                    <span>${session.match_count} ${session.match_count === 1 ? 'match' : 'matches'}</span>
                     ${session.tournament_name ? `<span>🏆 ${this.esc(session.tournament_name)}</span>` : ''}
                 </div>
                 <div class="player-list">
