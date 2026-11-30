@@ -46,8 +46,12 @@ pub struct Session {
     pub id: i64,
     pub started_at: String,
     pub duration_s: Option<i64>,
+    /// Starting teams (as the session was created).
     pub team1: Vec<Player>,
     pub team2: Vec<Player>,
+    /// Current lineup (who is on which side right now).
+    pub lineup_team1: Vec<Player>,
+    pub lineup_team2: Vec<Player>,
     /// Tournament this session is attached to, if any.
     pub tournament_id: Option<i64>,
     pub tournament_name: Option<String>,
@@ -250,7 +254,8 @@ pub fn get_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Optio
 
     let (team1, team2) = db::get_session_teams(conn, id).unwrap_or_default();
 
-    Ok(Some(Session { id, started_at, duration_s, team1, team2, tournament_id, tournament_name }))
+    let (lineup_team1, lineup_team2) = crate::lineup::get_lineup(conn, id).unwrap_or_default();
+    Ok(Some(Session { id, started_at, duration_s, team1, team2, lineup_team1, lineup_team2, tournament_id, tournament_name }))
 }
 
 pub fn list_sessions(conn: &rusqlite::Connection) -> Result<Vec<Session>> {
@@ -273,7 +278,8 @@ pub fn list_sessions(conn: &rusqlite::Connection) -> Result<Vec<Session>> {
     let mut out = Vec::new();
     for (id, started_at, duration_s, tournament_id, tournament_name) in metas {
         let (team1, team2) = db::get_session_teams(conn, id).unwrap_or_default();
-        out.push(Session { id, started_at, duration_s, team1, team2, tournament_id, tournament_name });
+        let (lineup_team1, lineup_team2) = crate::lineup::get_lineup(conn, id).unwrap_or_default();
+        out.push(Session { id, started_at, duration_s, team1, team2, lineup_team1, lineup_team2, tournament_id, tournament_name });
     }
     Ok(out)
 }

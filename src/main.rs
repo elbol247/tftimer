@@ -71,6 +71,7 @@ async fn main() -> std::io::Result<()> {
             .route("/competitions/{id}", web::patch().to(competition_handlers::update_competition))
             .route("/competitions/{id}", web::delete().to(competition_handlers::delete_competition))
             .route("/sessions/{id}/tournament", web::put().to(competition_handlers::set_session_tournament))
+            .route("/sessions/{id}/lineup", web::put().to(handlers::set_session_lineup))
     })
     .bind((host, port))?
     .run()

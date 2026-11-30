@@ -171,6 +171,10 @@ pub(crate) fn session_view(s: &Session) -> SessionView {
         duration: fmt_duration(s.duration_s),
         team1: s.team1.iter().map(player_view).collect(),
         team2: s.team2.iter().map(player_view).collect(),
+        lineup: LineupView {
+            team1: s.lineup_team1.iter().map(player_view).collect(),
+            team2: s.lineup_team2.iter().map(player_view).collect(),
+        },
         tournament_id: s.tournament_id,
         tournament_name: s.tournament_name.clone(),
     }
@@ -301,13 +305,32 @@ pub struct SessionView {
     pub started_at: String,
     pub duration_s: Option<i64>,
     pub duration: String,
+    /// Starting teams (as the session was created).
     pub team1: Vec<Player>,
     pub team2: Vec<Player>,
+    /// Current lineup: who is on which side right now. New matches with no
+    /// teams use it.
+    pub lineup: LineupView,
     /// Tournament this session belongs to (omitted when untagged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tournament_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tournament_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct LineupView {
+    pub team1: Vec<Player>,
+    pub team2: Vec<Player>,
+}
+
+/// Request body for `PUT /sessions/{id}/lineup`. Both teams are required.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SetLineup {
+    /// Team 1 player names (at least one).
+    pub team1: Vec<String>,
+    /// Team 2 player names (at least one).
+    pub team2: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -796,6 +819,61 @@ fn check_match_in_session(conn: &Connection, session_id: i64, match_id: i64) -> 
     }
 }
 
+/// Validate a lineup: both teams non-empty, plus the match-team rules
+/// (valid names, nobody on both sides or listed twice).
+fn validate_lineup(team1: &[String], team2: &[String]) -> Result<(), HttpResponse> {
+    for (label, team) in [("team1", team1), ("team2", team2)] {
+        if team.is_empty() {
+            return Err(HttpResponse::BadRequest().json(serde_json::json!({
+                "error": format!("Provide at least one player in {label}.")
+            })));
+        }
+    }
+    validate_match_input(team1, team2, &None, None)
+}
+
+#[utoipa::path(
+    put,
+    path = "/sessions/{id}/lineup",
+    params(("id" = i64, Path, description = "Session id")),
+    request_body = SetLineup,
+    responses(
+        (status = 200, description = "Session with its new lineup", body = SessionView),
+        (status = 400, description = "Bad request (invalid input)", body = ErrorResponse),
+        (status = 404, description = "Session not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn set_session_lineup(path: web::Path<i64>, data: web::Json<SetLineup>) -> impl Responder {
+    let session_id = path.into_inner();
+    let body = data.into_inner();
+    if let Err(e) = validate_lineup(&body.team1, &body.team2) {
+        return e;
+    }
+    let mut conn = match connect() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
+    match crate::db::session_exists(&conn, session_id) {
+        Ok(true) => {}
+        Ok(false) => return not_found(format!("Session #{session_id} does not exist.")),
+        Err(e) => return server_error("Failed to look up session", e),
+    }
+    // No Elo impact: the lineup is only the default for future matches.
+    let result = conn.transaction().and_then(|tx| {
+        crate::lineup::set_lineup(&tx, session_id, &body.team1, &body.team2)?;
+        tx.commit()
+    });
+    if let Err(e) = result {
+        return server_error("Failed to save lineup", e);
+    }
+    match crate::models::get_session(&conn, session_id) {
+        Ok(Some(sess)) => HttpResponse::Ok().json(session_view(&sess)),
+        Ok(None) => not_found(format!("Session #{session_id} does not exist.")),
+        Err(e) => server_error("Lineup saved but session could not be reloaded", e),
+    }
+}
+
 /// Validate a create/update match request: player names, no player on both
 /// teams (or listed twice), non-negative scores, and winner ∈ {1, 2}.
 fn validate_match_input(
@@ -1215,6 +1293,7 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
         crate::competition_handlers::update_competition,
         crate::competition_handlers::delete_competition,
         crate::competition_handlers::set_session_tournament,
+        set_session_lineup,
     ),
     components(schemas(
         CreateSession, UpdateSession, CreateMatch, UpdateMatch, MatchScore, Player,
@@ -1228,6 +1307,7 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
         crate::competition_handlers::CreateCompetition,
         crate::competition_handlers::UpdateCompetition,
         crate::competition_handlers::SetSessionTournament,
+        LineupView, SetLineup,
     )),
     info(
         title = "tftimer API",
@@ -1743,5 +1823,61 @@ mod test_validate_player_name {
         let name_50 = "a".repeat(50);
         let result = validate_player_name(&name_50);
         assert!(result.is_ok());
+    }
+}
+
+#[cfg(test)]
+mod test_lineup {
+    use super::*;
+    use actix_web::http::StatusCode;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn p(id: i64, name: &str) -> Player {
+        Player { id, name: name.into() }
+    }
+
+    #[test]
+    fn validate_lineup_rejects_empty_team() {
+        assert_eq!(validate_lineup(&[], &s(&["B"])).unwrap_err().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(validate_lineup(&s(&["A"]), &[]).unwrap_err().status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn validate_lineup_rejects_player_on_both_sides() {
+        let err = validate_lineup(&s(&["Alice"]), &s(&["alice"])).unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn validate_lineup_accepts_valid() {
+        assert!(validate_lineup(&s(&["A", "B"]), &s(&["C"])).is_ok());
+    }
+
+    #[test]
+    fn set_lineup_requires_both_fields() {
+        assert!(serde_json::from_str::<SetLineup>(r#"{"team1":["A"]}"#).is_err());
+        assert!(serde_json::from_str::<SetLineup>(r#"{"team1":["A"],"team2":["B"]}"#).is_ok());
+    }
+
+    #[test]
+    fn session_view_includes_lineup() {
+        let sess = Session {
+            id: 1,
+            started_at: "2026-11-30 10:00:00".into(),
+            duration_s: None,
+            team1: vec![p(1, "A"), p(2, "B")],
+            team2: vec![p(3, "C"), p(4, "D")],
+            lineup_team1: vec![p(1, "A"), p(3, "C")],
+            lineup_team2: vec![p(2, "B"), p(4, "D")],
+            tournament_id: None,
+            tournament_name: None,
+        };
+        let v = serde_json::to_value(session_view(&sess)).unwrap();
+        assert_eq!(v["team1"][1]["name"], "B");
+        assert_eq!(v["lineup"]["team1"][1]["name"], "C");
+        assert_eq!(v["lineup"]["team2"][0]["name"], "B");
     }
 }
