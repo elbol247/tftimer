@@ -111,6 +111,12 @@
             border-radius: 16px;
             font-size: 14px;
         }
+        .team-picker { display: flex; gap: 12px; }
+        .team-picker-col { flex: 1; min-height: 60px; padding: 10px; border-radius: 6px; border: 1px dashed #ccc; }
+        .team-picker-col.t1 { background: #e3f2fd; }
+        .team-picker-col.t2 { background: #ffebee; }
+        .team-picker-col .player-chip { display: inline-block; margin: 0 6px 6px 0; cursor: pointer; user-select: none; background: #fff; border: 1px solid #ccc; }
+        .team-picker-col .player-chip:hover { border-color: #666; }
         .session-list {
             display: grid;
             grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
@@ -788,8 +794,9 @@
         renderSessionCard(session) {
             const started = new Date(session.started_at).toLocaleString();
             const duration = session.duration || 'Ongoing';
-            const team1Str = session.team1.map(p => p.name).join(', ');
-            const team2Str = session.team2.map(p => p.name).join(', ');
+            const lineup = this.lineupOf(session);
+            const team1Str = this.teamNames(lineup.team1);
+            const team2Str = this.teamNames(lineup.team2);
             
             return `<div class="session-card" onclick="app.showSessionDetail(${session.id})">
                 <h3>Session #${session.id}</h3>
@@ -832,9 +839,7 @@
             
             const started = new Date(session.started_at).toLocaleString();
             const duration = session.duration || 'Ongoing';
-            const team1Str = session.team1.map(p => p.name).join(', ');
-            const team2Str = session.team2.map(p => p.name).join(', ');
-            
+
             // Set matches count in tab
             const matchesCount = session.matches ? session.matches.length : 0;
             document.getElementById('matches-count').textContent = matchesCount;
@@ -855,21 +860,6 @@
                 console.error('Failed to load match ratings:', err);
             }
 
-            // Fetch current global Elo ratings for win prediction when no matches exist
-            let globalRatingsMap = {};
-            try {
-                const globalRatingsRes = await fetch('/elo/ratings');
-                if (globalRatingsRes.ok) {
-                    const globalRatings = await globalRatingsRes.json();
-                    // Build a player_id -> rating map
-                    globalRatingsMap = Object.fromEntries(
-                        globalRatings.ratings.map(r => [r.player.id, r.rating])
-                    );
-                }
-            } catch (err) {
-                console.error('Failed to load global ratings:', err);
-            }
-
             // Build a player_id -> rating lookup for each match so ratings can be
             // shown inline in the match cards.
             const getMatchRatings = (matchId) => {
@@ -880,79 +870,9 @@
                 return map;
             };
 
-            // Calculate win prediction for the overview
-            // Use last match players if available, otherwise use default session players
-            const team1Players = session.matches && session.matches.length > 0 
-                ? session.matches[session.matches.length - 1].team1 
-                : session.team1;
-            const team2Players = session.matches && session.matches.length > 0 
-                ? session.matches[session.matches.length - 1].team2 
-                : session.team2;
-
-            // Calculate team average ratings for win prediction
-            const playerRatings = {};
-            const allRatings = session.matches ? session.matches.map(m => getMatchRatings(m.id)) : [];
-            allRatings.forEach(ratingsMap => {
-                Object.entries(ratingsMap).forEach(([pid, rating]) => {
-                    playerRatings[pid] = rating;
-                });
-            });
-
-            const getLatestRating = (player) => {
-                // First check if we have a rating from the current session matches
-                const r = playerRatings[player.id];
-                if (r && r.rating !== undefined && r.rating !== null) {
-                    return Number(r.rating);
-                }
-                // Fall back to global rating
-                const globalRating = globalRatingsMap[player.id];
-                if (globalRating !== undefined) {
-                    return globalRating;
-                }
-                return null;
-            };
-
-            const calcTeamAvg = (players) => {
-                const ratings = players.map(getLatestRating).filter(r => r !== null);
-                if (ratings.length === 0) return null;
-                return ratings.reduce((a, b) => a + b, 0) / ratings.length;
-            };
-
-            const t1Avg = calcTeamAvg(team1Players);
-            const t2Avg = calcTeamAvg(team2Players);
-
-            let winPredictionHtml = '';
-            if (t1Avg !== null && t2Avg !== null) {
-                const diff = t1Avg - t2Avg;
-                const winProb = 100 / (1 + Math.pow(10, -diff / 400));
-                const t1Color = winProb > 50 ? '#2e7d32' : '#c62828';
-                const t2Color = winProb > 50 ? '#c62828' : '#2e7d32';
-                const t1Fav = winProb > 50 ? ' favorite' : '';
-                const t2Fav = winProb > 50 ? ' underdog' : '';
-                winPredictionHtml = `
-                    <div style="margin: 15px 0; padding: 12px; background: #f5f5f5; border-radius: 6px; border: 1px solid #e0e0e0;">
-                        <div style="font-size: 12px; color: #666; margin-bottom: 8px; font-weight: 500;">🎯 Current Win Prediction</div>
-                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
-                            <div style="flex: 1; text-align: center;">
-                                <div style="font-size: 12px; color: #888; margin-bottom: 4px;">Team 1${t1Fav}</div>
-                                <div style="font-size: 28px; font-weight: bold; color: ${t1Color};">${winProb.toFixed(0)}%</div>
-                            </div>
-                            <div style="font-size: 14px; color: #999;">vs</div>
-                            <div style="flex: 1; text-align: center;">
-                                <div style="font-size: 12px; color: #888; margin-bottom: 4px;">Team 2${t2Fav}</div>
-                                <div style="font-size: 28px; font-weight: bold; color: ${t2Color};">${(100 - winProb).toFixed(0)}%</div>
-                            </div>
-                        </div>
-                        <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #e0e0e0; font-size: 11px; color: #888; text-align: center;">
-                            Based on latest Elo ratings
-                        </div>
-                    </div>
-                `;
-            }
-            
             // Overview tab content
             const overviewHtml = `
-                ${winPredictionHtml}
+                <div id="lineup-block">${this.renderLineupBlock(session)}</div>
                 <div class="session-meta">
                     <span>📅 Started: ${started}</span>
                     <span>⏱️ Duration: ${duration}</span>${avgMatchHtml}
@@ -962,14 +882,6 @@
                     <select id="session-detail-tournament" onchange="app.setSessionTournament(${id}, this.value)">
                         ${this.tournamentOptions(session.tournament_id)}
                     </select>
-                </div>
-                <div style="margin: 15px 0; padding: 15px; background: #f8f9fa; border-radius: 6px;">
-                    <div style="margin-bottom: 10px;">
-                        <strong>Team 1:</strong> ${team1Str}
-                    </div>
-                    <div>
-                        <strong>Team 2:</strong> ${team2Str}
-                    </div>
                 </div>
                 <div style="padding: 10px; background: #fff3cd; border-radius: 6px; border: 1px solid #ffeeba; color: #856404;">
                     <strong>💡 Tip:</strong> Click the "Matches" tab above to view individual matches.
@@ -1001,6 +913,9 @@
                 <div id="matches-content" class="hidden">${matchesHtml}</div>
             `;
             
+            // Current session (lineup editing, match form) and its matches
+            this.currentSession = session;
+            this.loadLineupPrediction(session);
             // Store matches for editing/deleting
             this.currentSessionMatches = session.matches || [];
             
@@ -2061,6 +1976,152 @@
             `;
         },
         
+        // ------------------------------------------------ current lineup
+
+        lineupOf(session) {
+            return session.lineup || { team1: session.team1, team2: session.team2 };
+        },
+
+        teamNames(players) {
+            return players.map(p => this.esc(p.name)).join(', ');
+        },
+
+        renderLineupBlock(session) {
+            const lineup = this.lineupOf(session);
+            const ids = team => team.map(p => p.id).sort((a, b) => a - b).join(',');
+            const changed = ids(lineup.team1) !== ids(session.team1) || ids(lineup.team2) !== ids(session.team2);
+            const startedAs = changed
+                ? `<div style="margin-top: 8px; font-size: 12px; color: #888;">Started as: ${this.teamNames(session.team1)} vs ${this.teamNames(session.team2)}</div>`
+                : '';
+            return `
+                <div style="margin: 15px 0; padding: 15px; background: #f8f9fa; border-radius: 6px; border: 1px solid #e0e0e0;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                        <strong>Current lineup</strong>
+                        <button type="button" onclick="app.startLineupEdit()">Change teams</button>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+                        <div style="flex: 1; text-align: center;">
+                            <div style="font-size: 12px; color: #888;">Team 1</div>
+                            <div style="font-weight: 500;">${this.teamNames(lineup.team1)}</div>
+                            <div id="lineup-prob-1" style="font-size: 28px; font-weight: bold;"></div>
+                        </div>
+                        <div style="font-size: 14px; color: #999;">vs</div>
+                        <div style="flex: 1; text-align: center;">
+                            <div style="font-size: 12px; color: #888;">Team 2</div>
+                            <div style="font-weight: 500;">${this.teamNames(lineup.team2)}</div>
+                            <div id="lineup-prob-2" style="font-size: 28px; font-weight: bold;"></div>
+                        </div>
+                    </div>
+                    ${startedAs}
+                </div>`;
+        },
+
+        // Win prediction for the current lineup, from the server's Elo.
+        async loadLineupPrediction(session) {
+            const lineup = this.lineupOf(session);
+            try {
+                const res = await fetch('/elo/predict', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ team1: lineup.team1.map(p => p.id), team2: lineup.team2.map(p => p.id) })
+                });
+                if (!res.ok) return;
+                const pred = await res.json();
+                const p1 = Math.round(pred.team1_win_prob * 100);
+                const el1 = document.getElementById('lineup-prob-1');
+                const el2 = document.getElementById('lineup-prob-2');
+                if (!el1 || !el2) return;
+                el1.textContent = `${p1}%`;
+                el2.textContent = `${100 - p1}%`;
+                el1.style.color = p1 >= 50 ? '#2e7d32' : '#c62828';
+                el2.style.color = p1 >= 50 ? '#c62828' : '#2e7d32';
+            } catch (err) {
+                console.error('Failed to load prediction:', err);
+            }
+        },
+
+        startLineupEdit() {
+            const lineup = this.lineupOf(this.currentSession);
+            document.getElementById('lineup-block').innerHTML = `
+                <div style="margin: 15px 0; padding: 15px; background: #f8f9fa; border-radius: 6px; border: 1px solid #e0e0e0;">
+                    <div style="margin-bottom: 10px;"><strong>Change teams</strong> <span style="font-size: 12px; color: #888;">— click a player to move them to the other side</span></div>
+                    <div id="lineup-error" class="error hidden" style="margin-bottom: 10px;"></div>
+                    <div id="lineup-picker"></div>
+                    <div style="margin-top: 10px; display: flex; gap: 8px;">
+                        <button type="button" class="primary" data-picker-save="lineup-picker" onclick="app.saveLineup()">Save</button>
+                        <button type="button" onclick="app.cancelLineupEdit()">Cancel</button>
+                    </div>
+                </div>`;
+            this.renderTeamPicker('lineup-picker', lineup.team1, lineup.team2);
+        },
+
+        cancelLineupEdit() {
+            document.getElementById('lineup-block').innerHTML = this.renderLineupBlock(this.currentSession);
+            this.loadLineupPrediction(this.currentSession);
+        },
+
+        async saveLineup() {
+            const teams = this.readTeamPicker('lineup-picker');
+            if (teams.team1.length === 0 || teams.team2.length === 0) return;
+            const id = this.currentSession.id;
+            try {
+                const res = await fetch(`/sessions/${id}/lineup`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(teams)
+                });
+                if (!res.ok) {
+                    const err = await res.json().catch(() => ({}));
+                    this.showError('lineup-error', err.error || 'Failed to save lineup');
+                    return;
+                }
+            } catch (err) {
+                this.showError('lineup-error', 'Failed to save lineup');
+                return;
+            }
+            await this.loadSessions();
+            await this.showSessionDetail(id);
+        },
+
+        // Two-column team editor: click a chip to move it to the other team.
+        // State lives in this.pickers[containerId]; read it with readTeamPicker.
+        renderTeamPicker(containerId, team1Players, team2Players) {
+            this.pickers = this.pickers || {};
+            this.pickers[containerId] = {
+                team1: team1Players.map(p => p.name),
+                team2: team2Players.map(p => p.name)
+            };
+            this.drawTeamPicker(containerId);
+        },
+
+        drawTeamPicker(containerId) {
+            const state = this.pickers[containerId];
+            const col = (team, cls, label) => `
+                <div class="team-picker-col ${cls}">
+                    <div style="font-size: 12px; color: #666; margin-bottom: 6px;">${label}</div>
+                    ${state[team].map((name, i) =>
+                        `<span class="player-chip" title="Move to the other team" onclick="app.movePickerPlayer('${containerId}', '${team}', ${i})">${this.esc(name)}</span>`
+                    ).join('') || '<span style="font-size: 12px; color: #c62828;">needs at least one player</span>'}
+                </div>`;
+            const el = document.getElementById(containerId);
+            if (!el) return;
+            el.innerHTML = `<div class="team-picker">${col('team1', 't1', 'Team 1')}${col('team2', 't2', 'Team 2')}</div>`;
+            const valid = state.team1.length > 0 && state.team2.length > 0;
+            document.querySelectorAll(`[data-picker-save="${containerId}"]`).forEach(btn => { btn.disabled = !valid; });
+        },
+
+        movePickerPlayer(containerId, from, index) {
+            const state = this.pickers[containerId];
+            const to = from === 'team1' ? 'team2' : 'team1';
+            state[to].push(...state[from].splice(index, 1));
+            this.drawTeamPicker(containerId);
+        },
+
+        readTeamPicker(containerId) {
+            const state = this.pickers[containerId];
+            return { team1: [...state.team1], team2: [...state.team2] };
+        },
+
         // ------------------------------------------------ seasons & tournaments
 
         esc(text) {
