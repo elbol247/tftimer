@@ -206,6 +206,12 @@
             <h2>Global Statistics</h2>
             <div class="form-row" style="margin-bottom: 0; align-items: center;">
                 <div>
+                    <label style="margin-right: 5px;">Competition:</label>
+                    <select id="global-competition" class="competition-picker" onchange="app.loadGlobalStats()">
+                        <option value="">All Time</option>
+                    </select>
+                </div>
+                <div>
                     <label style="margin-right: 5px;">Range:</label>
                     <select id="global-range" onchange="app.loadGlobalStats()">
                         <option value="">All Time</option>
@@ -228,6 +234,7 @@
         <button onclick="app.show('sessions')">Sessions</button>
         <button onclick="app.show('stats')">Stats</button>
         <button onclick="app.show('daily')">Daily</button>
+        <button onclick="app.show('competitions')">Seasons &amp; Tournaments</button>
     </div>
 
     <!-- Create Session with Player List -->
@@ -252,6 +259,14 @@
                 <div>
                     <label>Duration (optional)</label>
                     <input type="text" id="duration-input" placeholder="e.g., 45m, 1h30m, 90">
+                </div>
+            </div>
+            <div class="form-row">
+                <div>
+                    <label>Tournament (optional)</label>
+                    <select id="session-tournament">
+                        <option value="">None</option>
+                    </select>
                 </div>
             </div>
             <div class="form-row">
@@ -363,6 +378,12 @@
                 <h2>Player Statistics</h2>
                 <div class="form-row">
                     <div>
+                        <label>Competition</label>
+                        <select id="stats-competition" class="competition-picker">
+                            <option value="">All Time</option>
+                        </select>
+                    </div>
+                    <div>
                         <label>Range</label>
                         <select id="stats-range">
                             <option value="">All Time</option>
@@ -390,6 +411,12 @@
             <div id="stats-team-content" class="hidden">
                 <h2>Team Statistics</h2>
                 <div class="form-row">
+                    <div>
+                        <label>Competition</label>
+                        <select id="team-stats-competition" class="competition-picker">
+                            <option value="">All Time</option>
+                        </select>
+                    </div>
                     <div>
                         <label>Range</label>
                         <select id="team-stats-range">
@@ -447,6 +474,41 @@
         </div>
     </div>
 
+    <!-- Seasons & Tournaments -->
+    <div id="competitions" class="hidden">
+        <div class="card">
+            <h2>Seasons &amp; Tournaments</h2>
+            <p style="color: #666; margin-top: 0;">
+                A season runs until the next season starts; sessions join it automatically by start time.
+                Tournaments only contain sessions you attach to them. Everything still counts in All Time stats.
+            </p>
+            <div id="competitions-error" class="error hidden"></div>
+            <form onsubmit="app.createCompetition(event, 'season')" class="form-row">
+                <div>
+                    <label>New season name</label>
+                    <input type="text" id="new-season-name" placeholder="e.g., Winter 2026" maxlength="50">
+                </div>
+                <div>
+                    <label>Starts (optional, default now)</label>
+                    <input type="date" id="new-season-start">
+                </div>
+                <button type="submit" class="primary">Start Season</button>
+            </form>
+            <form onsubmit="app.createCompetition(event, 'tournament')" class="form-row">
+                <div>
+                    <label>New tournament name</label>
+                    <input type="text" id="new-tournament-name" placeholder="e.g., Xmas Cup" maxlength="50">
+                </div>
+                <div>
+                    <label>Starts (optional, default now)</label>
+                    <input type="date" id="new-tournament-start">
+                </div>
+                <button type="submit" class="primary">Create Tournament</button>
+            </form>
+            <div id="competitions-list"></div>
+        </div>
+    </div>
+
     <!-- Player Detail Modal -->
     <div id="player-modal" class="hidden" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; border-radius: 8px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); z-index: 1000; max-width: 90%; max-height: 90vh; overflow-y: auto;">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px;">
@@ -469,6 +531,7 @@
         currentView: 'create',
         sessions: [],
         currentSessionMatches: [],  // Store matches for current session modal
+        competitions: [],           // Seasons and tournaments, newest first
         
         async init() {
             // Set the initial view synchronously, BEFORE any async work. Otherwise
@@ -476,6 +539,7 @@
             // AFTER the user has already clicked a tab (e.g. Stats) and silently
             // override/hide it, making the tab appear to show nothing.
             this.show('create');
+            await this.loadCompetitions();
             await this.loadSessions();
             await this.loadPlayers();
             // Populate the always-visible global stats card on load.
@@ -502,6 +566,7 @@
                 this.loadTeamStats();
             }
             if (view === 'global') this.loadGlobalStats();
+            if (view === 'competitions') this.loadCompetitionsView();
             if (view === 'daily') {
                 // Set today's date as default
                 const today = new Date().toISOString().split('T')[0];
@@ -527,6 +592,8 @@
             
             const payload = { team1, team2 };
             if (durationInput.trim()) payload.duration = durationInput.trim();
+            const tournamentId = document.getElementById('session-tournament').value;
+            if (tournamentId) payload.tournament_id = parseInt(tournamentId);
             
             try {
                 const res = await fetch('/sessions', {
@@ -546,6 +613,7 @@
                 document.getElementById('team1-input').value = '';
                 document.getElementById('team2-input').value = '';
                 document.getElementById('duration-input').value = '';
+                document.getElementById('session-tournament').value = '';
                 
                 setTimeout(() => {
                     document.getElementById('create-success').classList.add('hidden');
@@ -728,6 +796,7 @@
                 <div class="session-meta">
                     <span>📅 ${started}</span>
                     <span>⏱️ ${duration}</span>
+                    ${session.tournament_name ? `<span>🏆 ${this.esc(session.tournament_name)}</span>` : ''}
                 </div>
                 <div class="player-list">
                     <span class="player-chip" style="background: #e3f2fd;">Team 1: ${team1Str}</span>
@@ -887,6 +956,12 @@
                 <div class="session-meta">
                     <span>📅 Started: ${started}</span>
                     <span>⏱️ Duration: ${duration}</span>${avgMatchHtml}
+                </div>
+                <div class="form-row" style="align-items: center; margin: 10px 0;">
+                    <label style="margin: 0 8px 0 0;">🏆 Tournament:</label>
+                    <select id="session-detail-tournament" onchange="app.setSessionTournament(${id}, this.value)">
+                        ${this.tournamentOptions(session.tournament_id)}
+                    </select>
                 </div>
                 <div style="margin: 15px 0; padding: 15px; background: #f8f9fa; border-radius: 6px;">
                     <div style="margin-bottom: 10px;">
@@ -1562,6 +1637,8 @@
             
             let url = '/stats';
             const params = new URLSearchParams();
+            const competition = document.getElementById('stats-competition').value;
+            if (competition) params.append('competition', competition);
             if (range) params.append('range', range);
             params.append('by', sort);
             const qs = params.toString();
@@ -1587,7 +1664,7 @@
         renderStats(data) {
             document.getElementById('stats-error').classList.add('hidden');
             
-            let html = '';
+            let html = this.competitionBanner(data);
             if (data.range) {
                 html += `<p style="color: #666; margin-bottom: 15px;">Showing: ${data.range}</p>`;
             }
@@ -1648,6 +1725,8 @@
             
             let url = '/stats/teams';
             const params = new URLSearchParams();
+            const competition = document.getElementById('team-stats-competition').value;
+            if (competition) params.append('competition', competition);
             if (range) params.append('range', range);
             if (sortBy) params.append('by', sortBy);
             if (minMatches > 0) params.append('min_matches', minMatches.toString());
@@ -1676,6 +1755,7 @@
             document.getElementById('team-stats-error').classList.add('hidden');
             
             let html = '';
+            html += this.competitionBanner(data);
             if (data.range) {
                 html += `<p style="color: #666; margin-bottom: 15px;">Showing: ${data.range}</p>`;
             }
@@ -1880,8 +1960,11 @@
             
             let url = '/stats/global';
             const params = new URLSearchParams();
+            const competition = document.getElementById('global-competition').value;
+            if (competition) params.append('competition', competition);
             if (range) params.append('range', range);
-            if (range) url += '?' + params.toString();
+            const qs = params.toString();
+            if (qs) url += '?' + qs;
             
             try {
                 const res = await fetch(url);
@@ -1941,6 +2024,7 @@
             if (data.range) {
                 rangeHtml = `<p style="color: #666; margin-bottom: 15px;">Showing: ${data.range}</p>`;
             }
+            rangeHtml = this.competitionBanner(data) + rangeHtml;
             
             document.getElementById('global-stats-content').innerHTML = `
                 ${rangeHtml}
@@ -1977,6 +2061,186 @@
             `;
         },
         
+        // ------------------------------------------------ seasons & tournaments
+
+        esc(text) {
+            const div = document.createElement('div');
+            div.textContent = text == null ? '' : String(text);
+            return div.innerHTML;
+        },
+
+        competitionLabel(c) {
+            if (c.kind === 'season') return `Season: ${c.name}${c.current ? ' (current)' : ''}`;
+            return `Tournament: ${c.name} (${c.ended_at ? 'finished' : 'active'})`;
+        },
+
+        competitionBanner(data) {
+            if (!data.competition) return '';
+            return `<p style="color: #666; margin-bottom: 5px;">Showing: <strong>${this.esc(this.competitionLabel(data.competition))}</strong> — Elo here starts at 1200 for this competition only.</p>`;
+        },
+
+        async loadCompetitions() {
+            try {
+                const res = await fetch('/competitions');
+                if (!res.ok) return;
+                this.competitions = await res.json();
+                this.renderCompetitionPickers();
+            } catch (err) {
+                console.error('Failed to load competitions:', err);
+            }
+        },
+
+        // Seasons (newest first) then tournaments; value = competition id.
+        renderCompetitionPickers() {
+            const seasons = this.competitions.filter(c => c.kind === 'season');
+            const tournaments = this.competitions.filter(c => c.kind === 'tournament');
+            const options = '<option value="">All Time</option>' +
+                [...seasons, ...tournaments]
+                    .map(c => `<option value="${c.id}">${this.esc(this.competitionLabel(c))}</option>`)
+                    .join('');
+            document.querySelectorAll('.competition-picker').forEach(sel => {
+                const keep = sel.value;
+                sel.innerHTML = options;
+                if (keep && [...sel.options].some(o => o.value === keep)) sel.value = keep;
+            });
+
+            const create = document.getElementById('session-tournament');
+            const keep = create.value;
+            create.innerHTML = '<option value="">None</option>' + tournaments
+                .filter(t => !t.ended_at)
+                .map(t => `<option value="${t.id}">${this.esc(t.name)}</option>`)
+                .join('');
+            if (keep && [...create.options].some(o => o.value === keep)) create.value = keep;
+        },
+
+        // Options for the session modal: active tournaments first, then finished.
+        tournamentOptions(selectedId) {
+            const tournaments = this.competitions.filter(c => c.kind === 'tournament');
+            const ordered = [...tournaments.filter(t => !t.ended_at), ...tournaments.filter(t => t.ended_at)];
+            return `<option value="" ${selectedId ? '' : 'selected'}>None</option>` + ordered
+                .map(t => `<option value="${t.id}" ${t.id === selectedId ? 'selected' : ''}>${this.esc(t.name)}${t.ended_at ? ' (finished)' : ''}</option>`)
+                .join('');
+        },
+
+        async setSessionTournament(sessionId, tournamentId) {
+            try {
+                const res = await fetch(`/sessions/${sessionId}/tournament`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ tournament_id: tournamentId ? parseInt(tournamentId) : null })
+                });
+                if (!res.ok) {
+                    const err = await res.json();
+                    alert(err.error || 'Failed to change tournament');
+                }
+            } catch (err) {
+                alert(err.message);
+            }
+            await this.showSessionDetail(sessionId);
+            await this.loadSessions();
+        },
+
+        async loadCompetitionsView() {
+            await this.loadCompetitions();
+            const container = document.getElementById('competitions-list');
+            if (this.competitions.length === 0) {
+                container.innerHTML = '<p style="color: #666;">No seasons or tournaments yet.</p>';
+                return;
+            }
+            const row = c => {
+                const status = c.kind === 'season'
+                    ? (c.current ? '<strong style="color: #28a745;">current</strong>' : (c.ends_at ? `ended ${c.ends_at.slice(0, 10)}` : 'upcoming'))
+                    : (c.ended_at ? `finished ${c.ended_at.slice(0, 10)}` : '<strong style="color: #28a745;">active</strong>');
+                const finish = c.kind === 'tournament'
+                    ? `<button class="secondary" onclick="app.updateCompetition(${c.id}, { ended_at: ${c.ended_at ? 'null' : "'now'"} })">${c.ended_at ? 'Reopen' : 'Finish'}</button>`
+                    : '';
+                return `<tr>
+                    <td>${c.kind === 'season' ? 'Season' : 'Tournament'}</td>
+                    <td style="font-weight: 500;">${this.esc(c.name)}</td>
+                    <td>${c.starts_at.slice(0, 10)}</td>
+                    <td>${status}</td>
+                    <td style="white-space: nowrap;">
+                        <button class="secondary" onclick="app.renameCompetition(${c.id})">Rename</button>
+                        ${finish}
+                        <button class="danger" onclick="app.deleteCompetition(${c.id})">Delete</button>
+                    </td>
+                </tr>`;
+            };
+            container.innerHTML = `<table class="player-stats-table">
+                <thead><tr><th>Type</th><th>Name</th><th>Starts</th><th>Status</th><th></th></tr></thead>
+                <tbody>${this.competitions.map(row).join('')}</tbody>
+            </table>`;
+        },
+
+        async createCompetition(e, kind) {
+            e.preventDefault();
+            document.getElementById('competitions-error').classList.add('hidden');
+            const name = document.getElementById(`new-${kind}-name`).value.trim();
+            const start = document.getElementById(`new-${kind}-start`).value;
+            if (!name) {
+                this.showError('competitions-error', 'Please enter a name.');
+                return;
+            }
+            const payload = { kind, name };
+            if (start) payload.starts_at = start;
+            const res = await fetch('/competitions', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            if (!res.ok) {
+                const err = await res.json();
+                this.showError('competitions-error', err.error || 'Failed to create');
+                return;
+            }
+            document.getElementById(`new-${kind}-name`).value = '';
+            document.getElementById(`new-${kind}-start`).value = '';
+            await this.loadCompetitionsView();
+        },
+
+        // `{ ended_at: 'now' }` finishes a tournament at the current local time.
+        async updateCompetition(id, patch) {
+            document.getElementById('competitions-error').classList.add('hidden');
+            if (patch.ended_at === 'now') {
+                const d = new Date();
+                const pad = n => String(n).padStart(2, '0');
+                patch.ended_at = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+            }
+            const res = await fetch(`/competitions/${id}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(patch)
+            });
+            if (!res.ok) {
+                const err = await res.json();
+                this.showError('competitions-error', err.error || 'Failed to update');
+                return;
+            }
+            await this.loadCompetitionsView();
+        },
+
+        async renameCompetition(id) {
+            const c = this.competitions.find(x => x.id === id);
+            const name = prompt('New name:', c ? c.name : '');
+            if (name === null || !name.trim()) return;
+            await this.updateCompetition(id, { name: name.trim() });
+        },
+
+        async deleteCompetition(id) {
+            const c = this.competitions.find(x => x.id === id);
+            const what = c && c.kind === 'tournament'
+                ? 'Its sessions will be detached from it (they stay in their season and All Time).'
+                : 'Its sessions will fall into the previous season.';
+            if (!confirm(`Delete "${c ? c.name : id}"? ${what}`)) return;
+            const res = await fetch(`/competitions/${id}`, { method: 'DELETE' });
+            if (!res.ok) {
+                const err = await res.json();
+                this.showError('competitions-error', err.error || 'Failed to delete');
+                return;
+            }
+            await this.loadCompetitionsView();
+        },
+
         showError(id, msg) {
             const el = document.getElementById(id);
             if (el && msg) {
