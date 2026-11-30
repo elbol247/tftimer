@@ -312,6 +312,7 @@ mod tests {
     fn migration_is_idempotent() {
         let (path, conn) = db::open_temp("comp_migr");
         drop(conn);
+        db::migrate(path.to_str().unwrap()).unwrap();
         let conn = db::open(path.to_str().unwrap()).unwrap();
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'tournament_id'", [], |r| r.get(0))

@@ -204,6 +204,8 @@ mod tests {
         let writer = Connection::open(&path).unwrap();
         writer.execute_batch("BEGIN IMMEDIATE").unwrap();
         let started = std::time::Instant::now();
+        let migrated = db::migrate(path.to_str().unwrap());
+        assert!(migrated.is_ok(), "migrate failed while another connection holds a write lock: {:?}", migrated.err());
         let reader = db::open(path.to_str().unwrap());
         assert!(reader.is_ok(), "open failed while another connection holds a write lock: {:?}", reader.err());
         assert!(started.elapsed() < std::time::Duration::from_secs(1));

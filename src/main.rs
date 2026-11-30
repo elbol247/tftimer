@@ -162,6 +162,14 @@ mod test_db {
                 [t], |r| r.get(0)).unwrap();
             assert_eq!(n, 1, "missing table {t}");
         }
+        conn.execute("INSERT INTO players (name) VALUES ('Keep')", []).unwrap();
+        drop(conn);
+        // Restart path: migrating an already-migrated DB succeeds and keeps data.
+        db::migrate(p).unwrap();
+        let conn = db::open(p).unwrap();
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM players WHERE name = 'Keep'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
         drop(conn);
         let _ = std::fs::remove_file(path);
     }
