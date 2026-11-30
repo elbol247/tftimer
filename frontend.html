@@ -607,6 +607,7 @@
                     this.showError('create-error', err.error || 'Failed to create session');
                     return;
                 }
+                const created = await res.json();
                 
                 document.getElementById('create-success').textContent = 'Session created successfully!';
                 document.getElementById('create-success').classList.remove('hidden');
@@ -623,6 +624,9 @@
                 
                 // Refresh stats since a new session was added
                 await this.loadGlobalStats();
+
+                // Jump straight into the new session.
+                await this.showSessionDetail(created.id);
             } catch (err) {
                 this.showError('create-error', err.message);
             }
