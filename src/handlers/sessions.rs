@@ -1,0 +1,328 @@
+use super::*;
+use super::matches::validate_lineup;
+
+/// Parse "1h30m" / "45m" / "90" (minutes) / "3600s" into seconds.
+fn parse_duration(arg: &str) -> Option<i64> {
+    let s = arg.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let mut total: i64 = 0;
+    let mut num = String::new();
+    for ch in s.chars() {
+        let unit = match ch {
+            c if c.is_ascii_digit() => {
+                num.push(c);
+                continue;
+            }
+            'h' | 'H' => 3600,
+            'm' | 'M' => 60,
+            's' | 'S' => 1,
+            _ => return None,
+        };
+        let v: i64 = num.parse().ok()?;
+        total = total.checked_add(v.checked_mul(unit)?)?;
+        num.clear();
+    }
+    // trailing number = minutes by default (common for football sessions)
+    if !num.is_empty() {
+        let v: i64 = num.parse().ok()?;
+        total = total.checked_add(v.checked_mul(60)?)?;
+    }
+    if total <= 0 {
+        None
+    } else {
+        Some(total)
+    }
+}
+
+/// Compute a session's duration as `now - started_at`, floored to whole minutes.
+///
+/// Used when a `PATCH /sessions/{id}` request omits the duration: the server
+/// (which owns the authoritative start timestamp and clock) derives the
+/// elapsed time instead of trusting the client.
+fn compute_elapsed_duration(conn: &Connection, session_id: i64) -> Result<i64, ApiError> {
+    let session = get_session_model(conn, session_id)
+        .ctx("Failed to load session")?
+        .ok_or_else(|| ApiError::NotFound(format!("Session #{session_id} does not exist.")))?;
+
+    let naive = NaiveDateTime::parse_from_str(&session.started_at, "%Y-%m-%d %H:%M:%S").map_err(|e| {
+        ApiError::Internal(format!("Could not parse started_at '{}': {e}", session.started_at))
+    })?;
+    let started = Local.from_local_datetime(&naive).single().ok_or_else(|| {
+        ApiError::Internal(format!("Ambiguous local time for started_at '{}'.", session.started_at))
+    })?;
+
+    let elapsed_secs = (Local::now() - started).num_seconds();
+    if elapsed_secs <= 0 {
+        return Err(ApiError::BadRequest(
+            "Session has not started yet (started_at is in the future), so its duration cannot be computed.".into(),
+        ));
+    }
+
+    // Floor to whole minutes and return as seconds (a multiple of 60).
+    Ok((elapsed_secs / 60) * 60)
+}
+
+
+#[utoipa::path(
+    post,
+    path = "/sessions",
+    request_body = CreateSession,
+    responses(
+        (status = 201, description = "Created", body = CreateSessionResponse),
+        (status = 400, description = "Bad request (invalid input)", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn create_session(data: web::Json<CreateSession>) -> Result<HttpResponse, ApiError> {
+    let body = data.into_inner();
+    // Same rules as a lineup: both teams non-empty, valid names, nobody twice.
+    validate_lineup(&body.team1, &body.team2)?;
+    let dur = match body.duration {
+        Some(ref d) => Some(parse_duration(d).ok_or_else(invalid_duration)?),
+        None => None,
+    };
+    let mut conn = connect()?;
+    let tournament_name = match body.tournament_id {
+        None => None,
+        Some(tid) => {
+            crate::competitions::check_tournament(&conn, tid, true)
+                .map_err(|e| crate::competition_handlers::competition_error(e, "tournament", tid))?;
+            crate::competitions::get(&conn, tid, &crate::competitions::now_string())
+                .ok()
+                .flatten()
+                .map(|c| c.name)
+        }
+    };
+    let started = match body.started_at {
+        Some(ref raw) => crate::competitions::normalize_timestamp(raw).ok_or_else(|| {
+            ApiError::BadRequest(format!(
+                "Invalid started_at '{raw}': use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS"
+            ))
+        })?,
+        None => Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+    };
+    let id = insert_session(&mut conn, &started, dur, &body.team1, &body.team2, body.tournament_id)
+        .ctx("Failed to insert session")?;
+    Ok(HttpResponse::Created().json(CreateSessionResponse {
+        id,
+        started_at: started,
+        duration_s: dur,
+        duration: fmt_duration(dur),
+        team1: body.team1,
+        team2: body.team2,
+        tournament_id: body.tournament_id,
+        tournament_name,
+    }))
+}
+
+fn invalid_duration() -> ApiError {
+    ApiError::BadRequest("Invalid duration. Examples: '45m', '1h30m', '90' (minutes).".into())
+}
+
+#[utoipa::path(
+    patch,
+    path = "/sessions/{id}",
+    params(("id" = i64, Path, description = "Session id")),
+    request_body = UpdateSession,
+    responses(
+        (status = 200, description = "Updated", body = UpdateSessionResponse),
+        (status = 400, description = "Bad request (invalid duration)", body = ErrorResponse),
+        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn update_session(
+    path: web::Path<i64>,
+    data: web::Json<UpdateSession>,
+) -> Result<HttpResponse, ApiError> {
+    let session_id = path.into_inner();
+    let mut conn = connect()?;
+
+    if !crate::db::session_exists(&conn, session_id).unwrap_or(false) {
+        return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
+    }
+
+    // Explicit duration wins; if omitted/empty, fall back to now - started_at.
+    let dur = match data
+        .duration
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(d) => parse_duration(d).ok_or_else(invalid_duration)?,
+        None => compute_elapsed_duration(&conn, session_id)?,
+    };
+
+    crate::models::update_session_duration(&mut conn, session_id, dur).ctx("Failed to update session")?;
+    Ok(HttpResponse::Ok().json(UpdateSessionResponse {
+        id: session_id,
+        duration_s: dur,
+        duration: fmt_duration(Some(dur)),
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/sessions",
+    responses(
+        (status = 200, description = "List of sessions", body = [SessionView]),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn list_sessions() -> Result<HttpResponse, ApiError> {
+    let conn = connect()?;
+    let sessions = models_list_sessions(&conn).ctx("Failed to list sessions")?;
+    Ok(HttpResponse::Ok().json(
+        sessions
+            .iter()
+            .map(session_view)
+            .collect::<Vec<SessionView>>(),
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/sessions/{id}",
+    params(("id" = i64, Path, description = "Session id")),
+    responses(
+        (status = 200, description = "Session", body = SessionDetail),
+        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn get_session(path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
+    let id = path.into_inner();
+    let conn = connect()?;
+    let s = get_session_model(&conn, id)
+        .ctx("Failed to get session")?
+        .ok_or_else(|| ApiError::NotFound(format!("Session #{id} not found.")))?;
+    let matches = get_matches_for_session(&conn, id).unwrap_or_default();
+    let match_count = matches.len() as i64;
+    // Average match length is derived from the session duration
+    // divided by the number of matches (individual matches don't
+    // store their own duration).
+    let avg_match_s = match (s.duration_s, match_count) {
+        (Some(dur), n) if n > 0 => dur as f64 / n as f64,
+        _ => 0.0,
+    };
+    Ok(HttpResponse::Ok().json(SessionDetail {
+        session: session_view(&s),
+        matches: matches.iter().map(match_view).collect(),
+        match_count,
+        avg_match_s: avg_match_s.round() as i64,
+        avg_match_time: fmt_duration(Some(avg_match_s.round() as i64)),
+    }))
+}
+
+
+#[utoipa::path(
+    put,
+    path = "/sessions/{id}/lineup",
+    params(("id" = i64, Path, description = "Session id")),
+    request_body = SetLineup,
+    responses(
+        (status = 200, description = "Session with its new lineup", body = SessionView),
+        (status = 400, description = "Bad request (invalid input)", body = ErrorResponse),
+        (status = 404, description = "Session not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn set_session_lineup(path: web::Path<i64>, data: web::Json<SetLineup>) -> Result<HttpResponse, ApiError> {
+    let session_id = path.into_inner();
+    let body = data.into_inner();
+    validate_lineup(&body.team1, &body.team2)?;
+    let mut conn = connect()?;
+    if !crate::db::session_exists(&conn, session_id).ctx("Failed to look up session")? {
+        return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
+    }
+    // No Elo impact: the lineup is only the default for future matches.
+    conn.transaction()
+        .and_then(|tx| {
+            crate::lineup::set_lineup(&tx, session_id, &body.team1, &body.team2)?;
+            tx.commit()
+        })
+        .ctx("Failed to save lineup")?;
+    let sess = crate::models::get_session(&conn, session_id)
+        .ctx("Lineup saved but session could not be reloaded")?
+        .ok_or_else(|| ApiError::NotFound(format!("Session #{session_id} does not exist.")))?;
+    Ok(HttpResponse::Ok().json(session_view(&sess)))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actix_web::http::StatusCode;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn p(id: i64, name: &str) -> Player {
+        Player { id, name: name.into() }
+    }
+
+    #[test]
+    fn set_lineup_requires_both_fields() {
+        assert!(serde_json::from_str::<SetLineup>(r#"{"team1":["A"]}"#).is_err());
+        assert!(serde_json::from_str::<SetLineup>(r#"{"team1":["A"],"team2":["B"]}"#).is_ok());
+    }
+
+    #[test]
+    fn parse_duration_overflow_is_none() {
+        assert_eq!(parse_duration("99999999999999999h"), None);
+        assert_eq!(parse_duration("9223372036854775807"), None);
+        assert_eq!(parse_duration("1h30m"), Some(5400));
+        assert_eq!(parse_duration("90"), Some(5400));
+    }
+
+    #[test]
+    fn started_at_normalization_for_create() {
+        use crate::competitions::normalize_timestamp;
+        assert_eq!(normalize_timestamp("2026-12-01").as_deref(), Some("2026-12-01 00:00:00"));
+        assert_eq!(normalize_timestamp("2026-12-01 18:30:00").as_deref(), Some("2026-12-01 18:30:00"));
+        assert_eq!(normalize_timestamp("garbage"), None);
+    }
+
+    #[actix_web::test]
+    async fn create_session_rejects_player_on_both_teams() {
+        // Point connect() at a throwaway file in case validation is skipped.
+        let tmp = std::env::temp_dir().join(format!("tftimer_test_create_dup_{}.db", std::process::id()));
+        // SAFETY: no other test reads or writes TFTIMER_DB.
+        unsafe { std::env::set_var("TFTIMER_DB", &tmp) };
+        let body = CreateSession {
+            team1: s(&["Alice"]),
+            team2: s(&["alice"]),
+            duration: None,
+            started_at: None,
+            tournament_id: None,
+        };
+        let req = actix_web::test::TestRequest::default().to_http_request();
+        let resp = create_session(web::Json(body)).await.respond_to(&req);
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn session_view_includes_lineup() {
+        let sess = Session {
+            id: 1,
+            started_at: "2026-11-30 10:00:00".into(),
+            duration_s: None,
+            team1: vec![p(1, "A"), p(2, "B")],
+            team2: vec![p(3, "C"), p(4, "D")],
+            lineup_team1: vec![p(1, "A"), p(3, "C")],
+            lineup_team2: vec![p(2, "B"), p(4, "D")],
+            match_count: 7,
+            tournament_id: None,
+            tournament_name: None,
+        };
+        let v = serde_json::to_value(session_view(&sess)).unwrap();
+        assert_eq!(v["team1"][1]["name"], "B");
+        assert_eq!(v["lineup"]["team1"][1]["name"], "C");
+        assert_eq!(v["lineup"]["team2"][0]["name"], "B");
+        assert_eq!(v["match_count"], 7);
+    }
+}
