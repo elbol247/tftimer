@@ -49,11 +49,23 @@ pub fn open(path: &str) -> Result<Connection> {
     // so concurrent writers are normal. Wait for a lock instead of failing
     // immediately with SQLITE_BUSY.
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    // Backfill lineups only when the table is first created: an INSERT, even
+    // one that inserts nothing, takes the write lock, and open() runs on
+    // every request.
+    let had_lineup_table: bool = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_lineup'",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
     init_schema(&conn)?;
     migrate_make_duration_nullable(&conn)?;
     migrate_add_session_players_team(&conn)?;
     migrate_add_session_tournament(&conn)?;
-    crate::lineup::backfill(&conn)?;
+    if !had_lineup_table {
+        crate::lineup::backfill(&conn)?;
+    }
     // Enforce FOREIGN KEY / ON DELETE CASCADE (SQLite leaves them off by
     // default, per connection). This MUST come after the migrations: the
     // legacy migrations rebuild tables via DROP TABLE, which with foreign

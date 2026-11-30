@@ -27,6 +27,27 @@ pub fn get_lineup(conn: &Connection, session_id: i64) -> Result<(Vec<Player>, Ve
     Ok((t1, t2))
 }
 
+/// The teams a new match is played with. A side left empty comes from the
+/// lineup's same side, minus anyone named on the given side (so nobody ends
+/// up on both). `None` if either side would have no players.
+pub fn resolve_teams(
+    lineup: &(Vec<Player>, Vec<Player>),
+    team1: &[String],
+    team2: &[String],
+) -> Option<(Vec<String>, Vec<String>)> {
+    let key = |n: &str| n.trim().to_lowercase();
+    let fill = |given: &[String], other_given: &[String], from_lineup: &[Player]| -> Vec<String> {
+        if !given.is_empty() {
+            return given.to_vec();
+        }
+        let taken: std::collections::HashSet<String> = other_given.iter().map(|n| key(n)).collect();
+        from_lineup.iter().map(|p| p.name.clone()).filter(|n| !taken.contains(&key(n))).collect()
+    };
+    let t1 = fill(team1, team2, &lineup.0);
+    let t2 = fill(team2, team1, &lineup.1);
+    (!t1.is_empty() && !t2.is_empty()).then_some((t1, t2))
+}
+
 /// Replace the session's current lineup. Unknown names become new players.
 /// Opens no transaction of its own: callers that need atomicity with other
 /// writes run it inside theirs.
@@ -36,7 +57,9 @@ pub fn set_lineup(conn: &Connection, session_id: i64, team1: &[String], team2: &
         for name in names {
             let p = get_or_create_player(conn, name)?;
             conn.execute(
-                "INSERT OR REPLACE INTO session_lineup (session_id, player_id, team) VALUES (?1, ?2, ?3)",
+                // Plain INSERT: a player on both sides fails loudly instead
+                // of being silently moved.
+                "INSERT INTO session_lineup (session_id, player_id, team) VALUES (?1, ?2, ?3)",
                 (session_id, p.id, team),
             )?;
         }
@@ -139,6 +162,54 @@ mod tests {
         let (t1, t2) = get_lineup(&conn, sid).unwrap();
         assert_eq!((names(&t1), names(&t2)), (s(&["A", "B"]), s(&["C", "D"])));
         cleanup(path, conn);
+    }
+
+    #[test]
+    fn one_sided_match_takes_other_side_from_lineup_minus_given() {
+        let (path, mut conn) = db::open_temp("lineup_one_sided");
+        let sid = models::insert_session(&mut conn, "2026-11-30 10:00:00", None, &s(&["A", "B"]), &s(&["C", "D"]), None).unwrap();
+        models::insert_match(&conn, sid, &s(&["A", "C"]), &[], Some(10), Some(5), Some(1)).unwrap();
+        assert_eq!(last_match_names(&conn, sid), (s(&["A", "C"]), s(&["D"])));
+        let (t1, t2) = get_lineup(&conn, sid).unwrap();
+        assert_eq!((names(&t1), names(&t2)), (s(&["A", "C"]), s(&["D"])));
+        cleanup(path, conn);
+    }
+
+    #[test]
+    fn one_sided_match_that_empties_other_side_is_rejected() {
+        let (path, mut conn) = db::open_temp("lineup_one_sided_empty");
+        let sid = models::insert_session(&mut conn, "2026-11-30 10:00:00", None, &s(&["A", "B"]), &s(&["C", "D"]), None).unwrap();
+        let lineup = get_lineup(&conn, sid).unwrap();
+        assert!(resolve_teams(&lineup, &s(&["c", "D"]), &[]).is_none());
+        assert!(models::insert_match(&conn, sid, &s(&["C", "D"]), &[], Some(10), Some(5), Some(1)).is_err());
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM matches", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        let (t1, t2) = get_lineup(&conn, sid).unwrap();
+        assert_eq!((names(&t1), names(&t2)), (s(&["A", "B"]), s(&["C", "D"])));
+        cleanup(path, conn);
+    }
+
+    #[test]
+    fn set_lineup_rejects_player_on_both_sides() {
+        let (path, mut conn) = db::open_temp("lineup_overlap");
+        let sid = models::insert_session(&mut conn, "2026-11-30 10:00:00", None, &s(&["A", "B"]), &s(&["C", "D"]), None).unwrap();
+        assert!(set_lineup(&conn, sid, &s(&["A"]), &s(&["a"])).is_err());
+        cleanup(path, conn);
+    }
+
+    #[test]
+    fn open_needs_no_write_lock_once_lineup_table_exists() {
+        let (path, conn) = db::open_temp("lineup_open_lock");
+        drop(conn);
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let started = std::time::Instant::now();
+        let reader = db::open(path.to_str().unwrap());
+        assert!(reader.is_ok(), "open failed while another connection holds a write lock: {:?}", reader.err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        drop(reader);
+        writer.execute_batch("ROLLBACK").unwrap();
+        cleanup(path, writer);
     }
 
     /// Seed a session the way a pre-lineup database would have it: starting

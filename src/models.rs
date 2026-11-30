@@ -177,21 +177,10 @@ pub fn insert_match(
     team2_score: Option<i64>,
     winner: Option<i64>,
 ) -> Result<i64> {
-    let (default_team1, default_team2) = crate::lineup::get_lineup(tx, session_id)?;
-
-    // Resolve team1: use provided players or defaults
-    let resolved_team1 = if team1.is_empty() {
-        default_team1.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
-    } else {
-        team1.to_vec()
-    };
-
-    // Resolve team2: use provided players or defaults
-    let resolved_team2 = if team2.is_empty() {
-        default_team2.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
-    } else {
-        team2.to_vec()
-    };
+    let lineup = crate::lineup::get_lineup(tx, session_id)?;
+    // The handler checks this first and answers 400; this is the backstop.
+    let (resolved_team1, resolved_team2) = crate::lineup::resolve_teams(&lineup, team1, team2)
+        .ok_or_else(|| rusqlite::Error::InvalidParameterName("a team would have no players".into()))?;
 
     tx.execute(
         "INSERT INTO matches (session_id, team1_score, team2_score, winner) VALUES (?1, ?2, ?3, ?4)",

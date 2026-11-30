@@ -498,27 +498,9 @@ fn match_view(m: &Match) -> MatchView {
 )]
 pub async fn create_session(data: web::Json<CreateSession>) -> impl Responder {
     let body = data.into_inner();
-    if body.team1.is_empty() {
-        return HttpResponse::BadRequest().json(serde_json::json!({
-            "error": "Provide at least one player in team1."
-        }));
-    }
-    if body.team2.is_empty() {
-        return HttpResponse::BadRequest().json(serde_json::json!({
-            "error": "Provide at least one player in team2."
-        }));
-    }
-    // Validate all player names in team1
-    for name in &body.team1 {
-        if let Err(e) = validate_player_name(name) {
-            return e;
-        }
-    }
-    // Validate all player names in team2
-    for name in &body.team2 {
-        if let Err(e) = validate_player_name(name) {
-            return e;
-        }
+    // Same rules as a lineup: both teams non-empty, valid names, nobody twice.
+    if let Err(e) = validate_lineup(&body.team1, &body.team2) {
+        return e;
     }
     let dur = match body.duration {
         Some(ref d) => match parse_duration(d) {
@@ -761,6 +743,19 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
         Ok(true) => {}
         Ok(false) => return not_found(format!("Session #{session_id} does not exist.")),
         Err(e) => return server_error("Failed to look up session", e),
+    }
+
+    // A side left out comes from the current lineup; refuse if that would
+    // leave a team with nobody on it.
+    match crate::lineup::get_lineup(&conn, session_id) {
+        Ok(lineup) => {
+            if crate::lineup::resolve_teams(&lineup, &body.team1, &body.team2).is_none() {
+                return HttpResponse::BadRequest().json(serde_json::json!({
+                    "error": "A team would have no players. Send both teams, or fix the session's lineup."
+                }));
+            }
+        }
+        Err(e) => return server_error("Failed to load lineup", e),
     }
 
     let (t1s, t2s) = match &body.score {
@@ -1860,6 +1855,25 @@ mod test_lineup {
     fn set_lineup_requires_both_fields() {
         assert!(serde_json::from_str::<SetLineup>(r#"{"team1":["A"]}"#).is_err());
         assert!(serde_json::from_str::<SetLineup>(r#"{"team1":["A"],"team2":["B"]}"#).is_ok());
+    }
+
+    #[actix_web::test]
+    async fn create_session_rejects_player_on_both_teams() {
+        // Point connect() at a throwaway file in case validation is skipped.
+        let tmp = std::env::temp_dir().join(format!("tftimer_test_create_dup_{}.db", std::process::id()));
+        // SAFETY: no other test reads or writes TFTIMER_DB.
+        unsafe { std::env::set_var("TFTIMER_DB", &tmp) };
+        let body = CreateSession {
+            team1: s(&["Alice"]),
+            team2: s(&["alice"]),
+            duration: None,
+            started_at: None,
+            tournament_id: None,
+        };
+        let req = actix_web::test::TestRequest::default().to_http_request();
+        let resp = create_session(web::Json(body)).await.respond_to(&req);
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 
     #[test]
