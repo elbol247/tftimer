@@ -3,14 +3,14 @@ use crate::models::Player;
 use std::fs;
 use std::path::Path;
 
-/// Before `open()` does anything that could mutate `tftimer.db` (schema init,
+/// Before `migrate()` does anything that could mutate `tftimer.db` (schema init,
 /// migrations, or the caller's subsequent writes), take a backup of the
 /// existing file. This is a safety net: it guarantees a recoverable prior
 /// state exists no matter how the database gets touched.
 ///
 /// Runs exactly once per process start (not per open). Uses a global static
-/// flag to ensure only one backup is taken, even though `open()` is called
-/// on every request.
+/// flag to ensure only one backup is taken, even if `migrate()` is called
+/// more than once.
 ///
 /// Skipped if TFTIMER_DISABLE_BACKUP environment variable is set.
 fn backup_before_open(path: &str) {
@@ -40,18 +40,23 @@ fn backup_before_open(path: &str) {
     });
 }
 
-/// Open (and create if needed) the SQLite database at the given path,
-/// ensuring the schema exists.
-pub fn open(path: &str) -> Result<Connection> {
+/// Resolve the SQLite database path.
+///
+/// Honors `TFTIMER_DB` so a stable deployment and a dev instance can each use
+/// their own database file instead of the shared `tftimer.db` in the cwd.
+pub fn db_path() -> String {
+    std::env::var("TFTIMER_DB").unwrap_or_else(|_| "data/dev/tftimer.db".to_string())
+}
+
+/// One-time startup setup: backup, schema, migrations and the first-time
+/// lineup backfill. Called once from `main` before the server starts.
+/// Foreign keys stay OFF here: the legacy migrations rebuild tables via
+/// DROP TABLE, which with foreign keys enabled would cascade-delete rows.
+pub fn migrate(path: &str) -> Result<()> {
     backup_before_open(path);
     let conn = Connection::open(path)?;
-    // Every request opens its own connection and Actix runs several workers,
-    // so concurrent writers are normal. Wait for a lock instead of failing
-    // immediately with SQLITE_BUSY.
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    // Backfill lineups only when the table is first created: an INSERT, even
-    // one that inserts nothing, takes the write lock, and open() runs on
-    // every request.
+    // Backfill lineups only when the table is first created.
     let had_lineup_table: bool = conn
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_lineup'",
@@ -66,10 +71,18 @@ pub fn open(path: &str) -> Result<Connection> {
     if !had_lineup_table {
         crate::lineup::backfill(&conn)?;
     }
-    // Enforce FOREIGN KEY / ON DELETE CASCADE (SQLite leaves them off by
-    // default, per connection). This MUST come after the migrations: the
-    // legacy migrations rebuild tables via DROP TABLE, which with foreign
-    // keys enabled would cascade-delete dependent rows (e.g. all matches).
+    Ok(())
+}
+
+/// Open a per-request connection to an already-migrated database.
+pub fn open(path: &str) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    // Every request opens its own connection and Actix runs several workers,
+    // so concurrent writers are normal. Wait for a lock instead of failing
+    // immediately with SQLITE_BUSY.
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    // Enforce FOREIGN KEY / ON DELETE CASCADE (off by default, per
+    // connection). Only after `migrate` has run; see its doc comment.
     conn.pragma_update(None, "foreign_keys", true)?;
     Ok(conn)
 }
@@ -79,6 +92,7 @@ pub fn open(path: &str) -> Result<Connection> {
 pub fn open_temp(name: &str) -> (std::path::PathBuf, Connection) {
     let path = std::env::temp_dir().join(format!("tftimer_test_{name}_{}.db", std::process::id()));
     let _ = fs::remove_file(&path);
+    migrate(path.to_str().unwrap()).unwrap();
     let conn = open(path.to_str().unwrap()).unwrap();
     (path, conn)
 }

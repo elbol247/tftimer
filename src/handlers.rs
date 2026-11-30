@@ -9,21 +9,13 @@ use utoipa::{IntoParams, OpenApi, ToSchema};
 
 // Import functions we need from models and db
 use crate::models::{
-    insert_session, session_exists,
+    insert_session,
     get_matches_for_session,
     player_full_stats, resolve_range,
 };
 
-/// Resolve the SQLite database path.
-///
-/// Honors `TFTIMER_DB` so a stable deployment and a dev instance can each use
-/// their own database file instead of the shared `tftimer.db` in the cwd.
-fn db_path() -> String {
-    std::env::var("TFTIMER_DB").unwrap_or_else(|_| "data/dev/tftimer.db".to_string())
-}
-
 pub(crate) fn connect() -> Result<Connection, HttpResponse> {
-    crate::db::open(&db_path())
+    crate::db::open(&crate::db::db_path())
         .map_err(|e| HttpResponse::ServiceUnavailable().json(serde_json::json!({
             "error": format!("Database unavailable: {e}")
         })))
@@ -580,7 +572,7 @@ pub async fn update_session(
         Err(e) => return e,
     };
 
-    if !session_exists(&conn, session_id).unwrap_or(false) {
+    if !crate::db::session_exists(&conn, session_id).unwrap_or(false) {
         return HttpResponse::NotFound().json(serde_json::json!({
             "error": format!("Session #{session_id} does not exist.")
         }));

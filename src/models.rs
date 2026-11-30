@@ -393,15 +393,6 @@ pub fn replace_match_teams(
     Ok(())
 }
 
-pub fn session_exists(conn: &rusqlite::Connection, session_id: i64) -> Result<bool> {
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sessions WHERE id = ?1",
-        [session_id],
-        |r| r.get(0),
-    )?;
-    Ok(count > 0)
-}
-
 #[derive(Debug, Clone)]
 pub struct PlayerStat {
     pub player: Player,

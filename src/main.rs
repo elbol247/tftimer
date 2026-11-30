@@ -18,6 +18,11 @@ async fn main() -> std::io::Result<()> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(8082);
 
+    if let Err(e) = db::migrate(&db::db_path()) {
+        eprintln!("tftimer: database setup failed: {e}");
+        std::process::exit(1);
+    }
+
     println!("tftimer API listening on http://{host}:{port}");
 
     HttpServer::new(|| {
@@ -136,6 +141,27 @@ mod test_db {
         let m = &models::get_matches_for_session(&conn, 1).unwrap()[0];
         assert_eq!(m.team1.len(), 2);
         assert_eq!(m.team2.len(), 2);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_migrate_then_open_enables_fk_and_has_tables() {
+        let path = std::env::temp_dir()
+            .join(format!("tftimer_test_migrate_open_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let p = path.to_str().unwrap();
+        db::migrate(p).unwrap();
+        let conn = db::open(p).unwrap();
+        let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk, 1);
+        for t in ["players", "sessions", "session_players", "matches", "match_players",
+                  "match_ratings", "competitions", "session_lineup"] {
+            let n: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                [t], |r| r.get(0)).unwrap();
+            assert_eq!(n, 1, "missing table {t}");
+        }
         drop(conn);
         let _ = std::fs::remove_file(path);
     }

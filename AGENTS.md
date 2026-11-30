@@ -29,18 +29,21 @@ NEVER run dev against the stable DB. The two scripts already isolate them via
   (`handlers::connect`). An instance's behavior = cwd + the env vars it was
   launched with. Editing `frontend.html` only affects servers that point at it
   (dev); the stable copy is `data/stable/frontend.html`.
-- `db::open` runs `init_schema` + migrations on EVERY open. On an already
-  migrated DB these are mostly no-ops, but schema changes apply live — be
-  careful when editing `src/db.rs`.
+- `db::migrate` (backup, `init_schema`, migrations, lineup backfill) runs ONCE
+  at startup from `main`, before the port is bound; a failure exits non-zero.
+  Each request still opens its own connection via `db::open`, which only sets
+  `busy_timeout` and `foreign_keys`. Schema changes therefore apply at
+  startup, not live — be careful when editing `src/db.rs`.
 - DB is gitignored (`*.db`); live data is `data/stable/tftimer.db`. With
   `TFTIMER_DB` unset, the server falls back to `data/dev/tftimer.db`
-  (`handlers::db_path`). A root `tftimer.db`, if present, is a leftover and
+  (`db::db_path`). A root `tftimer.db`, if present, is a leftover and
   is not used by anything.
 - With `TFTIMER_PORT` unset the server binds **8082** (dev's port), so a bare
   run can't collide with stable. Stable gets 8081 only because
   `run-stable.sh` sets it explicitly; keep it that way.
-- `db::open` sets `busy_timeout` and turns on `PRAGMA foreign_keys` **after**
-  the migrations. Keep it that way: the legacy migrations rebuild tables with
+- `db::migrate` runs with foreign keys OFF; `db::open` turns on
+  `PRAGMA foreign_keys` only for the connections used after the migrations.
+  Keep it that way: the legacy migrations rebuild tables with
   `DROP TABLE`, which with foreign keys on would cascade-delete matches.
 - Every write that changes matches (create/update/delete) must go through
   `handlers::write_and_rerate`, which runs the write and
@@ -54,7 +57,7 @@ NEVER run dev against the stable DB. The two scripts already isolate them via
 
 ## Database rules
 - **DEV DB (`data/dev/tftimer.db`):** You can do whatever you want—no backup needed.
-- **STABLE DB (`data/stable/tftimer.db`):** Never read, modify, or touch in any way. The stable instance handles backups automatically via `db::open` (one `tftimer.db.bak.<timestamp>` per process start).
+- **STABLE DB (`data/stable/tftimer.db`):** Never read, modify, or touch in any way. The stable instance handles backups automatically via `db::migrate` (one `tftimer.db.bak.<timestamp>` per process start).
 - **Stable backups (`data/stable/*.db.bak.*`):** Leave them alone. They are never pruned automatically, by design; the user cleans them up manually. Do not add automatic pruning or delete them.
 
 ## Pre-Action Checklist
