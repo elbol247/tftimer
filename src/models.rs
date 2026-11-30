@@ -75,21 +75,28 @@ pub struct Match {
 /// case-insensitive (full Unicode) and ignores surrounding whitespace on both
 /// sides. New players are stored trimmed; existing ones keep their stored name.
 pub fn get_or_create_player(conn: &rusqlite::Connection, name: &str) -> Result<Player> {
+    if let Some(p) = find_player_by_name(conn, name)? {
+        return Ok(p);
+    }
     let name = name.trim();
-    let key = name.to_lowercase();
-    // SQLite's lower() is ASCII-only, so compare in Rust.
+    conn.execute("INSERT INTO players (name) VALUES (?1)", [name])?;
+    let id = conn.last_insert_rowid();
+    Ok(Player { id, name: name.to_string() })
+}
+
+/// Find a player by name: trimmed, case-insensitive with full Unicode
+/// lowercasing (SQLite's `lower()` is ASCII-only, so compare in Rust).
+pub fn find_player_by_name(conn: &rusqlite::Connection, name: &str) -> Result<Option<Player>> {
+    let key = name.trim().to_lowercase();
     let mut stmt = conn.prepare("SELECT id, name FROM players ORDER BY id")?;
     let rows = stmt.query_map([], |row| Ok(Player { id: row.get(0)?, name: row.get(1)? }))?;
     for row in rows {
         let p = row?;
         if p.name.trim().to_lowercase() == key {
-            return Ok(p);
+            return Ok(Some(p));
         }
     }
-    drop(stmt);
-    conn.execute("INSERT INTO players (name) VALUES (?1)", [name])?;
-    let id = conn.last_insert_rowid();
-    Ok(Player { id, name: name.to_string() })
+    Ok(None)
 }
 
 pub fn list_players(conn: &rusqlite::Connection) -> Result<Vec<Player>> {
@@ -456,6 +463,14 @@ pub fn player_full_stats(
     name: Option<&str>,
     scope: Option<&crate::competitions::Scope>,
 ) -> Result<Vec<PlayerStat>> {
+    // Resolve the name filter in Rust (Unicode-aware); unknown name -> empty.
+    let name_id = match name {
+        Some(n) => match find_player_by_name(conn, n)? {
+            Some(p) => Some(p.id),
+            None => return Ok(Vec::new()),
+        },
+        None => None,
+    };
     // NOTE: The session join (players -> session_players -> sessions) and the
     // match join (players -> match_players -> matches) are TWO INDEPENDENT
     // one-to-many relationships. Combining them in a single GROUP BY produces
@@ -489,8 +504,8 @@ pub fn player_full_stats(
     // Keep the name filter parameter index stable regardless of whether the
     // range parameters (?1, ?2) are present.
     let name_idx = if has_range { 3 } else { 1 };
-    let name_sql = if name.is_some() {
-        format!("AND lower(p.name) = ?{name_idx}")
+    let name_sql = if name_id.is_some() {
+        format!("AND p.id = ?{name_idx}")
     } else {
         String::new()
     };
@@ -543,8 +558,8 @@ pub fn player_full_stats(
         params.push(f.clone().into());
         params.push(t.clone().into());
     }
-    if let Some(n) = name {
-        params.push(n.to_lowercase().into());
+    if let Some(id) = name_id {
+        params.push(id.into());
     }
     let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
         Ok(PlayerStat {
@@ -692,12 +707,7 @@ pub fn team_stats(
     
     let having_clause = if let Some(player_name) = filter_player_name {
         // Find the player ID
-        let player_lower = player_name.to_lowercase();
-        let player_id: i64 = conn.query_row(
-            "SELECT id FROM players WHERE lower(name) = ?1",
-            [player_lower],
-            |r| r.get(0),
-        ).ok().unwrap_or(0);
+        let player_id: i64 = find_player_by_name(conn, player_name)?.map(|p| p.id).unwrap_or(0);
         
         if player_id == 0 {
             return Ok(Vec::new()); // No such player, return empty result
@@ -1182,6 +1192,36 @@ mod player_name_tests {
         let p = get_or_create_player(&conn, "bob").unwrap();
         assert_eq!((p.id, p.name.as_str()), (id, " Bob"));
         drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod unicode_filter_tests {
+    use super::*;
+
+    fn seed(conn: &mut rusqlite::Connection) {
+        let a = vec!["Šimon".to_string()];
+        let b = vec!["Bob".to_string()];
+        let s = insert_session(conn, "2026-03-01 18:00:00", Some(600), &a, &b, None).unwrap();
+        let tx = conn.transaction().unwrap();
+        insert_match(&tx, s, &[], &[], Some(10), Some(9), Some(1)).unwrap();
+        tx.commit().unwrap();
+    }
+
+    #[test]
+    fn stats_filters_match_non_ascii_names_case_insensitively() {
+        let (path, mut conn) = db::open_temp("unicode_filter");
+        seed(&mut conn);
+        for q in ["šimon", "Šimon", " ŠIMON "] {
+            let ps = player_full_stats(&conn, None, Some(q), None).unwrap();
+            assert_eq!(ps.len(), 1, "player filter {q:?}");
+            assert_eq!(ps[0].player.name, "Šimon");
+            let ts = team_stats(&conn, None, Some(q), None).unwrap();
+            assert_eq!(ts.len(), 1, "team filter {q:?}");
+        }
+        assert!(player_full_stats(&conn, None, Some("nobody"), None).unwrap().is_empty());
+        assert!(team_stats(&conn, None, Some("nobody"), None).unwrap().is_empty());
         let _ = std::fs::remove_file(path);
     }
 }
