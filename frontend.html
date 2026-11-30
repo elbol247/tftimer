@@ -297,6 +297,7 @@
     <div id="sessions" class="hidden">
         <div class="card">
             <h2>Sessions</h2>
+            <div id="sessions-error" class="error hidden"></div>
             <div id="sessions-list" class="session-list"></div>
         </div>
     </div>
@@ -527,6 +528,38 @@
     </div>
 
     <script>
+    // Escape a value for safe interpolation into HTML (text or quoted attribute).
+    function esc(text) {
+        return (text == null ? '' : String(text)).replace(/[&<>"']/g, ch => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[ch]));
+    }
+
+    // The one fetch helper. Returns the parsed JSON body (or the raw text if
+    // the body is not JSON). On a non-2xx response throws an Error whose
+    // message is the server's `error` field, else the body text, else
+    // `HTTP <status>`.
+    async function api(url, opts) {
+        const res = await fetch(url, opts);
+        const text = await res.text();
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (_) { data = null; }
+        if (!res.ok) {
+            const msg = (data && typeof data === 'object' && data.error) || text.trim() || `HTTP ${res.status}`;
+            throw new Error(msg);
+        }
+        return data !== null ? data : text;
+    }
+
+    // JSON request helper for bodies: api(url, jsonOpts('POST', payload)).
+    function jsonOpts(method, payload) {
+        return {
+            method,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        };
+    }
+
     const app = {
         currentView: 'create',
         sessions: [],
@@ -536,9 +569,7 @@
         // Show the running server's version next to the title.
         async loadVersion() {
             try {
-                const res = await fetch('/version');
-                if (!res.ok) return;
-                const { version } = await res.json();
+                const { version } = await api('/version');
                 document.getElementById('app-version').textContent = `v${version}`;
             } catch (err) {
                 console.error('Failed to load version:', err);
@@ -551,6 +582,20 @@
             // AFTER the user has already clicked a tab (e.g. Stats) and silently
             // override/hide it, making the tab appear to show nothing.
             this.show('create');
+            // One delegated listener for the player chips: click adds to team 1,
+            // right-click to team 2. The name comes from data-name, never from
+            // inline JS.
+            const chips = document.getElementById('existing-players-container');
+            chips.addEventListener('click', e => {
+                const chip = e.target.closest('.player-chip[data-name]');
+                if (chip) this.addPlayerToTeam1(chip.dataset.name);
+            });
+            chips.addEventListener('contextmenu', e => {
+                const chip = e.target.closest('.player-chip[data-name]');
+                if (!chip) return;
+                e.preventDefault();
+                this.addPlayerToTeam2(chip.dataset.name);
+            });
             this.loadVersion();
             await this.loadCompetitions();
             await this.loadSessions();
@@ -609,19 +654,8 @@
             if (tournamentId) payload.tournament_id = parseInt(tournamentId);
             
             try {
-                const res = await fetch('/sessions', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
-                });
-                
-                if (!res.ok) {
-                    const err = await res.json();
-                    this.showError('create-error', err.error || 'Failed to create session');
-                    return;
-                }
-                const created = await res.json();
-                
+                const created = await api('/sessions', jsonOpts('POST', payload));
+
                 document.getElementById('create-success').textContent = 'Session created successfully!';
                 document.getElementById('create-success').classList.remove('hidden');
                 document.getElementById('team1-input').value = '';
@@ -647,9 +681,9 @@
         
         async loadSessions() {
             try {
-                const res = await fetch('/sessions');
-                this.sessions = await res.json();
-                
+                this.sessions = await api('/sessions');
+                document.getElementById('sessions-error').classList.add('hidden');
+
                 const container = document.getElementById('sessions-list');
                 if (this.sessions.length === 0) {
                     container.innerHTML = '<p>No sessions yet. Create one to get started!</p>';
@@ -662,13 +696,13 @@
                 await this.loadPlayers();
             } catch (err) {
                 console.error('Failed to load sessions:', err);
+                this.showError('sessions-error', 'Failed to load sessions: ' + err.message);
             }
         },
         
         async loadPlayers() {
             try {
-                const res = await fetch('/players');
-                const players = await res.json();
+                const players = await api('/players');
                 
                 const container = document.getElementById('existing-players-container');
                 if (!players || players.length === 0) {
@@ -683,7 +717,7 @@
             } catch (err) {
                 console.error('Failed to load players:', err);
                 const container = document.getElementById('existing-players-container');
-                container.innerHTML = '<p style="color: #dc3545; margin: 0;">Failed to load players</p>';
+                container.innerHTML = `<p style="color: #dc3545; margin: 0;">Failed to load players: ${esc(err.message)}</p>`;
             }
         },
         
@@ -758,8 +792,9 @@
                         checkmark = '<span style="color: #dc3545; margin-right: 6px;">✓</span>';
                     }
                     
-                    return '<span class="player-chip" style="cursor: pointer; user-select: none;" onclick="app.addPlayerToTeam1(\'' + player.replace(/'/g, "\\'") + '\')" oncontextmenu="app.addPlayerToTeam2(\'' + player.replace(/'/g, "\\'") + '\'); return false;" title="Click to add to Team 1 | Right-click to add to Team 2">' +
-                        checkmark + player +
+                    // Name travels in data-name; handlers are delegated (see init).
+                    return '<span class="player-chip" style="cursor: pointer; user-select: none;" data-name="' + esc(player) + '" title="Click to add to Team 1 | Right-click to add to Team 2">' +
+                        checkmark + esc(player) +
                     '</span>';
                 }).join('')}
             </div>`;
@@ -804,7 +839,7 @@
         
         renderSessionCard(session) {
             const started = new Date(session.started_at).toLocaleString();
-            const duration = session.duration || 'Ongoing';
+            const duration = esc(session.duration || 'Ongoing');
             const lineup = this.lineupOf(session);
             const team1Str = this.teamNames(lineup.team1);
             const team2Str = this.teamNames(lineup.team2);
@@ -830,8 +865,7 @@
             let avgMatchTime = null;
             let matchCount = 0;
             try {
-                const res = await fetch(`/sessions/${id}`);
-                const data = await res.json();
+                const data = await api(`/sessions/${id}`);
                 session = data.session;
                 
                 // Merge matches into session object if not already present
@@ -843,14 +877,14 @@
                 matchCount = data.match_count != null ? data.match_count : (session.matches ? session.matches.length : 0);
             } catch (err) {
                 console.error('Failed to load session details:', err);
-                this.showError('sessions-error', 'Failed to load session details');
+                this.showError('sessions-error', 'Failed to load session details: ' + err.message);
                 return;
             }
             
             if (!session) return;
             
             const started = new Date(session.started_at).toLocaleString();
-            const duration = session.duration || 'Ongoing';
+            const duration = esc(session.duration || 'Ongoing');
 
             // Set matches count in tab
             const matchesCount = session.matches ? session.matches.length : 0;
@@ -858,16 +892,13 @@
             
             // Average match length badge for the overview tab
             const avgMatchHtml = (avgMatchTime && matchCount > 0) ? `
-                <span>⚡ Avg Match: ${avgMatchTime}</span>
+                <span>⚡ Avg Match: ${esc(avgMatchTime)}</span>
             ` : '';
             
             // Fetch ratings data for this session
             let matchRatings = {};
             try {
-                const ratingsRes = await fetch(`/sessions/${id}/ratings`);
-                if (ratingsRes.ok) {
-                    matchRatings = await ratingsRes.json();
-                }
+                matchRatings = await api(`/sessions/${id}/ratings`);
             } catch (err) {
                 console.error('Failed to load match ratings:', err);
             }
@@ -1038,24 +1069,22 @@
             }
             
             try {
-                const res = await fetch(`/players/${playerId}`);
-                const data = await res.json();
-                
-                if (!res.ok) {
-                    console.error('Failed to load player details:', data.error);
-                    return;
-                }
-                
+                const data = await api(`/players/${playerId}`);
                 this.renderPlayerDetail(data);
                 document.getElementById('player-modal').classList.remove('hidden');
             } catch (err) {
                 console.error('Failed to load player details:', err);
+                // The player modal is not open; show the error on the active view.
+                const target = ['stats-error', 'daily-error', 'global-error', 'sessions-error']
+                    .find(id => { const el = document.getElementById(id); return el && el.offsetParent !== null; })
+                    || 'stats-error';
+                this.showError(target, 'Failed to load player details: ' + err.message);
             }
         },
         
         renderPlayerDetail(data) {
             // Update modal title
-            document.getElementById('player-modal-title').textContent = `${data.player.name}`;
+            document.getElementById('player-modal-title').textContent = data.player.name;
             
             // Render player stats summary
             const currentEloHtml = data.current_elo !== null && data.current_elo !== undefined 
@@ -1119,8 +1148,8 @@
             
             // The current player is always first in current_player_first (guaranteed by backend)
             // Format: "current_player, teammate1, teammate2"
-            const currentPlayerFirst = m.current_player_first;
-            const opponentTeamName = m.opponent_team_name;
+            const currentPlayerFirst = esc(m.current_player_first);
+            const opponentTeamName = esc(m.opponent_team_name);
             
             let resultHtml = '';
             if (m.winner !== null && m.winner !== undefined) {
@@ -1170,7 +1199,7 @@
                     </div>
                     <div style="font-size: 11px; color: #999;">Session #${m.session_id} • Match #${m.match_id}</div>
                 </div>
-                <div style="color: #666; font-size: 12px; margin-bottom: 8px;">📅 ${date}</div>
+                <div style="color: #666; font-size: 12px; margin-bottom: 8px;">📅 ${esc(date)}</div>
                 ${resultHtml}
                 ${scoreHtml}
                 ${ratingHtml}
@@ -1232,30 +1261,15 @@
                 const modal = document.getElementById('session-modal');
                 const editingMatchId = modal.dataset.editingMatchId;
                 
-                let res;
                 if (editingMatchId) {
                     // Editing existing match
                     const matchId = parseInt(editingMatchId);
-                    res = await fetch(`/sessions/${sessionId}/matches/${matchId}`, {
-                        method: 'PUT',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload)
-                    });
+                    await api(`/sessions/${sessionId}/matches/${matchId}`, jsonOpts('PUT', payload));
                 } else {
                     // Creating new match
-                    res = await fetch(`/sessions/${sessionId}/matches`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload)
-                    });
+                    await api(`/sessions/${sessionId}/matches`, jsonOpts('POST', payload));
                 }
-                
-                if (!res.ok) {
-                    const err = await res.json();
-                    this.showError('match-error', err.error || 'Failed to save match');
-                    return;
-                }
-                
+
                 // Show success
                 const successMsg = document.createElement('div');
                 successMsg.className = 'success';
@@ -1310,18 +1324,8 @@
             // now - started_at (floored to whole minutes).
             
             try {
-                const res = await fetch(`/sessions/${sessionId}`, {
-                    method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ duration })
-                });
-                
-                if (!res.ok) {
-                    const err = await res.json();
-                    this.showError('finish-error', err.error || 'Failed to finish session');
-                    return;
-                }
-                
+                await api(`/sessions/${sessionId}`, jsonOpts('PATCH', { duration }));
+
                 // Show success message
                 const successMsg = document.createElement('div');
                 successMsg.className = 'success';
@@ -1360,16 +1364,8 @@
             }
             
             try {
-                const res = await fetch(`/sessions/${sessionId}/matches/${matchId}`, {
-                    method: 'DELETE'
-                });
-                
-                if (!res.ok) {
-                    const err = await res.json();
-                    alert(err.error || 'Failed to delete match');
-                    return;
-                }
-                
+                await api(`/sessions/${sessionId}/matches/${matchId}`, { method: 'DELETE' });
+
                 alert('Match deleted successfully!');
                 
                 // Reload sessions to get updated matches
@@ -1448,12 +1444,12 @@
                     const delta = after - before;
                     const sign = delta > 0 ? '+' : '';
                     const dColor = delta > 0 ? '#2e7d32' : (delta < 0 ? '#c62828' : '#888');
-                    return `${p.name} <span style="color: #888; font-weight: 400; font-size: 12px;">`
+                    return `${esc(p.name)} <span style="color: #888; font-weight: 400; font-size: 12px;">`
                         + `${before.toFixed(2)} → ${after.toFixed(2)} `
                         + `<span style="color: ${dColor}; font-weight: 600;">(${sign}${delta.toFixed(2)})</span>`
                         + `</span>`;
                 }
-                return p.name;
+                return esc(p.name);
             };
 
             let scoreHtml = '';
@@ -1567,19 +1563,11 @@
             if (qs) url += '?' + qs;
             
             try {
-                const res = await fetch(url);
-                const data = await res.json();
-                
-                if (!res.ok) {
-                    this.showError('stats-error', data.error || 'Failed to load stats');
-                    return;
-                }
-                
+                const data = await api(url);
                 this.renderStats(data);
             } catch (err) {
                 console.error('Failed to load stats:', err);
-                document.getElementById('stats-error').textContent = err.message;
-                document.getElementById('stats-error').classList.remove('hidden');
+                this.showError('stats-error', err.message);
             }
         },
         
@@ -1588,9 +1576,9 @@
             
             let html = this.competitionBanner(data);
             if (data.range) {
-                html += `<p style="color: #666; margin-bottom: 15px;">Showing: ${data.range}</p>`;
+                html += `<p style="color: #666; margin-bottom: 15px;">Showing: ${esc(data.range)}</p>`;
             }
-            
+
             if (data.players.length === 0) {
                 html += '<p>No stats available for the selected criteria.</p>';
             } else {
@@ -1634,9 +1622,9 @@
 
         renderPlayerStat(p) {
             return `<tr>
-                <td style="font-weight: 500;"><a href="#" onclick="app.showPlayerDetail(${p.player.id}, event);" style="color: #007bff; text-decoration: underline; cursor: pointer;">${p.player.name}</a></td>
+                <td style="font-weight: 500;"><a href="#" onclick="app.showPlayerDetail(${p.player.id}, event);" style="color: #007bff; text-decoration: underline; cursor: pointer;">${esc(p.player.name)}</a></td>
                 <td>${p.sessions}</td>
-                <td>${p.play_time}</td>
+                <td>${esc(p.play_time)}</td>
                 <td>${p.matches}</td>
                 <td style="color: #28a745;">${p.wins}</td>
                 <td style="color: #dc3545;">${p.losses}</td>
@@ -1667,19 +1655,11 @@
             if (qs) url += '?' + qs;
             
             try {
-                const res = await fetch(url);
-                const data = await res.json();
-                
-                if (!res.ok) {
-                    this.showError('team-stats-error', data.error || 'Failed to load team stats');
-                    return;
-                }
-                
+                const data = await api(url);
                 this.renderTeamStats(data);
             } catch (err) {
                 console.error('Failed to load team stats:', err);
-                document.getElementById('team-stats-error').textContent = err.message;
-                document.getElementById('team-stats-error').classList.remove('hidden');
+                this.showError('team-stats-error', err.message);
             }
         },
         
@@ -1689,7 +1669,7 @@
             let html = '';
             html += this.competitionBanner(data);
             if (data.range) {
-                html += `<p style="color: #666; margin-bottom: 15px;">Showing: ${data.range}</p>`;
+                html += `<p style="color: #666; margin-bottom: 15px;">Showing: ${esc(data.range)}</p>`;
             }
             
             if (data.teams.length === 0) {
@@ -1724,7 +1704,7 @@
         renderTeamStat(t) {
             const winPct = t.win_pct === '-' ? '-' : t.win_pct + '%';
             return `<tr>
-                <td style="font-weight: 500;">${t.team_name}</td>
+                <td style="font-weight: 500;">${esc(t.team_name)}</td>
                 <td>${t.matches}</td>
                 <td style="color: #28a745;">${t.wins}</td>
                 <td style="color: #dc3545;">${t.losses}</td>
@@ -1743,20 +1723,13 @@
             const date = document.getElementById('daily-date').value || new Date().toISOString().split('T')[0];
             
             try {
-                const res = await fetch(`/daily?date=${encodeURIComponent(date)}`);
-                const data = await res.json();
-                
-                if (!res.ok) {
-                    this.showError('daily-error', data.error || 'Failed to load daily summary');
-                    return;
-                }
-                
+                const data = await api(`/daily?date=${encodeURIComponent(date)}`);
                 this.renderDailySummary(data);
                 document.getElementById('daily-success').classList.remove('hidden');
                 document.getElementById('daily-success').innerText = `Loaded daily summary for ${date}`;
             } catch (err) {
                 console.error('Failed to load daily summary:', err);
-                this.showError('daily-error', 'Network error. Check console for details.');
+                this.showError('daily-error', err.message);
             }
         },
         
@@ -1824,7 +1797,7 @@
         
         renderDailyPlayer(p) {
             return `<tr>
-                <td style="padding: 10px; font-weight: 500;">${p.player.name}</td>
+                <td style="padding: 10px; font-weight: 500;">${esc(p.player.name)}</td>
                 <td style="padding: 10px; text-align: center;">${p.sessions}</td>
                 <td style="padding: 10px; text-align: center;">${p.matches}</td>
                 <td style="padding: 10px; text-align: center; color: #28a745;">${p.wins}</td>
@@ -1869,7 +1842,7 @@
         
         renderDailyTeam(t) {
             return `<tr>
-                <td style="padding: 10px; font-weight: 500;">${t.key}</td>
+                <td style="padding: 10px; font-weight: 500;">${esc(t.key)}</td>
                 <td style="padding: 10px; text-align: center;">${t.matches}</td>
                 <td style="padding: 10px; text-align: center; color: #28a745;">${t.wins}</td>
                 <td style="padding: 10px; text-align: center; color: #dc3545;">${t.losses}</td>
@@ -1899,17 +1872,11 @@
             if (qs) url += '?' + qs;
             
             try {
-                const res = await fetch(url);
-                const data = await res.json();
-                
-                if (!res.ok) {
-                    this.showError('global-error', data.error || 'Failed to load stats');
-                    return;
-                }
-                
+                const data = await api(url);
                 this.renderGlobalStats(data);
             } catch (err) {
                 console.error('Failed to load global stats:', err);
+                this.showError('global-error', err.message);
             }
         },
         
@@ -1919,16 +1886,8 @@
             }
             
             try {
-                const res = await fetch('/elo/recalculate', {
-                    method: 'POST'
-                });
-                
-                if (!res.ok) {
-                    const err = await res.json();
-                    alert(err.error || 'Failed to recalculate ratings');
-                    return;
-                }
-                
+                await api('/elo/recalculate', { method: 'POST' });
+
                 alert('Elo ratings recalculated successfully!');
                 
                 // Refresh global stats and player stats to show updated ratings
@@ -1954,7 +1913,7 @@
             
             let rangeHtml = '';
             if (data.range) {
-                rangeHtml = `<p style="color: #666; margin-bottom: 15px;">Showing: ${data.range}</p>`;
+                rangeHtml = `<p style="color: #666; margin-bottom: 15px;">Showing: ${esc(data.range)}</p>`;
             }
             rangeHtml = this.competitionBanner(data) + rangeHtml;
             
@@ -1974,19 +1933,19 @@
                         <div class="stat-label">Players</div>
                     </div>
                     <div class="stat-box">
-                        <div class="stat-value">${data.total_play_time}</div>
+                        <div class="stat-value">${esc(data.total_play_time)}</div>
                         <div class="stat-label">Total Play Time</div>
                     </div>
                     <div class="stat-box">
-                        <div class="stat-value">${data.avg_session_time}</div>
+                        <div class="stat-value">${esc(data.avg_session_time)}</div>
                         <div class="stat-label">Avg Session</div>
                     </div>
                     <div class="stat-box">
-                        <div class="stat-value">${data.avg_match_time}</div>
+                        <div class="stat-value">${esc(data.avg_match_time)}</div>
                         <div class="stat-label">Avg Match</div>
                     </div>
                     <div class="stat-box">
-                        <div class="stat-value">${data.longest_session_time}</div>
+                        <div class="stat-value">${esc(data.longest_session_time)}</div>
                         <div class="stat-label">Longest Session</div>
                     </div>
                 </div>
@@ -2037,13 +1996,8 @@
         async loadLineupPrediction(session) {
             const lineup = this.lineupOf(session);
             try {
-                const res = await fetch('/elo/predict', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ team1: lineup.team1.map(p => p.id), team2: lineup.team2.map(p => p.id) })
-                });
-                if (!res.ok) return;
-                const pred = await res.json();
+                const pred = await api('/elo/predict', jsonOpts('POST',
+                    { team1: lineup.team1.map(p => p.id), team2: lineup.team2.map(p => p.id) }));
                 const p1 = Math.round(pred.team1_win_prob * 100);
                 const el1 = document.getElementById('lineup-prob-1');
                 const el2 = document.getElementById('lineup-prob-2');
@@ -2082,18 +2036,9 @@
             if (teams.team1.length === 0 || teams.team2.length === 0) return;
             const id = this.currentSession.id;
             try {
-                const res = await fetch(`/sessions/${id}/lineup`, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(teams)
-                });
-                if (!res.ok) {
-                    const err = await res.json().catch(() => ({}));
-                    this.showError('lineup-error', err.error || 'Failed to save lineup');
-                    return;
-                }
+                await api(`/sessions/${id}/lineup`, jsonOpts('PUT', teams));
             } catch (err) {
-                this.showError('lineup-error', 'Failed to save lineup');
+                this.showError('lineup-error', err.message);
                 return;
             }
             await this.loadSessions();
@@ -2158,9 +2103,7 @@
         // ------------------------------------------------ seasons & tournaments
 
         esc(text) {
-            const div = document.createElement('div');
-            div.textContent = text == null ? '' : String(text);
-            return div.innerHTML;
+            return esc(text);
         },
 
         competitionLabel(c) {
@@ -2175,12 +2118,11 @@
 
         async loadCompetitions() {
             try {
-                const res = await fetch('/competitions');
-                if (!res.ok) return;
-                this.competitions = await res.json();
+                this.competitions = await api('/competitions');
                 this.renderCompetitionPickers();
             } catch (err) {
                 console.error('Failed to load competitions:', err);
+                this.showError('competitions-error', 'Failed to load seasons and tournaments: ' + err.message);
             }
         },
 
@@ -2218,15 +2160,8 @@
 
         async setSessionTournament(sessionId, tournamentId) {
             try {
-                const res = await fetch(`/sessions/${sessionId}/tournament`, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ tournament_id: tournamentId ? parseInt(tournamentId) : null })
-                });
-                if (!res.ok) {
-                    const err = await res.json();
-                    alert(err.error || 'Failed to change tournament');
-                }
+                await api(`/sessions/${sessionId}/tournament`,
+                    jsonOpts('PUT', { tournament_id: tournamentId ? parseInt(tournamentId) : null }));
             } catch (err) {
                 alert(err.message);
             }
@@ -2248,19 +2183,19 @@
             const seasonStatus = c => {
                 if (c.current) return '<strong style="color: #28a745;">current</strong>';
                 if (c.starts_at > now) return 'upcoming';
-                return c.ends_at ? `ended ${c.ends_at.slice(0, 10)}` : 'upcoming';
+                return c.ends_at ? `ended ${esc(c.ends_at.slice(0, 10))}` : 'upcoming';
             };
             const row = c => {
                 const status = c.kind === 'season'
                     ? seasonStatus(c)
-                    : (c.ended_at ? `finished ${c.ended_at.slice(0, 10)}` : '<strong style="color: #28a745;">active</strong>');
+                    : (c.ended_at ? `finished ${esc(c.ended_at.slice(0, 10))}` : '<strong style="color: #28a745;">active</strong>');
                 const finish = c.kind === 'tournament'
                     ? `<button class="secondary" onclick="app.updateCompetition(${c.id}, { ended_at: ${c.ended_at ? 'null' : "'now'"} })">${c.ended_at ? 'Reopen' : 'Finish'}</button>`
                     : '';
                 return `<tr>
                     <td>${c.kind === 'season' ? 'Season' : 'Tournament'}</td>
                     <td style="font-weight: 500;">${this.esc(c.name)}</td>
-                    <td>${c.starts_at.slice(0, 10)}</td>
+                    <td>${esc(c.starts_at.slice(0, 10))}</td>
                     <td>${status}</td>
                     <td style="white-space: nowrap;">
                         <button class="secondary" onclick="app.renameCompetition(${c.id})">Rename</button>
@@ -2286,19 +2221,14 @@
             }
             const payload = { kind, name };
             if (start) payload.starts_at = start;
-            const res = await fetch('/competitions', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-            if (!res.ok) {
-                const err = await res.json();
-                this.showError('competitions-error', err.error || 'Failed to create');
-                return;
+            try {
+                await api('/competitions', jsonOpts('POST', payload));
+                document.getElementById(`new-${kind}-name`).value = '';
+                document.getElementById(`new-${kind}-start`).value = '';
+                await this.loadCompetitionsView();
+            } catch (err) {
+                this.showError('competitions-error', err.message);
             }
-            document.getElementById(`new-${kind}-name`).value = '';
-            document.getElementById(`new-${kind}-start`).value = '';
-            await this.loadCompetitionsView();
         },
 
         // `{ ended_at: 'now' }` finishes a tournament at the current local time.
@@ -2309,17 +2239,12 @@
                 const pad = n => String(n).padStart(2, '0');
                 patch.ended_at = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
             }
-            const res = await fetch(`/competitions/${id}`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(patch)
-            });
-            if (!res.ok) {
-                const err = await res.json();
-                this.showError('competitions-error', err.error || 'Failed to update');
-                return;
+            try {
+                await api(`/competitions/${id}`, jsonOpts('PATCH', patch));
+                await this.loadCompetitionsView();
+            } catch (err) {
+                this.showError('competitions-error', err.message);
             }
-            await this.loadCompetitionsView();
         },
 
         async renameCompetition(id) {
@@ -2335,13 +2260,13 @@
                 ? 'Its sessions will be detached from it (they stay in their season and All Time).'
                 : 'Its sessions will fall into the previous season.';
             if (!confirm(`Delete "${c ? c.name : id}"? ${what}`)) return;
-            const res = await fetch(`/competitions/${id}`, { method: 'DELETE' });
-            if (!res.ok) {
-                const err = await res.json();
-                this.showError('competitions-error', err.error || 'Failed to delete');
-                return;
+            document.getElementById('competitions-error').classList.add('hidden');
+            try {
+                await api(`/competitions/${id}`, { method: 'DELETE' });
+                await this.loadCompetitionsView();
+            } catch (err) {
+                this.showError('competitions-error', err.message);
             }
-            await this.loadCompetitionsView();
         },
 
         showError(id, msg) {
