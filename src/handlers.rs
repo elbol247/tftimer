@@ -915,13 +915,7 @@ pub async fn update_match(
     // a team's roster is only replaced when that team is provided.
     let result = write_and_rerate(&mut conn, |tx| {
         crate::models::update_match(tx, match_id, t1s, t2s, body.winner)?;
-        if !body.team1.is_empty() {
-            crate::models::replace_match_players(tx, match_id, 1, &body.team1)?;
-        }
-        if !body.team2.is_empty() {
-            crate::models::replace_match_players(tx, match_id, 2, &body.team2)?;
-        }
-        Ok(())
+        crate::models::replace_match_teams(tx, match_id, &body.team1, &body.team2)
     });
     if let Err(e) = result {
         return server_error("Failed to update match", e);

@@ -158,8 +158,9 @@ pub fn update_session_duration(
 
 /// Insert a match into a session.
 /// 
-/// If `team1` or `team2` is empty or not provided, the function uses the
-/// session's default team composition (stored in `session_players`).
+/// If `team1` or `team2` is empty, that side comes from the session's current
+/// lineup (`lineup::get_lineup`). The match's resolved teams then become the
+/// current lineup, so the next blank match continues with them.
 ///
 /// Does not open its own transaction: the caller runs this inside one (together
 /// with the Elo recalculation) so the match and its ratings commit atomically.
@@ -172,7 +173,7 @@ pub fn insert_match(
     team2_score: Option<i64>,
     winner: Option<i64>,
 ) -> Result<i64> {
-    let (default_team1, default_team2) = db::get_session_teams(tx, session_id)?;
+    let (default_team1, default_team2) = crate::lineup::get_lineup(tx, session_id)?;
 
     // Resolve team1: use provided players or defaults
     let resolved_team1 = if team1.is_empty() {
@@ -211,6 +212,8 @@ pub fn insert_match(
             (match_id, p.id),
         )?;
     }
+
+    crate::lineup::set_lineup(tx, session_id, &resolved_team1, &resolved_team2)?;
 
     Ok(match_id)
 }
@@ -349,29 +352,41 @@ pub fn players_in_match(conn: &rusqlite::Connection, match_id: i64, team: i64) -
     Ok(players)
 }
 
-/// Replace all players in a match for a specific team.
-/// This deletes existing players and inserts new ones.
-pub fn replace_match_players(
+/// Replace a match's teams. An empty side is left unchanged.
+///
+/// Rows for every player being placed are cleared first, whichever side they
+/// were on, so moving a player across sides can't hit the
+/// (match_id, player_id) primary key.
+pub fn replace_match_teams(
     conn: &rusqlite::Connection,
     match_id: i64,
-    team: i64,
-    player_names: &[String],
+    team1: &[String],
+    team2: &[String],
 ) -> Result<()> {
-    // Delete existing players for this team
-    conn.execute(
-        "DELETE FROM match_players WHERE match_id = ?1 AND team = ?2",
-        (match_id, team),
-    )?;
-    
-    // Insert new players
-    for name in player_names {
-        let player = get_or_create_player(conn, name)?;
+    let mut placed = Vec::new();
+    for (team, names) in [(1i64, team1), (2, team2)] {
+        if names.is_empty() {
+            continue;
+        }
+        conn.execute(
+            "DELETE FROM match_players WHERE match_id = ?1 AND team = ?2",
+            (match_id, team),
+        )?;
+        for name in names {
+            let p = get_or_create_player(conn, name)?;
+            conn.execute(
+                "DELETE FROM match_players WHERE match_id = ?1 AND player_id = ?2",
+                (match_id, p.id),
+            )?;
+            placed.push((p.id, team));
+        }
+    }
+    for (player_id, team) in placed {
         conn.execute(
             "INSERT INTO match_players (match_id, player_id, team) VALUES (?1, ?2, ?3)",
-            (match_id, player.id, team),
+            (match_id, player_id, team),
         )?;
     }
-    
     Ok(())
 }
 
@@ -1081,6 +1096,47 @@ mod scope_tests {
     fn load_scope_unknown_id_is_none() {
         let (path, conn) = db::open_temp("scope_unknown");
         assert!(competitions::load_scope(&conn, 999, NOW).unwrap().is_none());
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod match_team_tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn names(team: &[Player]) -> Vec<String> {
+        team.iter().map(|p| p.name.clone()).collect()
+    }
+
+    #[test]
+    fn replace_match_teams_can_move_players_across_sides() {
+        let (path, mut conn) = crate::db::open_temp("match_teams_swap");
+        let sid = insert_session(&mut conn, "2026-11-30 10:00:00", None, &s(&["A", "B"]), &s(&["C", "D"]), None).unwrap();
+        let mid = insert_match(&conn, sid, &[], &[], Some(10), Some(5), Some(1)).unwrap();
+
+        replace_match_teams(&conn, mid, &s(&["A", "C"]), &s(&["B", "D"])).unwrap();
+
+        let m = get_matches_for_session(&conn, sid).unwrap().pop().unwrap();
+        assert_eq!((names(&m.team1), names(&m.team2)), (s(&["A", "C"]), s(&["B", "D"])));
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn replace_match_teams_empty_side_is_unchanged() {
+        let (path, mut conn) = crate::db::open_temp("match_teams_one_side");
+        let sid = insert_session(&mut conn, "2026-11-30 10:00:00", None, &s(&["A", "B"]), &s(&["C", "D"]), None).unwrap();
+        let mid = insert_match(&conn, sid, &[], &[], Some(10), Some(5), Some(1)).unwrap();
+
+        replace_match_teams(&conn, mid, &s(&["A", "E"]), &[]).unwrap();
+
+        let m = get_matches_for_session(&conn, sid).unwrap().pop().unwrap();
+        assert_eq!((names(&m.team1), names(&m.team2)), (s(&["A", "E"]), s(&["C", "D"])));
         drop(conn);
         let _ = std::fs::remove_file(path);
     }

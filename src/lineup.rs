@@ -101,6 +101,46 @@ mod tests {
         cleanup(path, conn);
     }
 
+    fn last_match_names(conn: &Connection, sid: i64) -> (Vec<String>, Vec<String>) {
+        let m = models::get_matches_for_session(conn, sid).unwrap().pop().unwrap();
+        (names(&m.team1), names(&m.team2))
+    }
+
+    #[test]
+    fn blank_match_uses_lineup_not_starting_teams() {
+        let (path, mut conn) = db::open_temp("lineup_blank_match");
+        let sid = models::insert_session(&mut conn, "2026-11-30 10:00:00", None, &s(&["A", "B"]), &s(&["C", "D"]), None).unwrap();
+        set_lineup(&conn, sid, &s(&["A", "C"]), &s(&["B", "D"])).unwrap();
+        models::insert_match(&conn, sid, &[], &[], Some(10), Some(5), Some(1)).unwrap();
+        assert_eq!(last_match_names(&conn, sid), (s(&["A", "C"]), s(&["B", "D"])));
+        cleanup(path, conn);
+    }
+
+    #[test]
+    fn explicit_match_teams_become_lineup() {
+        let (path, mut conn) = db::open_temp("lineup_explicit_match");
+        let sid = models::insert_session(&mut conn, "2026-11-30 10:00:00", None, &s(&["A", "B"]), &s(&["C", "D"]), None).unwrap();
+        models::insert_match(&conn, sid, &s(&["A", "D"]), &s(&["B", "C"]), Some(10), Some(5), Some(1)).unwrap();
+        let (t1, t2) = get_lineup(&conn, sid).unwrap();
+        assert_eq!((names(&t1), names(&t2)), (s(&["A", "D"]), s(&["B", "C"])));
+        cleanup(path, conn);
+    }
+
+    #[test]
+    fn delete_and_edit_do_not_touch_lineup() {
+        let (path, mut conn) = db::open_temp("lineup_edit_delete");
+        let sid = models::insert_session(&mut conn, "2026-11-30 10:00:00", None, &s(&["A", "B"]), &s(&["C", "D"]), None).unwrap();
+        let mid = models::insert_match(&conn, sid, &s(&["A", "D"]), &s(&["B", "C"]), Some(10), Some(5), Some(1)).unwrap();
+        set_lineup(&conn, sid, &s(&["A", "B"]), &s(&["C", "D"])).unwrap();
+
+        models::replace_match_teams(&conn, mid, &s(&["A", "C"]), &s(&["B", "D"])).unwrap();
+        models::delete_match(&conn, mid).unwrap();
+
+        let (t1, t2) = get_lineup(&conn, sid).unwrap();
+        assert_eq!((names(&t1), names(&t2)), (s(&["A", "B"]), s(&["C", "D"])));
+        cleanup(path, conn);
+    }
+
     /// Seed a session the way a pre-lineup database would have it: starting
     /// teams in session_players, matches in match_players, no lineup rows.
     fn legacy_session(conn: &Connection, t1: &[&str], t2: &[&str], matches: &[(&[&str], &[&str])]) -> i64 {
