@@ -179,7 +179,9 @@ pub async fn delete_competition(path: web::Path<i64>) -> impl Responder {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct SetSessionTournament {
-    /// Tournament id, or `null` to detach the session.
+    /// Tournament id, or `null` to detach the session. Required: a missing
+    /// field is a 400, so a typo can't silently detach the session.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub tournament_id: Option<i64>,
 }
 
@@ -237,6 +239,16 @@ mod tests {
         assert_eq!(null.ended_at, Some(serde_json::Value::Null));
         let ts: UpdateCompetition = serde_json::from_str(r#"{"ended_at":"2026-12-02"}"#).unwrap();
         assert_eq!(ts.ended_at, Some(serde_json::Value::String("2026-12-02".into())));
+    }
+
+    #[test]
+    fn set_session_tournament_requires_the_field() {
+        assert!(serde_json::from_str::<SetSessionTournament>("{}").is_err());
+        assert!(serde_json::from_str::<SetSessionTournament>(r#"{"tournamentId":3}"#).is_err());
+        let untag: SetSessionTournament = serde_json::from_str(r#"{"tournament_id":null}"#).unwrap();
+        assert_eq!(untag.tournament_id, None);
+        let tag: SetSessionTournament = serde_json::from_str(r#"{"tournament_id":3}"#).unwrap();
+        assert_eq!(tag.tournament_id, Some(3));
     }
 
     #[test]

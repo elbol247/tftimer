@@ -2147,9 +2147,18 @@
                 container.innerHTML = '<p style="color: #666;">No seasons or tournaments yet.</p>';
                 return;
             }
+            // Local "YYYY-MM-DD HH:MM:SS", comparable with the server's timestamps.
+            const d = new Date();
+            const pad = n => String(n).padStart(2, '0');
+            const now = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+            const seasonStatus = c => {
+                if (c.current) return '<strong style="color: #28a745;">current</strong>';
+                if (c.starts_at > now) return 'upcoming';
+                return c.ends_at ? `ended ${c.ends_at.slice(0, 10)}` : 'upcoming';
+            };
             const row = c => {
                 const status = c.kind === 'season'
-                    ? (c.current ? '<strong style="color: #28a745;">current</strong>' : (c.ends_at ? `ended ${c.ends_at.slice(0, 10)}` : 'upcoming'))
+                    ? seasonStatus(c)
                     : (c.ended_at ? `finished ${c.ended_at.slice(0, 10)}` : '<strong style="color: #28a745;">active</strong>');
                 const finish = c.kind === 'tournament'
                     ? `<button class="secondary" onclick="app.updateCompetition(${c.id}, { ended_at: ${c.ended_at ? 'null' : "'now'"} })">${c.ended_at ? 'Reopen' : 'Finish'}</button>`
