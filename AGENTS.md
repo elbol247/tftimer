@@ -41,12 +41,14 @@ NEVER run dev against the stable DB. The two scripts already isolate them via
 - With `TFTIMER_PORT` unset the server binds **8082** (dev's port), so a bare
   run can't collide with stable. Stable gets 8081 only because
   `run-stable.sh` sets it explicitly; keep it that way.
-- `db::migrate` runs with foreign keys OFF; `db::open` turns on
+- `db::migrate` runs with foreign keys explicitly OFF (`open_for_migration`;
+  the bundled SQLite is compiled with `SQLITE_DEFAULT_FOREIGN_KEYS=1`, so
+  every new connection starts with them ON — do not remove that pragma); `db::open` turns on
   `PRAGMA foreign_keys` only for the connections used after the migrations.
   Keep it that way: the legacy migrations rebuild tables with
   `DROP TABLE`, which with foreign keys on would cascade-delete matches.
 - Every write that changes matches (create/update/delete) must go through
-  `handlers::write_and_rerate`, which runs the write and
+  `handlers::matches::write_and_rerate`, which runs the write and
   `elo::recalculate_in` in ONE transaction. Do not call
   `recalculate_and_save_ratings` after a separately committed write.
 - Season/tournament (competition) Elo is computed on demand by replaying the

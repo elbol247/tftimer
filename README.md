@@ -14,7 +14,8 @@ a single-page `frontend.html` and a JSON API backed by a local SQLite database.
 ## Layout
 ```
 src/main.rs        App wiring, routes, config env vars, DB tests
-src/handlers.rs    HTTP handlers + DB connection (connect())
+src/handlers/      HTTP handlers (split by area) + DB connection (connect())
+src/api_error.rs   ApiError type: error bodies are always {"error": ...}
 src/db.rs          SQLite open + schema init/migrations + auto-backup
 src/models.rs      Data models + DB query helpers
 src/elo.rs         Elo rating computation (global + on-demand competition replay)
@@ -83,7 +84,7 @@ When the dev build is verified good:
 - SQLite file, **gitignored** (`*.db`). The live data is `data/stable/tftimer.db`.
 - The schema self-migrates on open (`src/db.rs`): `init_schema` plus guarded
   migrations.
-- Opening the DB also writes a timestamped snapshot `data/stable/tftimer.db.bak.*`
+- Startup (`db::migrate`) also writes a timestamped snapshot `data/stable/tftimer.db.bak.*`
   (auto-backup). **Never** edit the schema or run manual SQL against the stable
   DB without a backup — see `AGENTS.md` / `.agents/skills/tftimer-db-backup`.
 - With `TFTIMER_DB` unset the server uses `data/dev/tftimer.db`; the live
