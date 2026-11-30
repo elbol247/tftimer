@@ -50,12 +50,12 @@ pub fn db_path() -> String {
 
 /// One-time startup setup: backup, schema, migrations and the first-time
 /// lineup backfill. Called once from `main` before the server starts.
-/// Foreign keys stay OFF here: the legacy migrations rebuild tables via
+/// Foreign keys are explicitly turned OFF here (the bundled SQLite defaults
+/// them to ON): the legacy migrations rebuild tables via
 /// DROP TABLE, which with foreign keys enabled would cascade-delete rows.
 pub fn migrate(path: &str) -> Result<()> {
     backup_before_open(path);
-    let conn = Connection::open(path)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let conn = open_for_migration(path)?;
     // Backfill lineups only when the table is first created.
     let had_lineup_table: bool = conn
         .query_row(
@@ -72,6 +72,16 @@ pub fn migrate(path: &str) -> Result<()> {
         crate::lineup::backfill(&conn)?;
     }
     Ok(())
+}
+
+/// Open the connection used by `migrate`, with foreign keys explicitly OFF.
+/// The bundled SQLite is compiled with SQLITE_DEFAULT_FOREIGN_KEYS=1, so
+/// without this pragma every new connection starts with them ON.
+fn open_for_migration(path: &str) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.pragma_update(None, "foreign_keys", false)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(conn)
 }
 
 /// Open a per-request connection to an already-migrated database.
@@ -313,4 +323,20 @@ pub fn get_session_teams(
         .collect::<Result<Vec<_>>>()?;
 
     Ok((team1, team2))
+}
+
+#[cfg(test)]
+mod fk_tests {
+    use super::*;
+
+    #[test]
+    fn migration_connection_has_foreign_keys_off() {
+        let path = std::env::temp_dir().join(format!("tftimer_test_fk_{}.db", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let conn = open_for_migration(path.to_str().unwrap()).unwrap();
+        let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk, 0);
+        drop(conn);
+        let _ = fs::remove_file(&path);
+    }
 }
