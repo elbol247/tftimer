@@ -71,20 +71,22 @@ pub struct Match {
     pub team2: Vec<Player>,
 }
 
-/// Get or create a player by name (case-insensitive lookup, keeps original casing).
+/// Get or create a player by name. The name is trimmed; lookup is
+/// case-insensitive (full Unicode) and ignores surrounding whitespace on both
+/// sides. New players are stored trimmed; existing ones keep their stored name.
 pub fn get_or_create_player(conn: &rusqlite::Connection, name: &str) -> Result<Player> {
-    let lower = name.to_lowercase();
-    // try to find existing (case-insensitive)
-    if let Some(p) = conn
-        .query_row(
-            "SELECT id, name FROM players WHERE lower(name) = ?1",
-            [lower],
-            |row| Ok(Player { id: row.get(0)?, name: row.get(1)? }),
-        )
-        .ok()
-    {
-        return Ok(p);
+    let name = name.trim();
+    let key = name.to_lowercase();
+    // SQLite's lower() is ASCII-only, so compare in Rust.
+    let mut stmt = conn.prepare("SELECT id, name FROM players ORDER BY id")?;
+    let rows = stmt.query_map([], |row| Ok(Player { id: row.get(0)?, name: row.get(1)? }))?;
+    for row in rows {
+        let p = row?;
+        if p.name.trim().to_lowercase() == key {
+            return Ok(p);
+        }
     }
+    drop(stmt);
     conn.execute("INSERT INTO players (name) VALUES (?1)", [name])?;
     let id = conn.last_insert_rowid();
     Ok(Player { id, name: name.to_string() })
@@ -1151,6 +1153,46 @@ mod match_team_tests {
 
         let m = get_matches_for_session(&conn, sid).unwrap().pop().unwrap();
         assert_eq!((names(&m.team1), names(&m.team2)), (s(&["A", "E"]), s(&["C", "D"])));
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod player_name_tests {
+    use super::*;
+
+    #[test]
+    fn non_ascii_capital_resolves_to_same_player() {
+        let (path, conn) = crate::db::open_temp("player_unicode");
+        let a = get_or_create_player(&conn, "Šimon").unwrap();
+        let b = get_or_create_player(&conn, "Šimon").unwrap();
+        let c = get_or_create_player(&conn, "ŠIMON").unwrap();
+        let d = get_or_create_player(&conn, "šimon").unwrap();
+        assert_eq!((a.id, a.id, a.id), (b.id, c.id, d.id));
+        assert_eq!(d.name, "Šimon");
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn names_are_trimmed_on_store() {
+        let (path, conn) = crate::db::open_temp("player_trim");
+        let a = get_or_create_player(&conn, " Alice ").unwrap();
+        assert_eq!(a.name, "Alice");
+        let b = get_or_create_player(&conn, "alice").unwrap();
+        assert_eq!((b.id, b.name.as_str()), (a.id, "Alice"));
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn preexisting_untrimmed_row_is_found() {
+        let (path, conn) = crate::db::open_temp("player_untrimmed");
+        conn.execute("INSERT INTO players (name) VALUES (' Bob')", []).unwrap();
+        let id = conn.last_insert_rowid();
+        let p = get_or_create_player(&conn, "bob").unwrap();
+        assert_eq!((p.id, p.name.as_str()), (id, " Bob"));
         drop(conn);
         let _ = std::fs::remove_file(path);
     }
