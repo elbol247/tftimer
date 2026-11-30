@@ -46,6 +46,11 @@ NEVER run dev against the stable DB. The two scripts already isolate them via
   `handlers::write_and_rerate`, which runs the write and
   `elo::recalculate_in` in ONE transaction. Do not call
   `recalculate_and_save_ratings` after a separately committed write.
+- Season/tournament (competition) Elo is computed on demand by replaying the
+  competition's matches through `elo::replay` (the same core as global Elo);
+  it is never stored. Only global Elo lives in `match_ratings`. Season
+  membership is derived from `sessions.started_at`; tournament membership is
+  `sessions.tournament_id`.
 
 ## Database rules
 - **DEV DB (`data/dev/tftimer.db`):** You can do whatever you want—no backup needed.

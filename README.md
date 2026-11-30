@@ -17,7 +17,9 @@ src/main.rs        App wiring, routes, config env vars, DB tests
 src/handlers.rs    HTTP handlers + DB connection (connect())
 src/db.rs          SQLite open + schema init/migrations + auto-backup
 src/models.rs      Data models + DB query helpers
-src/elo.rs         Elo rating computation
+src/elo.rs         Elo rating computation (global + on-demand competition replay)
+src/competitions.rs           Seasons & tournaments: model, membership, Scope
+src/competition_handlers.rs   HTTP handlers for /competitions and session tagging
 frontend.html      Single-page UI (served at /)
 data/stable/       The always-on "stable" instance's DB + frozen frontend
 data/dev/          The development instance's DB (separate from stable)
@@ -84,13 +86,30 @@ When the dev build is verified good:
 - Opening the DB also writes a timestamped snapshot `data/stable/tftimer.db.bak.*`
   (auto-backup). **Never** edit the schema or run manual SQL against the stable
   DB without a backup — see `AGENTS.md` / `.agents/skills/tftimer-db-backup`.
-- The root `tftimer.db` is the default fallback (used by `cargo test` and bare
-  runs); the live stable data lives in `data/stable/tftimer.db`.
+- With `TFTIMER_DB` unset the server uses `data/dev/tftimer.db`; the live
+  stable data lives in `data/stable/tftimer.db`.
 
 ## API
-JSON API under `/sessions`, `/players`, `/stats`, `/elo/*`, etc. Interactive docs:
+JSON API under `/sessions`, `/players`, `/stats`, `/elo/*`, `/competitions`, etc.
+Interactive docs:
 - `GET /openapi.json`
 - `GET /swagger-ui`
+
+### Seasons & tournaments
+- A **season** runs from its start until the next season starts; sessions belong
+  to it automatically by `started_at`. A **tournament** contains only sessions
+  attached to it. Tournament matches count in the tournament, the season and
+  All Time.
+- `GET /competitions?kind=season|tournament`, `POST /competitions`
+  `{kind, name, starts_at?}`, `PATCH /competitions/{id}` `{name?, starts_at?,
+  ended_at?}` (`ended_at` finishes a tournament, `null` reopens it),
+  `DELETE /competitions/{id}`.
+- `POST /sessions` accepts `tournament_id` (active tournaments only);
+  `PUT /sessions/{id}/tournament` `{"tournament_id": id | null}` re-tags any time.
+- `/stats`, `/stats/teams`, `/stats/global` and `/elo/ratings` accept
+  `competition=<id>`: records come from that competition only, and Elo is
+  replayed from its matches starting everyone at 1200 (never stored; `range`
+  does not limit it). Without `competition` everything is global, as before.
 
 ## Build
 ```bash
@@ -102,6 +121,5 @@ cargo build               # debug binary at target/debug/tftimer
 ```bash
 cargo test
 ```
-> The `test_db` module in `src/main.rs` opens the literal root `tftimer.db`
-> (read-only) — it does **not** touch `data/stable` or `data/dev`. If you extend
-> the tests to write, point them at `data/dev` via `TFTIMER_DB` instead.
+> Tests seed throwaway databases in the OS temp dir via `db::open_temp`; they
+> never touch `data/stable`, `data/dev` or a root `tftimer.db`.
