@@ -67,28 +67,24 @@ fn parse_duration(arg: &str) -> Option<i64> {
     let mut total: i64 = 0;
     let mut num = String::new();
     for ch in s.chars() {
-        if ch.is_ascii_digit() {
-            num.push(ch);
-        } else if ch == 'h' || ch == 'H' {
-            let v: i64 = num.parse().ok()?;
-            total += v * 3600;
-            num.clear();
-        } else if ch == 'm' || ch == 'M' {
-            let v: i64 = num.parse().ok()?;
-            total += v * 60;
-            num.clear();
-        } else if ch == 's' || ch == 'S' {
-            let v: i64 = num.parse().ok()?;
-            total += v;
-            num.clear();
-        } else {
-            return None;
-        }
+        let unit = match ch {
+            c if c.is_ascii_digit() => {
+                num.push(c);
+                continue;
+            }
+            'h' | 'H' => 3600,
+            'm' | 'M' => 60,
+            's' | 'S' => 1,
+            _ => return None,
+        };
+        let v: i64 = num.parse().ok()?;
+        total = total.checked_add(v.checked_mul(unit)?)?;
+        num.clear();
     }
     // trailing number = minutes by default (common for football sessions)
     if !num.is_empty() {
         let v: i64 = num.parse().ok()?;
-        total += v * 60;
+        total = total.checked_add(v.checked_mul(60)?)?;
     }
     if total <= 0 {
         None
@@ -532,9 +528,17 @@ pub async fn create_session(data: web::Json<CreateSession>) -> impl Responder {
             Err(e) => return crate::competition_handlers::competition_error(e, "tournament", tid),
         },
     };
-    let started = body
-        .started_at
-        .unwrap_or_else(|| Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
+    let started = match body.started_at {
+        Some(ref raw) => match crate::competitions::normalize_timestamp(raw) {
+            Some(n) => n,
+            None => {
+                return HttpResponse::BadRequest().json(serde_json::json!({
+                    "error": format!("Invalid started_at '{raw}': use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS")
+                }))
+            }
+        },
+        None => Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+    };
     match insert_session(&mut conn, &started, dur, &body.team1, &body.team2, body.tournament_id) {
         Ok(id) => {
             HttpResponse::Created().json(CreateSessionResponse {
@@ -909,6 +913,14 @@ fn validate_match_input(
             return Err(HttpResponse::BadRequest().json(serde_json::json!({
                 "error": "winner must be 1, 2, or omitted for a draw"
             })));
+        }
+        if let Some(MatchScore { team1: Some(a), team2: Some(b) }) = score {
+            let consistent = if w == 1 { a > b } else { b > a };
+            if !consistent {
+                return Err(HttpResponse::BadRequest().json(serde_json::json!({
+                    "error": "winner contradicts the score"
+                })));
+            }
         }
     }
     Ok(())
@@ -1892,6 +1904,42 @@ mod test_lineup {
     fn set_lineup_requires_both_fields() {
         assert!(serde_json::from_str::<SetLineup>(r#"{"team1":["A"]}"#).is_err());
         assert!(serde_json::from_str::<SetLineup>(r#"{"team1":["A"],"team2":["B"]}"#).is_ok());
+    }
+
+    fn ms(a: Option<i64>, b: Option<i64>) -> Option<MatchScore> {
+        Some(MatchScore { team1: a, team2: b })
+    }
+
+    fn check_winner(score: Option<MatchScore>, winner: Option<i64>) -> bool {
+        validate_match_input(&s(&["A"]), &s(&["B"]), &score, winner).is_ok()
+    }
+
+    #[test]
+    fn winner_must_not_contradict_score() {
+        assert!(!check_winner(ms(Some(3), Some(10)), Some(1)));
+        assert!(!check_winner(ms(Some(10), Some(3)), Some(2)));
+        assert!(!check_winner(ms(Some(5), Some(5)), Some(1)));
+        assert!(check_winner(ms(Some(10), Some(3)), Some(1)));
+        assert!(check_winner(ms(Some(3), Some(10)), Some(2)));
+        assert!(check_winner(ms(Some(6), Some(3)), None));
+        assert!(check_winner(ms(Some(3), None), Some(2)));
+        assert!(check_winner(None, Some(1)));
+    }
+
+    #[test]
+    fn parse_duration_overflow_is_none() {
+        assert_eq!(parse_duration("99999999999999999h"), None);
+        assert_eq!(parse_duration("9223372036854775807"), None);
+        assert_eq!(parse_duration("1h30m"), Some(5400));
+        assert_eq!(parse_duration("90"), Some(5400));
+    }
+
+    #[test]
+    fn started_at_normalization_for_create() {
+        use crate::competitions::normalize_timestamp;
+        assert_eq!(normalize_timestamp("2026-12-01").as_deref(), Some("2026-12-01 00:00:00"));
+        assert_eq!(normalize_timestamp("2026-12-01 18:30:00").as_deref(), Some("2026-12-01 18:30:00"));
+        assert_eq!(normalize_timestamp("garbage"), None);
     }
 
     #[actix_web::test]
