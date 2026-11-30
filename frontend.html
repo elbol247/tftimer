@@ -95,11 +95,11 @@
         .match-form .score-row .form-row { align-items: center; }
         .match-form .score-row label { font-weight: 600; }
         .match-form .score-input { width: 60px; text-align: center; font-size: 16px; font-weight: bold; }
-        .finish-session { margin-top: 20px; padding: 12px; background: #28a745; border-radius: 4px; cursor: pointer; transition: all 0.2s; }
-        .finish-session:hover:not(.disabled) { background: #218838; transform: translateY(-1px); }
-        .finish-session.disabled { background: #6c757d; cursor: not-allowed; opacity: 0.7; }
-        .finish-session .finish-duration-input { margin-top: 8px; width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; }
-        .finish-session .finish-duration-input::placeholder { color: #999; }
+        .finish-session { margin-top: 8px; padding: 12px; width: 100%; box-sizing: border-box; background: #28a745; border-radius: 4px; cursor: pointer; transition: all 0.2s; }
+        .finish-session:hover:not(.disabled):not(:disabled) { background: #218838; transform: translateY(-1px); }
+        .finish-session.disabled, .finish-session:disabled { background: #6c757d; cursor: not-allowed; opacity: 0.7; }
+        .finish-duration-input { display: block; margin-top: 20px; width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; }
+        .finish-duration-input::placeholder { color: #999; }
         .player-list {
             display: flex;
             gap: 8px;
@@ -306,7 +306,7 @@
     <div id="session-modal" class="hidden" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; border-radius: 8px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); z-index: 1000; max-width: 90%; max-height: 90vh; overflow-y: auto;">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px;">
             <h2 id="session-modal-title">Session Details</h2>
-            <button onclick="document.getElementById('session-modal').classList.add('hidden');" style="background: none; border: none; font-size: 24px; cursor: pointer; color: #666; line-height: 1;">&times;</button>
+            <button onclick="app.closeSessionModal()" style="background: none; border: none; font-size: 24px; cursor: pointer; color: #666; line-height: 1;">&times;</button>
         </div>
         
         <!-- Tabs -->
@@ -319,6 +319,7 @@
         <div id="match-form-container" class="hidden" style="margin-top: 20px;">
             <h3 id="match-form-title" style="margin-top: 20px;">Add Match</h3>
             <div id="match-error" class="error hidden" style="margin-bottom: 15px;"></div>
+            <div id="match-success" class="success hidden" style="margin-bottom: 15px;"></div>
             <div class="match-form">
                 <form onsubmit="app.addMatch(event)">
                     <div class="form-row">
@@ -357,9 +358,10 @@
         <div style="margin-top: 20px; display: flex; gap: 10px;">
             <div style="flex: 1;">
                 <div id="finish-error" class="error hidden" style="margin-bottom: 10px;"></div>
-                <button id="finish-session-btn" onclick="app.finishSession()" class="finish-session disabled" data-tooltip="Session is ongoing - click to finish">
+                <div id="finish-success" class="success hidden" style="margin-bottom: 10px;"></div>
+                <input type="text" id="finish-duration" class="finish-duration-input" placeholder="Duration (optional — auto-fills if empty, e.g. 45m, 1h30m)">
+                <button type="button" id="finish-session-btn" onclick="app.finishSession()" class="finish-session disabled" disabled data-tooltip="Session is ongoing - click to finish">
                     <span>✓ Finish Session</span>
-                    <input type="text" id="finish-duration" class="finish-duration-input" placeholder="Duration (optional — auto-fills if empty, e.g. 45m, 1h30m)" onclick="event.stopPropagation();" oninput="event.stopPropagation();" onmousedown="event.stopPropagation();">
                 </button>
             </div>
         </div>
@@ -517,6 +519,8 @@
             <button onclick="document.getElementById('player-modal').classList.add('hidden');" style="background: none; border: none; font-size: 24px; cursor: pointer; color: #666; line-height: 1;">&times;</button>
         </div>
         
+        <div id="player-error" class="error hidden" style="margin-bottom: 15px;"></div>
+
         <!-- Player Stats Summary -->
         <div id="player-stats-summary" style="margin-bottom: 20px; padding: 15px; background: #f8f9fa; border-radius: 6px;">
             <!-- Content will be injected here -->
@@ -551,6 +555,40 @@
         return data !== null ? data : text;
     }
 
+    const pad2 = n => String(n).padStart(2, '0');
+
+    // Local calendar date as YYYY-MM-DD (never toISOString(): that is UTC).
+    function localDate(d = new Date()) {
+        return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    }
+
+    // Local "YYYY-MM-DD HH:MM:SS", comparable with the server's timestamps.
+    function localDateTime(d = new Date()) {
+        return `${localDate(d)} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+    }
+
+    // Parse the server's local "YYYY-MM-DD HH:MM:SS" timestamp explicitly
+    // (new Date(string) is implementation-defined for this shape). Also takes a
+    // bare date. Returns null when the text is not a timestamp.
+    function parseTimestamp(text) {
+        const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(String(text == null ? '' : text).trim());
+        if (!m) return null;
+        const d = new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+        return isNaN(d.getTime()) ? null : d;
+    }
+
+    // Display text for a server timestamp; falls back to the raw text.
+    function formatTimestamp(text) {
+        const d = parseTimestamp(text);
+        return d ? d.toLocaleString() : String(text == null ? '' : text);
+    }
+
+    // toFixed that shows a dash instead of throwing/NaN for null, undefined or non-numbers.
+    function fixed(value, digits) {
+        const n = typeof value === 'number' ? value : (value == null || value === '' ? NaN : Number(value));
+        return Number.isFinite(n) ? n.toFixed(digits) : '–';
+    }
+
     // JSON request helper for bodies: api(url, jsonOpts('POST', payload)).
     function jsonOpts(method, payload) {
         return {
@@ -565,6 +603,11 @@
         sessions: [],
         currentSessionMatches: [],  // Store matches for current session modal
         competitions: [],           // Seasons and tournaments, newest first
+        players: [],                // Last /players response (kept for the chip list)
+        currentSession: null,       // Session open in the modal
+        _seq: {},                   // Per-key request counters (see startRequest)
+        _timers: {},                // Per-element success-message timers
+        _detailToken: 0,            // Bumped whenever the session modal opens or closes
         
         // Show the running server's version next to the title.
         async loadVersion() {
@@ -623,19 +666,21 @@
                 this.loadStats();
                 this.loadTeamStats();
             }
-            if (view === 'global') this.loadGlobalStats();
             if (view === 'competitions') this.loadCompetitionsView();
             if (view === 'daily') {
-                // Set today's date as default
-                const today = new Date().toISOString().split('T')[0];
-                document.getElementById('daily-date').value = today;
+                // Default to today (local date) only when no date is chosen yet.
+                const dateInput = document.getElementById('daily-date');
+                if (!dateInput.value) dateInput.value = localDate();
                 this.loadDailySummary();
             }
         },
         
         async createSession(e) {
             e.preventDefault();
-            
+            const submitBtn = e.target.querySelector('button[type="submit"]');
+            if (submitBtn && submitBtn.disabled) return;
+            document.getElementById('create-error').classList.add('hidden');
+
             const team1Input = document.getElementById('team1-input').value;
             const team2Input = document.getElementById('team2-input').value;
             const durationInput = document.getElementById('duration-input').value;
@@ -653,48 +698,47 @@
             const tournamentId = document.getElementById('session-tournament').value;
             if (tournamentId) payload.tournament_id = parseInt(tournamentId);
             
+            if (submitBtn) submitBtn.disabled = true;
             try {
                 const created = await api('/sessions', jsonOpts('POST', payload));
 
-                document.getElementById('create-success').textContent = 'Session created successfully!';
-                document.getElementById('create-success').classList.remove('hidden');
+                this.showSuccess('create-success', 'Session created successfully!');
                 document.getElementById('team1-input').value = '';
                 document.getElementById('team2-input').value = '';
                 document.getElementById('duration-input').value = '';
                 document.getElementById('session-tournament').value = '';
-                
-                setTimeout(() => {
-                    document.getElementById('create-success').classList.add('hidden');
-                }, 3000);
-                
-                await this.loadSessions();
-                
-                // Refresh stats since a new session was added
-                await this.loadGlobalStats();
 
-                // Jump straight into the new session.
-                await this.showSessionDetail(created.id);
+                // A new session changes the list and the stats.
+                await this.refreshAll();
+
+                // Jump straight into the new session. The Create view is what
+                // the user sees, so a failure is reported there.
+                await this.showSessionDetail(created.id, 'create-error');
             } catch (err) {
                 this.showError('create-error', err.message);
+            } finally {
+                if (submitBtn) submitBtn.disabled = false;
             }
         },
         
         async loadSessions() {
+            const current = this.startRequest('sessions');
             try {
-                this.sessions = await api('/sessions');
+                const sessions = await api('/sessions');
+                if (!current()) return;
+                this.sessions = sessions;
                 document.getElementById('sessions-error').classList.add('hidden');
 
                 const container = document.getElementById('sessions-list');
-                if (this.sessions.length === 0) {
-                    container.innerHTML = '<p>No sessions yet. Create one to get started!</p>';
-                    return;
-                }
-                
-                container.innerHTML = this.sessions.map(s => this.renderSessionCard(s)).join('');
-                
+                container.innerHTML = this.sessions.length === 0
+                    ? '<p>No sessions yet. Create one to get started!</p>'
+                    : this.sessions.map(s => this.renderSessionCard(s)).join('');
+
                 // Reload players after sessions to keep the list up-to-date
+                // (also when the list is empty, so stale chips go away).
                 await this.loadPlayers();
             } catch (err) {
+                if (!current()) return;
                 console.error('Failed to load sessions:', err);
                 this.showError('sessions-error', 'Failed to load sessions: ' + err.message);
             }
@@ -703,9 +747,10 @@
         async loadPlayers() {
             try {
                 const players = await api('/players');
-                
+                this.players = players || [];
+
                 const container = document.getElementById('existing-players-container');
-                if (!players || players.length === 0) {
+                if (this.players.length === 0) {
                     container.innerHTML = '<p style="color: #666; margin: 0;">No players yet. Create a session to add players!</p>';
                     return;
                 }
@@ -827,18 +872,14 @@
         },
         
         updatePlayerList() {
-            // Re-render the player list to update checkmarks
-            const players = [];
-            this.sessions.forEach(session => {
-                session.team1.forEach(p => players.push(p));
-                session.team2.forEach(p => players.push(p));
-            });
+            // Re-render the player list to update checkmarks, from the cached
+            // /players response (renderPlayers also adds the session players).
             const container = document.getElementById('existing-players-container');
-            container.innerHTML = this.renderPlayers(players);
+            container.innerHTML = this.renderPlayers(this.players);
         },
         
         renderSessionCard(session) {
-            const started = new Date(session.started_at).toLocaleString();
+            const started = esc(formatTimestamp(session.started_at));
             const duration = esc(session.duration || 'Ongoing');
             const lineup = this.lineupOf(session);
             const team1Str = this.teamNames(lineup.team1);
@@ -859,7 +900,13 @@
             </div>`;
         },
         
-        async showSessionDetail(id) {
+        // errorId is where a load failure is shown: the sessions list when the
+        // modal is closed, the match form error when it is open, or the
+        // caller's own (visible) element.
+        async showSessionDetail(id, errorId) {
+            const token = ++this._detailToken;
+            const modalOpen = !document.getElementById('session-modal').classList.contains('hidden');
+            const failTo = errorId || (modalOpen ? 'match-error' : 'sessions-error');
             // Fetch full session details with matches from the server
             let session;
             let avgMatchTime = null;
@@ -877,13 +924,16 @@
                 matchCount = data.match_count != null ? data.match_count : (session.matches ? session.matches.length : 0);
             } catch (err) {
                 console.error('Failed to load session details:', err);
-                this.showError('sessions-error', 'Failed to load session details: ' + err.message);
+                if (token === this._detailToken) {
+                    this.showError(failTo, 'Failed to load session details: ' + err.message);
+                }
                 return;
             }
-            
-            if (!session) return;
-            
-            const started = new Date(session.started_at).toLocaleString();
+
+            // Another session was opened (or the modal closed) meanwhile.
+            if (token !== this._detailToken || !session) return;
+
+            const started = esc(formatTimestamp(session.started_at));
             const duration = esc(session.duration || 'Ongoing');
 
             // Set matches count in tab
@@ -902,6 +952,7 @@
             } catch (err) {
                 console.error('Failed to load match ratings:', err);
             }
+            if (token !== this._detailToken) return;
 
             // Build a player_id -> rating lookup for each match so ratings can be
             // shown inline in the match cards.
@@ -957,6 +1008,7 @@
             `;
             
             // Current session (lineup editing, match form) and its matches
+            const sameSession = this.currentSession && this.currentSession.id === session.id;
             this.currentSession = session;
             this.showMatchFormAddMode();
             this.loadLineupPrediction(session);
@@ -969,9 +1021,9 @@
             const matchFormContainer = document.getElementById('match-form-container');
             const finishTooltip = finishBtn.getAttribute('data-tooltip') || 'Session is ongoing - click to finish';
             
+            this.applyFinishState();
             if (session.duration === 'Ongoing') {
                 // Session is ongoing - show finish button
-                finishBtn.classList.remove('disabled');
                 finishBtn.setAttribute('title', finishTooltip);
                 finishBtn.setAttribute('aria-label', 'Finish Session - click to set duration');
                 
@@ -980,8 +1032,7 @@
                 durationInput.removeAttribute('readonly');
                 durationInput.value = '';
             } else {
-                // Session is finished - hide finish button
-                finishBtn.classList.add('disabled');
+                // Session is finished - the button is disabled (see applyFinishState)
                 finishBtn.setAttribute('title', 'Session is already finished');
                 finishBtn.setAttribute('aria-label', 'Finished Session - cannot finish again');
                 
@@ -994,12 +1045,14 @@
             // Always show match form (can add matches to finished sessions)
             matchFormContainer.classList.remove('hidden');
             
-            // Remove any existing error messages
-            const existingErrors = document.querySelectorAll('.match-error, .finish-error');
-            existingErrors.forEach(err => err.remove());
-            
-            // A finish error belongs to the session it happened in.
-            document.getElementById('finish-error').textContent = '';
+            // Errors belong to the session they happened in; success messages
+            // too, but they survive the reload of the same session.
+            this.clearMessage('match-error');
+            this.clearMessage('finish-error');
+            if (!sameSession) {
+                this.clearMessage('match-success');
+                this.clearMessage('finish-success');
+            }
             
             // Switch to overview tab by default
             this.switchSessionTab('overview');
@@ -1022,12 +1075,13 @@
                 overviewContent.classList.remove('hidden');
                 matchesContent.classList.add('hidden');
                 finishBtn.classList.remove('hidden');
+                finishDurationInput.classList.remove('hidden');
                 // Only show the error box when there is an error to show.
                 finishError.classList.toggle('hidden', !finishError.textContent.trim());
-                
+
                 // Restore read-only state based on session status
                 // This is set in showSessionDetail and should persist
-                if (finishBtn.classList.contains('disabled')) {
+                if (finishBtn.disabled) {
                     finishDurationInput.setAttribute('readonly', 'true');
                 } else {
                     finishDurationInput.removeAttribute('readonly');
@@ -1038,7 +1092,9 @@
                 overviewContent.classList.add('hidden');
                 matchesContent.classList.remove('hidden');
                 finishBtn.classList.add('hidden');
+                finishDurationInput.classList.add('hidden');
                 finishError.classList.add('hidden');
+                document.getElementById('finish-success').classList.add('hidden');
             }
         },
         
@@ -1053,8 +1109,13 @@
                 teamTab.classList.remove('active');
                 playerContent.classList.remove('hidden');
                 teamContent.classList.add('hidden');
-                // Clear player filter when switching to player stats
-                document.getElementById('team-player-filter').value = '';
+                // Clear the team player filter, and reload the team table so it
+                // does not keep showing the old filter rows.
+                const filter = document.getElementById('team-player-filter');
+                if (filter.value) {
+                    filter.value = '';
+                    this.loadTeamStats();
+                }
             } else {
                 playerTab.classList.remove('active');
                 teamTab.classList.add('active');
@@ -1067,18 +1128,24 @@
             if (e) {
                 e.preventDefault();
             }
-            
+
+            const current = this.startRequest('player');
+            const modal = document.getElementById('player-modal');
+            this.clearMessage('player-error');
             try {
                 const data = await api(`/players/${playerId}`);
+                if (!current()) return;
                 this.renderPlayerDetail(data);
-                document.getElementById('player-modal').classList.remove('hidden');
+                modal.classList.remove('hidden');
             } catch (err) {
+                if (!current()) return;
                 console.error('Failed to load player details:', err);
-                // The player modal is not open; show the error on the active view.
-                const target = ['stats-error', 'daily-error', 'global-error', 'sessions-error']
-                    .find(id => { const el = document.getElementById(id); return el && el.offsetParent !== null; })
-                    || 'stats-error';
-                this.showError(target, 'Failed to load player details: ' + err.message);
+                // Show the failure in the player modal itself.
+                document.getElementById('player-modal-title').textContent = 'Player Details';
+                document.getElementById('player-stats-summary').innerHTML = '';
+                document.getElementById('player-match-list').innerHTML = '';
+                this.showError('player-error', 'Failed to load player details: ' + err.message);
+                modal.classList.remove('hidden');
             }
         },
         
@@ -1087,8 +1154,8 @@
             document.getElementById('player-modal-title').textContent = data.player.name;
             
             // Render player stats summary
-            const currentEloHtml = data.current_elo !== null && data.current_elo !== undefined 
-                ? `<strong>Current Elo:</strong> ${data.current_elo.toFixed(2)}`
+            const currentEloHtml = data.current_elo !== null && data.current_elo !== undefined
+                ? `<strong>Current Elo:</strong> ${fixed(data.current_elo, 2)}`
                 : '<strong>Current Elo:</strong> N/A (no matches)';
             
             const statsSummary = `
@@ -1176,8 +1243,8 @@
                 const sign = delta > 0 ? '+' : '';
                 const dColor = delta > 0 ? '#2e7d32' : (delta < 0 ? '#c62828' : '#888');
                 ratingHtml = `<div style="font-size: 12px; color: #666; text-align: center; margin-top: 8px;">
-                    <span style="color: #888;">Rating:</span> ${m.rating_before.toFixed(2)} → ${m.rating_after.toFixed(2)} 
-                    <span style="color: ${dColor}; font-weight: 600;">(${sign}${delta.toFixed(2)})</span>
+                    <span style="color: #888;">Rating:</span> ${fixed(m.rating_before, 2)} → ${fixed(m.rating_after, 2)}
+                    <span style="color: ${dColor}; font-weight: 600;">(${sign}${fixed(delta, 2)})</span>
                 </div>`;
             }
             
@@ -1186,7 +1253,7 @@
             const winProbHtml = winProb !== undefined && winProb !== null
                 ? `<div style="font-size: 12px; color: #666; text-align: center; margin-top: 8px;">
                     <span style="color: #888;">Predicted win chance:</span> 
-                    <span style="color: #1976d2; font-weight: 600;">${winProb.toFixed(1)}%</span>
+                    <span style="color: #1976d2; font-weight: 600;">${fixed(winProb, 1)}%</span>
                 </div>`
                 : '';
             
@@ -1209,13 +1276,16 @@
         
         async addMatch(e) {
             e.preventDefault();
-            
+
             const modal = document.getElementById('session-modal');
-            const sessionId = parseInt(modal.querySelector('#session-modal-title').textContent.replace('Session #', ''));
-            
-            // Clear previous errors
-            this.clearErrors();
-            
+            if (!this.currentSession) return;
+            const sessionId = this.currentSession.id;
+            const submitBtn = e.target.querySelector('button[type="submit"]');
+            if (submitBtn && submitBtn.disabled) return;
+
+            // Clear previous errors (only those inside the session modal)
+            this.clearErrors(modal);
+
             const scoreTeam1 = document.getElementById('match-score-team1').value;
             const scoreTeam2 = document.getElementById('match-score-team2').value;
             const winnerInput = document.getElementById('match-winner').value;
@@ -1226,23 +1296,24 @@
                 ? this.readTeamPicker('match-teams')
                 : { team1: [], team2: [] };
 
-            // Build score object
+            // Build score object: both scores or neither.
             let score = null;
-            if (scoreTeam1 || scoreTeam2) {
-                score = {
-                    team1: scoreTeam1 ? parseInt(scoreTeam1) : null,
-                    team2: scoreTeam2 ? parseInt(scoreTeam2) : null
-                };
-                // Validate that at least one score is provided
-                if (score.team1 === null && score.team2 === null) {
-                    score = null;
+            if (scoreTeam1 !== '' || scoreTeam2 !== '') {
+                if (scoreTeam1 === '' || scoreTeam2 === '') {
+                    this.showError('match-error', 'Enter both scores, or leave both empty.');
+                    return;
+                }
+                score = { team1: parseInt(scoreTeam1, 10), team2: parseInt(scoreTeam2, 10) };
+                if (!Number.isInteger(score.team1) || !Number.isInteger(score.team2)) {
+                    this.showError('match-error', 'Scores must be whole numbers.');
+                    return;
                 }
             }
-            
+
             // Auto-detect winner if scores are provided and winner not manually set
             // When a team reaches 10 points, they automatically win
             let winner = null;
-            if (winnerInput === '' && score && score.team1 !== null && score.team2 !== null) {
+            if (winnerInput === '' && score) {
                 if (score.team1 === 10) {
                     winner = 1;
                 } else if (score.team2 === 10) {
@@ -1257,10 +1328,10 @@
             if (score) payload.score = score;
             if (winner) payload.winner = winner;
             
+            if (submitBtn) submitBtn.disabled = true;
             try {
-                const modal = document.getElementById('session-modal');
                 const editingMatchId = modal.dataset.editingMatchId;
-                
+
                 if (editingMatchId) {
                     // Editing existing match
                     const matchId = parseInt(editingMatchId);
@@ -1271,90 +1342,65 @@
                 }
 
                 // Show success
-                const successMsg = document.createElement('div');
-                successMsg.className = 'success';
-                successMsg.textContent = editingMatchId ? 'Match updated successfully!' : 'Match added successfully!';
-                successMsg.style.marginBottom = '15px';
-                
-                const matchForm = document.querySelector('#match-form-container form');
-                matchForm.insertBefore(successMsg, matchForm.firstChild);
-                
+                this.showSuccess('match-success', editingMatchId ? 'Match updated successfully!' : 'Match added successfully!');
+
                 // Clear form
                 document.getElementById('match-score-team1').value = '';
                 document.getElementById('match-score-team2').value = '';
                 document.getElementById('match-winner').value = '';
-                
-                setTimeout(() => {
-                    successMsg.remove();
-                }, 3000);
-                
-                // Reload sessions to get updated matches
-                await this.loadSessions();
-                
-                // Refresh all stats since a match was added/updated
-                await this.loadGlobalStats();
-                await this.loadStats();
-                await this.loadTeamStats();
-                
-                // Reopen modal with updated data
+
+                // Sessions and all stats changed with the match.
+                await this.refreshAll();
+
+                // Re-render the modal with updated data
                 await this.showSessionDetail(sessionId);
             } catch (err) {
                 this.showError('match-error', err.message);
+            } finally {
+                if (submitBtn) {
+                    submitBtn.disabled = false;
+                    // In edit mode the picker decides whether Save is allowed.
+                    if (modal.dataset.editingMatchId) this.refreshPickerButtons('match-teams');
+                }
             }
         },
         
         async finishSession() {
             const modal = document.getElementById('session-modal');
-            const sessionId = parseInt(modal.querySelector('#session-modal-title').textContent.replace('Session #', ''));
-            
-            // Check if session is already finished before making the API call
-            const session = this.sessions.find(s => s.id === sessionId);
-            if (session && session.duration !== 'Ongoing') {
-                // Session is already finished - show error and return
+            const finishBtn = document.getElementById('finish-session-btn');
+            if (!this.currentSession || finishBtn.disabled) return;
+            const sessionId = this.currentSession.id;
+
+            // Check if the open session is already finished before making the API call
+            if (this.currentSession.duration !== 'Ongoing') {
                 this.showError('finish-error', 'This session is already finished.');
                 return;
             }
-            
-            // Clear previous errors
-            this.clearErrors();
-            
+
+            // Clear previous errors (only those inside the session modal)
+            this.clearErrors(modal);
+                        
             const durationInput = document.getElementById('finish-duration');
             const duration = durationInput.value.trim();
             // Duration is optional: if left empty, the server computes
             // now - started_at (floored to whole minutes).
             
+            finishBtn.disabled = true;
             try {
                 await api(`/sessions/${sessionId}`, jsonOpts('PATCH', { duration }));
 
-                // Show success message
-                const successMsg = document.createElement('div');
-                successMsg.className = 'success';
-                successMsg.textContent = 'Session finished successfully!';
-                successMsg.style.marginBottom = '15px';
-                
-                const finishBtn = document.getElementById('finish-session-btn');
-                finishBtn.parentNode.insertBefore(successMsg, finishBtn);
-                
-                // Reload sessions
-                await this.loadSessions();
-                
-                // Refresh stats since session duration was updated
-                await this.loadGlobalStats();
-                
-                // Close modal
-                document.getElementById('session-modal').classList.add('hidden');
-                
-                setTimeout(() => {
-                    successMsg.remove();
-                }, 3000);
-                
-                // Update current session in modal
-                const updatedSession = this.sessions.find(s => s.id === sessionId);
-                if (updatedSession) {
-                    await this.showSessionDetail(sessionId);
-                }
+                this.showSuccess('finish-success', 'Session finished successfully!');
+
+                // The session list and the stats changed with the duration.
+                await this.refreshAll();
+
+                // Re-render the open modal in place (no close/reopen).
+                await this.showSessionDetail(sessionId);
             } catch (err) {
                 this.showError('finish-error', err.message);
+            } finally {
+                // Back to what the open session allows (finished => disabled).
+                this.applyFinishState();
             }
         },
         
@@ -1366,20 +1412,15 @@
             try {
                 await api(`/sessions/${sessionId}/matches/${matchId}`, { method: 'DELETE' });
 
-                alert('Match deleted successfully!');
-                
-                // Reload sessions to get updated matches
-                await this.loadSessions();
-                
-                // Refresh all stats since a match was deleted
-                await this.loadGlobalStats();
-                await this.loadStats();
-                await this.loadTeamStats();
-                
-                // Reopen modal with updated data
+                this.showSuccess('match-success', 'Match deleted successfully!');
+
+                // Sessions and all stats changed with the match.
+                await this.refreshAll();
+
+                // Re-render the modal with updated data
                 await this.showSessionDetail(sessionId);
             } catch (err) {
-                alert('Error deleting match: ' + err.message);
+                this.showError('match-error', 'Error deleting match: ' + err.message);
             }
         },
         
@@ -1397,13 +1438,10 @@
             document.getElementById('match-teams-label').textContent = 'Teams (click a player to move them to the other side)';
             this.renderTeamPicker('match-teams', match.team1, match.team2);
             
-            if (match.score && match.score.team1 !== null && match.score.team2 !== null) {
-                document.getElementById('match-score-team1').value = match.score.team1;
-                document.getElementById('match-score-team2').value = match.score.team2;
-            } else {
-                document.getElementById('match-score-team1').value = '';
-                document.getElementById('match-score-team2').value = '';
-            }
+            // Keep whatever score the match has, field by field.
+            const existing = match.score || {};
+            document.getElementById('match-score-team1').value = existing.team1 ?? '';
+            document.getElementById('match-score-team2').value = existing.team2 ?? '';
             
             // Set winner dropdown
             const winnerSelect = document.getElementById('match-winner');
@@ -1415,6 +1453,7 @@
             
             // Store the match ID for submission
             modal.dataset.editingMatchId = matchId;
+            this.clearMessage('match-error');
             
             // Scroll to the form
             document.getElementById('match-form-container').classList.remove('hidden');
@@ -1445,8 +1484,8 @@
                     const sign = delta > 0 ? '+' : '';
                     const dColor = delta > 0 ? '#2e7d32' : (delta < 0 ? '#c62828' : '#888');
                     return `${esc(p.name)} <span style="color: #888; font-weight: 400; font-size: 12px;">`
-                        + `${before.toFixed(2)} → ${after.toFixed(2)} `
-                        + `<span style="color: ${dColor}; font-weight: 600;">(${sign}${delta.toFixed(2)})</span>`
+                        + `${fixed(before, 2)} → ${fixed(after, 2)} `
+                        + `<span style="color: ${dColor}; font-weight: 600;">(${sign}${fixed(delta, 2)})</span>`
                         + `</span>`;
                 }
                 return esc(p.name);
@@ -1498,20 +1537,20 @@
                 const winProb = 100 / (1 + Math.pow(10, -diff / 400));
                 const teamStr = (t, color, label) => {
                     if (t.beforeAvg === null) {
-                        return `<span style="color: ${color}; font-weight: 500;">${label} avg: ${t.afterAvg.toFixed(2)}</span>`;
+                        return `<span style="color: ${color}; font-weight: 500;">${label} avg: ${fixed(t.afterAvg, 2)}</span>`;
                     }
                     const d = t.afterAvg - t.beforeAvg;
                     const sign = d > 0 ? '+' : '';
                     const dColor = d > 0 ? '#2e7d32' : (d < 0 ? '#c62828' : '#888');
-                    return `<span style="color: ${color}; font-weight: 500;">${label} avg: ${t.beforeAvg.toFixed(2)} → ${t.afterAvg.toFixed(2)} `
-                        + `<span style="color: ${dColor}; font-weight: 600;">(${sign}${d.toFixed(2)})</span></span>`;
+                    return `<span style="color: ${color}; font-weight: 500;">${label} avg: ${fixed(t.beforeAvg, 2)} → ${fixed(t.afterAvg, 2)} `
+                        + `<span style="color: ${dColor}; font-weight: 600;">(${sign}${fixed(d, 2)})</span></span>`;
                 };
                 ratingSummary = `<div style="margin-top: 12px; padding: 8px 12px; background: #f5f5f5; border-radius: 6px; font-size: 13px; color: #555;">
                     ${teamStr(t1, '#1976d2', 'Team 1')}
                     <span style="color: #999; margin: 0 8px;">|</span>
                     ${teamStr(t2, '#d32f2f', 'Team 2')}
                     <span style="color: #999; margin: 0 8px;">|</span>
-                    🎯 Team 1 win: ${winProb.toFixed(1)}%
+                    🎯 Team 1 win: ${fixed(winProb, 1)}%
                 </div>`;
             }
 
@@ -1562,10 +1601,13 @@
             const qs = params.toString();
             if (qs) url += '?' + qs;
             
+            const current = this.startRequest('stats');
             try {
                 const data = await api(url);
+                if (!current()) return;
                 this.renderStats(data);
             } catch (err) {
+                if (!current()) return;
                 console.error('Failed to load stats:', err);
                 this.showError('stats-error', err.message);
             }
@@ -1630,7 +1672,7 @@
                 <td style="color: #dc3545;">${p.losses}</td>
                 <td>${p.draws}</td>
                 <td>${p.win_pct}%</td>
-                <td style="font-weight: 600; color: #666;">${p.elo_rating !== null && p.elo_rating !== undefined ? p.elo_rating.toFixed(2) : '-'}</td>
+                <td style="font-weight: 600; color: #666;">${p.elo_rating !== null && p.elo_rating !== undefined ? fixed(p.elo_rating, 2) : '-'}</td>
                 <td style="color: #28a745; font-weight: 600;">${p.score_for}</td>
                 <td style="color: #dc3545; font-weight: 600;">${p.score_against}</td>
                 ${this.goalRatioCell(p.score_ratio, p.score_for)}
@@ -1654,10 +1696,13 @@
             const qs = params.toString();
             if (qs) url += '?' + qs;
             
+            const current = this.startRequest('team-stats');
             try {
                 const data = await api(url);
+                if (!current()) return;
                 this.renderTeamStats(data);
             } catch (err) {
+                if (!current()) return;
                 console.error('Failed to load team stats:', err);
                 this.showError('team-stats-error', err.message);
             }
@@ -1710,7 +1755,7 @@
                 <td style="color: #dc3545;">${t.losses}</td>
                 <td>${t.draws}</td>
                 <td>${winPct}</td>
-                <td style="font-weight: 600; color: #1e70bf;">${t.elo_rating.toFixed(2)}</td>
+                <td style="font-weight: 600; color: #1e70bf;">${fixed(t.elo_rating, 2)}</td>
                 <td>${t.total_score_for}</td>
                 <td>${t.total_score_against}</td>
                 ${this.goalRatioCell(t.score_ratio, t.total_score_for)}
@@ -1718,16 +1763,18 @@
         },
         
         async loadDailySummary() {
-            this.clearErrors();
-            
-            const date = document.getElementById('daily-date').value || new Date().toISOString().split('T')[0];
-            
+            this.clearMessage('daily-error');
+
+            const date = document.getElementById('daily-date').value || localDate();
+
+            const current = this.startRequest('daily');
             try {
                 const data = await api(`/daily?date=${encodeURIComponent(date)}`);
+                if (!current()) return;
                 this.renderDailySummary(data);
-                document.getElementById('daily-success').classList.remove('hidden');
-                document.getElementById('daily-success').innerText = `Loaded daily summary for ${date}`;
+                this.showSuccess('daily-success', `Loaded daily summary for ${date}`);
             } catch (err) {
+                if (!current()) return;
                 console.error('Failed to load daily summary:', err);
                 this.showError('daily-error', err.message);
             }
@@ -1804,7 +1851,7 @@
                 <td style="padding: 10px; text-align: center; color: #dc3545;">${p.losses}</td>
                 <td style="padding: 10px; text-align: center;">${p.draws}</td>
                 <td style="padding: 10px; text-align: center;">${this.formatDuration(p.time_s)}</td>
-                <td style="padding: 10px; text-align: center; font-weight: 500; ${p.elo_delta > 0 ? 'color: #28a745;' : p.elo_delta < 0 ? 'color: #dc3545;' : ''}">${p.elo_delta > 0 ? '+' : ''}${p.elo_delta.toFixed(2)}</td>
+                <td style="padding: 10px; text-align: center; font-weight: 500; ${p.elo_delta > 0 ? 'color: #28a745;' : p.elo_delta < 0 ? 'color: #dc3545;' : ''}">${p.elo_delta > 0 ? '+' : ''}${fixed(p.elo_delta, 2)}</td>
             </tr>`;
         },
         
@@ -1859,8 +1906,8 @@
         },
         
         async loadGlobalStats() {
-            this.clearErrors();
-            
+            this.clearMessage('global-error');
+
             const range = document.getElementById('global-range').value;
             
             let url = '/stats/global';
@@ -1871,10 +1918,13 @@
             const qs = params.toString();
             if (qs) url += '?' + qs;
             
+            const current = this.startRequest('global-stats');
             try {
                 const data = await api(url);
+                if (!current()) return;
                 this.renderGlobalStats(data);
             } catch (err) {
+                if (!current()) return;
                 console.error('Failed to load global stats:', err);
                 this.showError('global-error', err.message);
             }
@@ -1890,19 +1940,15 @@
 
                 alert('Elo ratings recalculated successfully!');
                 
-                // Refresh global stats and player stats to show updated ratings
-                await this.loadGlobalStats();
-                await this.loadStats();
-                await this.loadTeamStats();
-                
-                // Refresh session ratings if modal is open
+                // Refresh stats and, if the session modal is open, its ratings.
                 const modal = document.getElementById('session-modal');
-                if (!modal.classList.contains('hidden')) {
-                    const sessionId = parseInt(modal.querySelector('#session-modal-title').textContent.replace('Session #', ''));
-                    if (sessionId) {
-                        await this.showSessionDetail(sessionId);
-                    }
-                }
+                const open = !modal.classList.contains('hidden') && this.currentSession;
+                await Promise.all([
+                    this.loadGlobalStats(),
+                    this.loadStats(),
+                    this.loadTeamStats(),
+                    open ? this.showSessionDetail(this.currentSession.id) : null
+                ]);
             } catch (err) {
                 alert('Error recalculating ratings: ' + err.message);
             }
@@ -1995,13 +2041,21 @@
         // Win prediction for the current lineup, from the server's Elo.
         async loadLineupPrediction(session) {
             const lineup = this.lineupOf(session);
+            const current = this.startRequest('prediction');
             try {
                 const pred = await api('/elo/predict', jsonOpts('POST',
                     { team1: lineup.team1.map(p => p.id), team2: lineup.team2.map(p => p.id) }));
+                // Ignore a superseded request or one for a session that is no longer open.
+                if (!current() || !this.currentSession || this.currentSession.id !== session.id) return;
                 const p1 = Math.round(pred.team1_win_prob * 100);
                 const el1 = document.getElementById('lineup-prob-1');
                 const el2 = document.getElementById('lineup-prob-2');
                 if (!el1 || !el2) return;
+                if (!Number.isFinite(p1)) {
+                    el1.textContent = el2.textContent = '\u2013';
+                    el1.style.color = el2.style.color = '';
+                    return;
+                }
                 el1.textContent = `${p1}%`;
                 el2.textContent = `${100 - p1}%`;
                 el1.style.color = p1 >= 50 ? '#2e7d32' : '#c62828';
@@ -2034,15 +2088,21 @@
         async saveLineup() {
             const teams = this.readTeamPicker('lineup-picker');
             if (teams.team1.length === 0 || teams.team2.length === 0) return;
+            const saveBtn = document.querySelector('[data-picker-save="lineup-picker"]');
+            if (saveBtn && saveBtn.disabled) return;
             const id = this.currentSession.id;
+            if (saveBtn) saveBtn.disabled = true;
             try {
                 await api(`/sessions/${id}/lineup`, jsonOpts('PUT', teams));
+                await this.loadSessions();
+                await this.showSessionDetail(id);
             } catch (err) {
                 this.showError('lineup-error', err.message);
-                return;
+            } finally {
+                // The picker may have been re-rendered; re-enable only if still valid.
+                if (saveBtn) saveBtn.disabled = false;
+                this.refreshPickerButtons('lineup-picker');
             }
-            await this.loadSessions();
-            await this.showSessionDetail(id);
         },
 
         // Match form in "add" mode: teams come from the current lineup.
@@ -2084,6 +2144,13 @@
             const el = document.getElementById(containerId);
             if (!el) return;
             el.innerHTML = `<div class="team-picker">${col('team1', 't1', 'Team 1')}${col('team2', 't2', 'Team 2')}</div>`;
+            this.refreshPickerButtons(containerId);
+        },
+
+        // Enable the picker's save button(s) only while both teams have a player.
+        refreshPickerButtons(containerId) {
+            const state = this.pickers && this.pickers[containerId];
+            if (!state) return;
             const valid = state.team1.length > 0 && state.team2.length > 0;
             document.querySelectorAll(`[data-picker-save="${containerId}"]`).forEach(btn => { btn.disabled = !valid; });
         },
@@ -2165,8 +2232,7 @@
             } catch (err) {
                 alert(err.message);
             }
-            await this.showSessionDetail(sessionId);
-            await this.loadSessions();
+            await Promise.all([this.showSessionDetail(sessionId), this.loadSessions()]);
         },
 
         async loadCompetitionsView() {
@@ -2176,10 +2242,7 @@
                 container.innerHTML = '<p style="color: #666;">No seasons or tournaments yet.</p>';
                 return;
             }
-            // Local "YYYY-MM-DD HH:MM:SS", comparable with the server's timestamps.
-            const d = new Date();
-            const pad = n => String(n).padStart(2, '0');
-            const now = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+            const now = localDateTime();
             const seasonStatus = c => {
                 if (c.current) return '<strong style="color: #28a745;">current</strong>';
                 if (c.starts_at > now) return 'upcoming';
@@ -2235,9 +2298,7 @@
         async updateCompetition(id, patch) {
             document.getElementById('competitions-error').classList.add('hidden');
             if (patch.ended_at === 'now') {
-                const d = new Date();
-                const pad = n => String(n).padStart(2, '0');
-                patch.ended_at = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+                patch.ended_at = localDateTime();
             }
             try {
                 await api(`/competitions/${id}`, jsonOpts('PATCH', patch));
@@ -2277,8 +2338,68 @@
             }
         },
         
-        clearErrors() {
-            document.querySelectorAll('.error').forEach(el => el.classList.add('hidden'));
+        // Hide the errors inside one view/section only (never the whole page).
+        clearErrors(root) {
+            if (!root) return;
+            root.querySelectorAll('.error').forEach(el => this.clearMessage(el.id, el));
+        },
+
+        // Hide and empty one message element (error or success) by id.
+        clearMessage(id, el) {
+            el = el || document.getElementById(id);
+            if (!el) return;
+            if (el.id && this._timers[el.id]) {
+                clearTimeout(this._timers[el.id]);
+                delete this._timers[el.id];
+            }
+            el.textContent = '';
+            el.classList.add('hidden');
+        },
+
+        // Show a success message in an existing element and hide it after 3s.
+        // A newer message cancels the previous timer, so it is never cut short.
+        showSuccess(id, msg) {
+            const el = document.getElementById(id);
+            if (!el) return;
+            clearTimeout(this._timers[id]);
+            el.textContent = msg;
+            el.classList.remove('hidden');
+            this._timers[id] = setTimeout(() => {
+                delete this._timers[id];
+                el.classList.add('hidden');
+            }, 3000);
+        },
+
+        // Latest-wins guard: call before an await, and check the returned
+        // function after it; it is false once a newer request with the same
+        // key has started.
+        startRequest(key) {
+            const n = (this._seq[key] || 0) + 1;
+            this._seq[key] = n;
+            return () => this._seq[key] === n;
+        },
+
+        // Re-run every independent load after a write, in parallel.
+        async refreshAll() {
+            await Promise.all([
+                this.loadSessions(),
+                this.loadGlobalStats(),
+                this.loadStats(),
+                this.loadTeamStats()
+            ]);
+        },
+
+        // The Finish button follows the open session: disabled once finished.
+        applyFinishState() {
+            const btn = document.getElementById('finish-session-btn');
+            const finished = !this.currentSession || this.currentSession.duration !== 'Ongoing';
+            btn.disabled = finished;
+            btn.classList.toggle('disabled', finished);
+        },
+
+        closeSessionModal() {
+            this._detailToken++;  // a load still in flight must not reopen it
+            document.getElementById('session-modal').classList.add('hidden');
         }
     };
     
