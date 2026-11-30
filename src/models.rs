@@ -526,7 +526,8 @@ pub fn player_full_stats(
                   COUNT(DISTINCT m.id) AS matches,\n\
                   SUM(CASE WHEN m.winner = mp.team THEN 1 ELSE 0 END) AS wins,\n\
                   SUM(CASE WHEN m.winner IS NOT NULL AND m.winner <> mp.team THEN 1 ELSE 0 END) AS losses,\n\
-                  SUM(CASE WHEN m.winner IS NULL THEN 1 ELSE 0 END) AS draws,\n\
+                  -- m.id IS NULL when the LEFT JOIN found no (in-range) match: not a draw.\n\
+                  SUM(CASE WHEN m.id IS NOT NULL AND m.winner IS NULL THEN 1 ELSE 0 END) AS draws,\n\
                   COALESCE(SUM(CASE WHEN mp.team = 1 THEN m.team1_score ELSE m.team2_score END), 0) AS score_for,\n\
                   COALESCE(SUM(CASE WHEN mp.team = 1 THEN m.team2_score ELSE m.team1_score END), 0) AS score_against\n\
            FROM players p\n\
@@ -1222,6 +1223,44 @@ mod unicode_filter_tests {
         }
         assert!(player_full_stats(&conn, None, Some("nobody"), None).unwrap().is_empty());
         assert!(team_stats(&conn, None, Some("nobody"), None).unwrap().is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod draw_count_tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn stat<'a>(stats: &'a [PlayerStat], name: &str) -> &'a PlayerStat {
+        stats.iter().find(|p| p.player.name == name).unwrap()
+    }
+
+    #[test]
+    fn players_without_matches_in_scope_have_no_draws() {
+        let (path, mut conn) = db::open_temp("draw_count");
+        // Old session: Alice beats Bob, plus one real draw.
+        let old = insert_session(&mut conn, "2026-01-10 18:00:00", Some(600), &s(&["Alice"]), &s(&["Bob"]), None).unwrap();
+        let tx = conn.transaction().unwrap();
+        insert_match(&tx, old, &[], &[], Some(10), Some(5), Some(1)).unwrap();
+        insert_match(&tx, old, &[], &[], Some(9), Some(9), None).unwrap();
+        tx.commit().unwrap();
+        // New session without any matches.
+        insert_session(&mut conn, "2026-03-10 18:00:00", None, &s(&["Carol"]), &s(&["Dave"]), None).unwrap();
+
+        // No filter: the real draw counts once; match-less players have none.
+        let all = player_full_stats(&conn, None, None, None).unwrap();
+        assert_eq!((stat(&all, "Alice").matches, stat(&all, "Alice").draws), (2, 1));
+        assert_eq!((stat(&all, "Carol").matches, stat(&all, "Carol").draws), (0, 0));
+
+        // A range that excludes the old session: nobody has matches or draws.
+        let range = Some(("2026-03-01 00:00:00".to_string(), "2026-03-31 23:59:59".to_string()));
+        for p in player_full_stats(&conn, range, None, None).unwrap() {
+            assert_eq!((p.matches, p.wins, p.losses, p.draws), (0, 0, 0, 0), "{}", p.player.name);
+        }
         let _ = std::fs::remove_file(path);
     }
 }
