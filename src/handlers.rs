@@ -22,7 +22,7 @@ fn db_path() -> String {
     std::env::var("TFTIMER_DB").unwrap_or_else(|_| "data/dev/tftimer.db".to_string())
 }
 
-fn connect() -> Result<Connection, HttpResponse> {
+pub(crate) fn connect() -> Result<Connection, HttpResponse> {
     crate::db::open(&db_path())
         .map_err(|e| HttpResponse::ServiceUnavailable().json(serde_json::json!({
             "error": format!("Database unavailable: {e}")
@@ -163,7 +163,7 @@ fn fmt_duration(secs: Option<i64>) -> String {
     }
 }
 
-fn session_view(s: &Session) -> SessionView {
+pub(crate) fn session_view(s: &Session) -> SessionView {
     SessionView {
         id: s.id,
         started_at: s.started_at.clone(),
@@ -171,6 +171,8 @@ fn session_view(s: &Session) -> SessionView {
         duration: fmt_duration(s.duration_s),
         team1: s.team1.iter().map(player_view).collect(),
         team2: s.team2.iter().map(player_view).collect(),
+        tournament_id: s.tournament_id,
+        tournament_name: s.tournament_name.clone(),
     }
 }
 
@@ -191,6 +193,9 @@ pub struct CreateSession {
     /// Optional explicit start timestamp "YYYY-MM-DD HH:MM:SS".
     #[serde(default)]
     pub started_at: Option<String>,
+    /// Optional active tournament to attach this session to.
+    #[serde(default)]
+    pub tournament_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -278,6 +283,11 @@ pub struct SessionView {
     pub duration: String,
     pub team1: Vec<Player>,
     pub team2: Vec<Player>,
+    /// Tournament this session belongs to (omitted when untagged).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tournament_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tournament_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -369,6 +379,10 @@ pub struct CreateSessionResponse {
     pub duration: String,
     pub team1: Vec<String>,
     pub team2: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tournament_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tournament_name: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -469,10 +483,20 @@ pub async fn create_session(data: web::Json<CreateSession>) -> impl Responder {
         Ok(c) => c,
         Err(e) => return e,
     };
+    let tournament_name = match body.tournament_id {
+        None => None,
+        Some(tid) => match crate::competitions::check_tournament(&conn, tid, true) {
+            Ok(()) => crate::competitions::get(&conn, tid, &crate::competitions::now_string())
+                .ok()
+                .flatten()
+                .map(|c| c.name),
+            Err(e) => return crate::competition_handlers::competition_error(e, "tournament", tid),
+        },
+    };
     let started = body
         .started_at
         .unwrap_or_else(|| Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
-    match insert_session(&mut conn, &started, dur, &body.team1, &body.team2, None) {
+    match insert_session(&mut conn, &started, dur, &body.team1, &body.team2, body.tournament_id) {
         Ok(id) => {
             HttpResponse::Created().json(CreateSessionResponse {
                 id,
@@ -481,6 +505,8 @@ pub async fn create_session(data: web::Json<CreateSession>) -> impl Responder {
                 duration: fmt_duration(dur),
                 team1: body.team1,
                 team2: body.team2,
+                tournament_id: body.tournament_id,
+                tournament_name,
             })
         }
         Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
@@ -710,11 +736,11 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
 // Match write helpers
 // ---------------------------------------------------------------------------
 
-fn not_found(msg: String) -> HttpResponse {
+pub(crate) fn not_found(msg: String) -> HttpResponse {
     HttpResponse::NotFound().json(serde_json::json!({ "error": msg }))
 }
 
-fn server_error(context: &str, e: impl std::fmt::Display) -> HttpResponse {
+pub(crate) fn server_error(context: &str, e: impl std::fmt::Display) -> HttpResponse {
     HttpResponse::InternalServerError().json(serde_json::json!({ "error": format!("{context}: {e}") }))
 }
 
@@ -1140,6 +1166,11 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
         get_session_ratings, get_player,
         elo_ratings_handler, elo_match_ratings_handler, elo_predict_handler,
         recalculate_ratings, delete_match, update_match,
+        crate::competition_handlers::list_competitions,
+        crate::competition_handlers::create_competition,
+        crate::competition_handlers::update_competition,
+        crate::competition_handlers::delete_competition,
+        crate::competition_handlers::set_session_tournament,
     ),
     components(schemas(
         CreateSession, UpdateSession, CreateMatch, UpdateMatch, MatchScore, Player,
@@ -1149,6 +1180,10 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
         TeamStat, TeamStatRow, TeamStatsResponse,
         EloRating, EloStats, EloPrediction, EloPredictRequest,
         MatchRating, MatchRatingsResponse, PlayerDetailView, PlayerMatchView,
+        crate::competitions::Competition, crate::competitions::Kind,
+        crate::competition_handlers::CreateCompetition,
+        crate::competition_handlers::UpdateCompetition,
+        crate::competition_handlers::SetSessionTournament,
     )),
     info(
         title = "tftimer API",

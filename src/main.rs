@@ -1,5 +1,6 @@
 mod db;
 mod competitions;
+mod competition_handlers;
 mod daily_summary;
 mod elo;
 mod handlers;
@@ -64,6 +65,11 @@ async fn main() -> std::io::Result<()> {
             .route("/openapi.json", web::get().to(handlers::openapi_json))
             .route("/swagger-ui", web::get().to(handlers::swagger_ui))
             .route("/daily", web::get().to(handlers::daily_summary))
+            .route("/competitions", web::get().to(competition_handlers::list_competitions))
+            .route("/competitions", web::post().to(competition_handlers::create_competition))
+            .route("/competitions/{id}", web::patch().to(competition_handlers::update_competition))
+            .route("/competitions/{id}", web::delete().to(competition_handlers::delete_competition))
+            .route("/sessions/{id}/tournament", web::put().to(competition_handlers::set_session_tournament))
     })
     .bind((host, port))?
     .run()
