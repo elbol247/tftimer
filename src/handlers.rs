@@ -258,7 +258,7 @@ pub struct StatsQuery {
     pub player: Option<String>,
     #[serde(default)]
     pub range: Option<String>,
-    /// Sort order for the leaderboard: `wins` (default), `elo`, or `time`.
+    /// Sort order for the leaderboard: `elo` (default), `wins`, or `time`.
     #[serde(default)]
     pub by: Option<String>,
     #[serde(default)]
@@ -366,7 +366,8 @@ pub struct PlayerStatRow {
     pub elo_rating: Option<f64>,
     pub score_for: i64,
     pub score_against: i64,
-    pub score_diff: i64,
+    /// Goals for ÷ goals against; null when no goals were conceded.
+    pub score_ratio: Option<f64>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -409,7 +410,8 @@ pub struct TeamStatRow {
     pub win_pct: String,
     pub total_score_for: i64,
     pub total_score_against: i64,
-    pub score_diff: i64,
+    /// Goals for ÷ goals against; null when no goals were conceded.
+    pub score_ratio: Option<f64>,
     pub elo_rating: f64,
 }
 
@@ -1052,8 +1054,6 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
         }
     };
 
-    let by = query.by.as_deref().unwrap_or("wins");
-
     // Ratings for the Elo column and the "elo" sort: the competition's own Elo
     // when scoped, otherwise current global Elo.
     let rating_map: std::collections::HashMap<i64, f64> = match &scope {
@@ -1065,28 +1065,7 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
             .collect(),
     };
 
-    match by {
-        "time" => stats.sort_by(|a, b| {
-            b.total_s
-                .cmp(&a.total_s)
-                .then_with(|| a.player.name.cmp(&b.player.name))
-        }),
-        "elo" => stats.sort_by(|a, b| {
-            let ra = rating_map.get(&a.player.id).copied();
-            let rb = rating_map.get(&b.player.id).copied();
-            // Descending by rating; players without a rating sort last.
-            match (ra, rb) {
-                (Some(x), Some(y)) => y
-                    .partial_cmp(&x)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.player.name.cmp(&b.player.name)),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => a.player.name.cmp(&b.player.name),
-            }
-        }),
-        _ => {} // "wins" (default): keep the SQL ordering
-    }
+    sort_player_stats(&mut stats, query.by.as_deref(), &rating_map);
 
     let rows: Vec<PlayerStatRow> = stats
         .into_iter()
@@ -1114,7 +1093,7 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
                 elo_rating,
                 score_for: s.score_for,
                 score_against: s.score_against,
-                score_diff: s.score_diff,
+                score_ratio: goal_ratio(s.score_for, s.score_against),
             }
         })
         .collect();
@@ -1179,6 +1158,62 @@ pub async fn global_stats(query: web::Query<StatsQuery>) -> impl Responder {
     }
 }
 
+/// Goals for divided by goals against; `None` when nothing was conceded
+/// (the UI shows "∞" or "-" for those).
+fn goal_ratio(score_for: i64, score_against: i64) -> Option<f64> {
+    (score_against > 0).then(|| score_for as f64 / score_against as f64)
+}
+
+/// Order the player leaderboard. `by`: `elo` (default), `wins` (keeps the
+/// SQL order: wins, win %, time) or `time`.
+fn sort_player_stats(
+    stats: &mut [crate::models::PlayerStat],
+    by: Option<&str>,
+    rating_map: &std::collections::HashMap<i64, f64>,
+) {
+    match by.unwrap_or("elo") {
+        "time" => stats.sort_by(|a, b| {
+            b.total_s
+                .cmp(&a.total_s)
+                .then_with(|| a.player.name.cmp(&b.player.name))
+        }),
+        "elo" => stats.sort_by(|a, b| {
+            let ra = rating_map.get(&a.player.id).copied();
+            let rb = rating_map.get(&b.player.id).copied();
+            // Descending by rating; players without a rating sort last.
+            match (ra, rb) {
+                (Some(x), Some(y)) => y
+                    .partial_cmp(&x)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.player.name.cmp(&b.player.name)),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.player.name.cmp(&b.player.name),
+            }
+        }),
+        _ => {} // "wins": keep the SQL ordering (wins, win %, play time)
+    }
+}
+
+/// Order the team leaderboard. `by`: `wins` (default; keeps the SQL order,
+/// which is win % then goal difference), `elo` or `time` (matches played).
+fn sort_team_stats(stats: &mut [TeamStat], by: Option<&str>) {
+    match by.unwrap_or("wins") {
+        "elo" => stats.sort_by(|a, b| {
+            b.elo_rating
+                .partial_cmp(&a.elo_rating)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.team_name.cmp(&b.team_name))
+        }),
+        "time" => stats.sort_by(|a, b| {
+            b.matches
+                .cmp(&a.matches)
+                .then_with(|| a.team_name.cmp(&b.team_name))
+        }),
+        _ => {} // "wins": keep the SQL ordering (win %, goal difference)
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/stats/teams",
@@ -1192,7 +1227,6 @@ pub async fn global_stats(query: web::Query<StatsQuery>) -> impl Responder {
 pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder {
     let range = resolve_range(query.range.as_deref().unwrap_or(""));
     let min_matches = query.min_matches.unwrap_or(0);
-    let by = query.by.as_deref().unwrap_or("wins");  // Sort order: wins (default), elo, or time
     let team_player = query.team_player.as_deref();
     let conn = match connect() {
         Ok(c) => c,
@@ -1220,21 +1254,7 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
         .filter(|s| s.matches >= min_matches)
         .collect();
     
-    // Sort by requested field
-    match by {
-        "elo" => stats.sort_by(|a, b| {
-            b.elo_rating
-                .partial_cmp(&a.elo_rating)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.team_name.cmp(&b.team_name))
-        }),
-        "time" => stats.sort_by(|a, b| {
-            b.matches
-                .cmp(&a.matches)
-                .then_with(|| a.team_name.cmp(&b.team_name))
-        }),
-        _ => {} // "wins" (default): keep the SQL ordering (by wins DESC)
-    }
+    sort_team_stats(&mut stats, query.by.as_deref());
     
     let rows: Vec<TeamStatRow> = stats
         .into_iter()
@@ -1255,7 +1275,7 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
                 win_pct,
                 total_score_for: s.total_score_for,
                 total_score_against: s.total_score_against,
-                score_diff: s.score_diff,
+                score_ratio: goal_ratio(s.total_score_for, s.total_score_against),
                 elo_rating: s.elo_rating,
             }
         })
@@ -1893,5 +1913,86 @@ mod test_lineup {
         assert_eq!(v["team1"][1]["name"], "B");
         assert_eq!(v["lineup"]["team1"][1]["name"], "C");
         assert_eq!(v["lineup"]["team2"][0]["name"], "B");
+    }
+}
+
+#[cfg(test)]
+mod test_stats_sort {
+    use super::*;
+    use crate::models::PlayerStat;
+    use std::collections::HashMap;
+
+    fn player(id: i64, name: &str) -> PlayerStat {
+        PlayerStat {
+            player: Player { id, name: name.into() },
+            sessions: 1,
+            total_s: 60,
+            matches: 1,
+            wins: 0,
+            losses: 0,
+            draws: 0,
+            score_for: 0,
+            score_against: 0,
+        }
+    }
+
+    fn team(id: i64, name: &str, elo: f64) -> TeamStat {
+        TeamStat {
+            team_id: id,
+            team_name: name.into(),
+            matches: 1,
+            wins: 0,
+            losses: 0,
+            draws: 0,
+            win_pct: 0.0,
+            total_score_for: 0,
+            total_score_against: 0,
+            score_diff: 0,
+            elo_rating: elo,
+        }
+    }
+
+    #[test]
+    fn goal_ratio_divides_for_by_against() {
+        assert_eq!(goal_ratio(60, 48), Some(1.25));
+        assert_eq!(goal_ratio(5, 0), None);
+        assert_eq!(goal_ratio(0, 0), None);
+        assert_eq!(goal_ratio(0, 7), Some(0.0));
+    }
+
+    fn player_input() -> (Vec<PlayerStat>, HashMap<i64, f64>) {
+        let stats = vec![player(1, "A"), player(2, "B"), player(3, "C")];
+        let ratings = HashMap::from([(1, 1100.0), (2, 1300.0)]);
+        (stats, ratings)
+    }
+
+    fn names(stats: &[PlayerStat]) -> Vec<&str> {
+        stats.iter().map(|s| s.player.name.as_str()).collect()
+    }
+
+    #[test]
+    fn player_default_sort_is_elo() {
+        let (mut stats, ratings) = player_input();
+        sort_player_stats(&mut stats, None, &ratings);
+        assert_eq!(names(&stats), ["B", "A", "C"]);
+    }
+
+    #[test]
+    fn player_wins_sort_keeps_order() {
+        let (mut stats, ratings) = player_input();
+        sort_player_stats(&mut stats, Some("wins"), &ratings);
+        assert_eq!(names(&stats), ["A", "B", "C"]);
+    }
+
+    #[test]
+    fn team_default_sort_keeps_win_pct_order() {
+        let tnames = |v: &[TeamStat]| v.iter().map(|t| t.team_name.clone()).collect::<Vec<_>>();
+        // Default keeps the SQL order (win %); elo must be asked for.
+        let mut stats = vec![team(1, "X", 1150.0), team(2, "Y", 1250.0)];
+        sort_team_stats(&mut stats, None);
+        assert_eq!(tnames(&stats), ["X", "Y"]);
+        let mut stats = vec![team(1, "X", 1150.0), team(2, "Y", 1250.0)];
+        sort_team_stats(&mut stats, Some("elo"));
+        assert_eq!(tnames(&stats), ["Y", "X"]);
     }
 }

@@ -30,14 +30,14 @@
 **Interfaces — Produces:**
 - `fn goal_ratio(score_for: i64, score_against: i64) -> Option<f64>` — `None` when against is 0.
 - `fn sort_player_stats(stats: &mut [PlayerStat], by: Option<&str>, ratings: &HashMap<i64, f64>)` — `None` ⇒ elo; `"wins"` keeps incoming order; `"time"` as today.
-- `fn sort_team_stats(stats: &mut [TeamStat], by: Option<&str>)` — `None` ⇒ elo; `"wins"` keeps incoming order; `"time"` (matches) as today.
+- `fn sort_team_stats(stats: &mut [TeamStat], by: Option<&str>)` — `None` ⇒ `"wins"` (keeps incoming SQL order = win %); `"elo"`, `"time"` as today.
 - `score_ratio: Option<f64>` on both rows (replaces `score_diff`).
 
 - [ ] **Step 1: Failing tests** (`handlers.rs`, new `#[cfg(test)] mod test_stats_sort`):
   - `goal_ratio_divides_for_by_against`: `(60,48)→Some(1.25)`, `(5,0)→None`, `(0,0)→None`, `(0,7)→Some(0.0)`.
   - `player_default_sort_is_elo`: A (rating 1100), B (1300), C (no rating), input order A,B,C; `None` ⇒ `[B, A, C]`.
   - `player_wins_sort_keeps_order`: `Some("wins")` ⇒ `[A, B, C]`.
-  - `team_default_sort_is_elo`: teams X (elo 1150), Y (1250), input X,Y; `None` ⇒ `[Y, X]`; `Some("wins")` ⇒ `[X, Y]`.
+  - `team_default_sort_keeps_win_pct_order`: teams X (elo 1150), Y (1250), input X,Y; `None` ⇒ `[X, Y]`; `Some("elo")` ⇒ `[Y, X]`.
 - [ ] **Step 2:** `cargo test test_stats_sort` — Expected: FAIL (missing fns).
 - [ ] **Step 3:** Implement by moving the existing `match by` bodies into the two functions.
 - [ ] **Step 4:** `cargo test` — Expected: all PASS.
@@ -47,7 +47,7 @@
 
 **Files:** Modify `frontend.html` (`#stats-sort`, `#team-sort-by`, player header/`renderPlayerStat`, team header/`renderTeamStat`).
 
-- [ ] **Step 1:** Elo Rating option first in both dropdowns.
+- [ ] **Step 1:** Elo Rating option first in the player `#stats-sort` dropdown; team dropdown unchanged.
 - [ ] **Step 2:** Headers "Difference"/"Diff" → "Goal Ratio"; shared `formatGoalRatio(ratio, scoreFor)` returning the cell: `toFixed(2)`, green > 1, red < 1; `null` ⇒ `∞` if `scoreFor > 0` else `-`.
 - [ ] **Step 3: Verify** on dev 8082 in browser: both tabs open with Elo selected and rows in rating order; ratios match for/against; no console errors.
 - [ ] **Step 4:** Commit `feat: stats UI — Elo default sort, goal ratio column`.

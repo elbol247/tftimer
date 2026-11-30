@@ -405,7 +405,6 @@ pub struct PlayerStat {
     pub draws: i64,
     pub score_for: i64,
     pub score_against: i64,
-    pub score_diff: i64,
 }
 
 /// Resolve a date-range filter string into (from, to) SQL timestamps.
@@ -530,8 +529,7 @@ pub fn player_full_stats(
                 COALESCE(pms.losses, 0) AS losses,\n\
                 COALESCE(pms.draws, 0) AS draws,\n\
                 COALESCE(pms.score_for, 0) AS score_for,\n\
-                COALESCE(pms.score_against, 0) AS score_against,\n\
-                COALESCE(pms.score_for, 0) - COALESCE(pms.score_against, 0) AS score_diff\n\
+                COALESCE(pms.score_against, 0) AS score_against\n\
          FROM players p\n\
          LEFT JOIN pss ON pss.pid = p.id\n\
          LEFT JOIN pms ON pms.pid = p.id\n\
@@ -560,7 +558,6 @@ pub fn player_full_stats(
             draws: row.get(7)?,
             score_for: row.get(8)?,
             score_against: row.get(9)?,
-            score_diff: row.get(10)?,
         })
     })?;
     rows.collect()
