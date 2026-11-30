@@ -52,6 +52,7 @@ pub fn open(path: &str) -> Result<Connection> {
     init_schema(&conn)?;
     migrate_make_duration_nullable(&conn)?;
     migrate_add_session_players_team(&conn)?;
+    migrate_add_session_tournament(&conn)?;
     // Enforce FOREIGN KEY / ON DELETE CASCADE (SQLite leaves them off by
     // default, per connection). This MUST come after the migrations: the
     // legacy migrations rebuild tables via DROP TABLE, which with foreign
@@ -122,6 +123,17 @@ fn init_schema(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_match_ratings_player ON match_ratings(player_id);
         
         CREATE INDEX IF NOT EXISTS idx_match_ratings_match ON match_ratings(match_id);
+
+        -- Seasons and tournaments. Seasons are back-to-back periods: a season
+        -- runs from its starts_at until the next season's starts_at. Tournaments
+        -- are attached to sessions explicitly via sessions.tournament_id.
+        CREATE TABLE IF NOT EXISTS competitions (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind       TEXT NOT NULL CHECK (kind IN ('season','tournament')),
+            name       TEXT NOT NULL,
+            starts_at  TEXT NOT NULL,
+            ended_at   TEXT
+        );
         "#,
     )
 }
@@ -168,6 +180,25 @@ fn migrate_add_session_players_team(conn: &Connection) -> Result<()> {
         ALTER TABLE session_players_new RENAME TO session_players;
         COMMIT;
         "#,
+    )
+}
+
+/// Add `sessions.tournament_id` (nullable; untagged sessions are NULL).
+/// Additive `ALTER TABLE ... ADD COLUMN`, no table rebuild, so it is safe to
+/// run before foreign keys are switched on.
+fn migrate_add_session_tournament(conn: &Connection) -> Result<()> {
+    let has_column: bool = conn
+        .query_row(
+            "SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'tournament_id'",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+    if has_column {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "ALTER TABLE sessions ADD COLUMN tournament_id INTEGER          REFERENCES competitions(id) ON DELETE SET NULL;",
     )
 }
 

@@ -1,4 +1,5 @@
 mod db;
+mod competitions;
 mod daily_summary;
 mod elo;
 mod handlers;
@@ -81,7 +82,7 @@ mod test_db {
     /// Session 1: Alice+Bob vs Carol+Dave, three matches.
     fn seed(conn: &mut Connection) {
         let sid = models::insert_session(conn, "2026-01-01 18:00:00", Some(3600),
-            &names(&["Alice", "Bob"]), &names(&["Carol", "Dave"])).unwrap();
+            &names(&["Alice", "Bob"]), &names(&["Carol", "Dave"]), None).unwrap();
         let tx = conn.transaction().unwrap();
         models::insert_match(&tx, sid, &[], &[], Some(10), Some(5), Some(1)).unwrap();
         models::insert_match(&tx, sid, &[], &[], Some(8), Some(10), Some(2)).unwrap();

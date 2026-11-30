@@ -48,6 +48,9 @@ pub struct Session {
     pub duration_s: Option<i64>,
     pub team1: Vec<Player>,
     pub team2: Vec<Player>,
+    /// Tournament this session is attached to, if any.
+    pub tournament_id: Option<i64>,
+    pub tournament_name: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -102,6 +105,7 @@ pub fn insert_session(
     duration_s: Option<i64>,
     team1: &[String],
     team2: &[String],
+    tournament_id: Option<i64>,
 ) -> Result<i64> {
     let tx = conn.transaction()?;
     let duration_val = match duration_s {
@@ -109,8 +113,8 @@ pub fn insert_session(
         None => Value::Null,
     };
     tx.execute(
-        "INSERT INTO sessions (started_at, duration_s) VALUES (?1, ?2)",
-        params![started_at, duration_val],
+        "INSERT INTO sessions (started_at, duration_s, tournament_id) VALUES (?1, ?2, ?3)",
+        params![started_at, duration_val, tournament_id],
     )?;
     let session_id = tx.last_insert_rowid();
 
@@ -219,42 +223,52 @@ pub fn match_session_id(conn: &rusqlite::Connection, match_id: i64) -> Result<Op
 pub fn get_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Option<Session>> {
     let meta = conn
         .query_row(
-            "SELECT id, started_at, duration_s FROM sessions WHERE id = ?1",
+            "SELECT s.id, s.started_at, s.duration_s, s.tournament_id, c.name
+             FROM sessions s LEFT JOIN competitions c ON c.id = s.tournament_id
+             WHERE s.id = ?1",
             [session_id],
             |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             },
         )
         .ok();
 
-    let Some((id, started_at, duration_s)) = meta else {
+    let Some((id, started_at, duration_s, tournament_id, tournament_name)) = meta else {
         return Ok(None);
     };
 
     let (team1, team2) = db::get_session_teams(conn, id).unwrap_or_default();
 
-    Ok(Some(Session { id, started_at, duration_s, team1, team2 }))
+    Ok(Some(Session { id, started_at, duration_s, team1, team2, tournament_id, tournament_name }))
 }
 
 pub fn list_sessions(conn: &rusqlite::Connection) -> Result<Vec<Session>> {
-    let mut stmt = conn.prepare("SELECT id, started_at, duration_s FROM sessions ORDER BY id DESC")?;
+    let mut stmt = conn.prepare(
+        "SELECT s.id, s.started_at, s.duration_s, s.tournament_id, c.name
+         FROM sessions s LEFT JOIN competitions c ON c.id = s.tournament_id
+         ORDER BY s.id DESC",
+    )?;
     let metas = stmt.query_map([], |row| {
         let dur: Option<i64> = row.get(2).ok().flatten();
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
             dur,
+            row.get::<_, Option<i64>>(3)?,
+            row.get::<_, Option<String>>(4)?,
         ))
     })?.collect::<Result<Vec<_>>>()?;
 
     let mut out = Vec::new();
-    for (id, started_at, duration_s) in metas {
+    for (id, started_at, duration_s, tournament_id, tournament_name) in metas {
         let (team1, team2) = db::get_session_teams(conn, id).unwrap_or_default();
-        out.push(Session { id, started_at, duration_s, team1, team2 });
+        out.push(Session { id, started_at, duration_s, team1, team2, tournament_id, tournament_name });
     }
     Ok(out)
 }

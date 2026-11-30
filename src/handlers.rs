@@ -472,7 +472,7 @@ pub async fn create_session(data: web::Json<CreateSession>) -> impl Responder {
     let started = body
         .started_at
         .unwrap_or_else(|| Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
-    match insert_session(&mut conn, &started, dur, &body.team1, &body.team2) {
+    match insert_session(&mut conn, &started, dur, &body.team1, &body.team2, None) {
         Ok(id) => {
             HttpResponse::Created().json(CreateSessionResponse {
                 id,
