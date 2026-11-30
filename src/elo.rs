@@ -815,6 +815,17 @@ mod tests {
         let mov = (1.0 + MOV_COEF * (5.0_f64.ln() - 2.0_f64.ln())).clamp(1.0, MOV_CAP);
         assert!((delta(&[1, 4]) - 2.0 * K_FACTOR * mov * (0.0 - e1)).abs() < 1e-9);
         assert!((delta(&[3]) - K_FACTOR * mov * (1.0 - (1.0 - e1))).abs() < 1e-9);
+        // The 2-player team's individual shares follow the weighted split
+        // (stronger teammate loses more), not an equal split.
+        let t1 = [before[&1].0, before[&4].0];
+        let opp = before[&3].0;
+        let want = split_team_change(&t1, opp, 2.0 * K_FACTOR * mov * (0.0 - e1));
+        for (id, w) in [(1, want[0]), (4, want[1])] {
+            let got = snaps.iter().find(|(p, _)| *p == id).unwrap().1 - before[&id].0;
+            assert!((got - w).abs() < 1e-9, "player {id}: {got} vs {w}");
+        }
+        let equal = 2.0 * K_FACTOR * mov * (0.0 - e1) / 2.0;
+        assert!((want[0] - equal).abs() > 1e-3, "weighted split must differ from equal split");
     }
 
     #[test]
@@ -843,5 +854,45 @@ mod tests {
         for (i, id) in [3, 4].iter().enumerate() {
             assert!((after[id] - (r(*id) + s2[i])).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn replay_draw_with_uneven_teammates() {
+        let before = replay(&seeded_prelim(), |_, _, _| {});
+        let r = |id: i64| before[&id].0;
+        let mut all = seeded_prelim();
+        all.push(rm(4, &[1, 4], &[2, 3], None, None));
+        let mut after: HashMap<i64, f64> = HashMap::new();
+        replay(&all, |m, p, rating| {
+            if m == 4 {
+                after.insert(p, rating);
+            }
+        });
+        let d = |id: i64| after[&id] - r(id);
+
+        let (t1, t2) = ([r(1), r(4)], [r(2), r(3)]);
+        let (a1, a2) = ((t1[0] + t1[1]) / 2.0, (t2[0] + t2[1]) / 2.0);
+        assert!(a1 > a2 + 1.0, "team 1 must be favoured");
+        assert!((t1[0] - t1[1]).abs() > 1e-3 && (t2[0] - t2[1]).abs() > 1e-3, "teammates must differ");
+        let e1 = expected_score(a1, a2);
+        let total1 = 2.0 * K_FACTOR * (0.5 - e1);
+        let total2 = 2.0 * K_FACTOR * (0.5 - (1.0 - e1));
+        assert!(total1 < 0.0 && total2 > 0.0);
+        assert!((d(1) + d(4) - total1).abs() < 1e-9);
+        assert!((d(2) + d(3) - total2).abs() < 1e-9);
+
+        // Hand-computed weighted shares from the pre-match state.
+        let w1: Vec<f64> = t1.iter().map(|&x| expected_score(x, a2)).collect();
+        let w2: Vec<f64> = t2.iter().map(|&x| 1.0 - expected_score(x, a1)).collect();
+        let hand = |w: &[f64], total: f64| -> Vec<f64> { w.iter().map(|x| total * x / w.iter().sum::<f64>()).collect() };
+        let (s1, s2) = (hand(&w1, total1), hand(&w2, total2));
+        for (id, w) in [(1, s1[0]), (4, s1[1]), (2, s2[0]), (3, s2[1])] {
+            assert!((d(id) - w).abs() < 1e-9, "player {id}: {} vs {w}", d(id));
+        }
+        // Favoured team: stronger player loses more. Underdogs: weaker gains more.
+        let (strong, weak) = if r(1) > r(4) { (1, 4) } else { (4, 1) };
+        assert!(d(strong) < d(weak));
+        let (strong, weak) = if r(2) > r(3) { (2, 3) } else { (3, 2) };
+        assert!(d(weak) > d(strong));
     }
 }
