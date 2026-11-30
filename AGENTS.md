@@ -55,7 +55,8 @@ NEVER run dev against the stable DB. The two scripts already isolate them via
   competition's matches through `elo::replay` (the same core as global Elo);
   it is never stored. Only global Elo lives in `match_ratings`. Season
   membership is derived from `sessions.started_at`; tournament membership is
-  `sessions.tournament_id`.
+  `sessions.tournament_id`. Within a team, `elo::replay` splits the team's Elo
+  change between teammates by their individual odds (`elo::split_team_change`).
 
 ## Database rules
 - **DEV DB (`data/dev/tftimer.db`):** You can do whatever you want—no backup needed.

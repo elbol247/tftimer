@@ -121,6 +121,10 @@ pub fn load_replay_matches(conn: &Connection, session_ids: Option<&[i64]>) -> Re
 /// Calls `on_snapshot(match_id, player_id, rating)` with each player's
 /// unrounded rating after every match, and returns each player's final
 /// (unrounded rating, matches played). Matches with an empty team are skipped.
+///
+/// Each team's total Elo change is split between its players by their
+/// individual odds against the opposing average (see [`split_team_change`]);
+/// all ratings used for a match are the pre-match ones.
 pub fn replay(
     matches: &[ReplayMatch],
     mut on_snapshot: impl FnMut(i64, i64, f64),
@@ -172,15 +176,34 @@ pub fn replay(
             _ => 1.0,
         };
 
-        // Expectations above were computed before any update, so team order
-        // doesn't leak into the result.
-        for (team, actual, expected) in [
+        // Everything below is computed from the pre-match `state`, so team
+        // order doesn't leak into the result. Each team's total change is
+        // `n * K * mov * (actual - E_team)`; it is then split between the
+        // teammates by their individual odds (see `split_team_change`), so
+        // the weaker teammate gains more from a win and the stronger one
+        // loses more from a defeat. Totals are unchanged, so every match
+        // stays zero-sum across the teams.
+        let opp_avg = [team_avg(&m.team2, &state), team_avg(&m.team1, &state)];
+        let mut shares: Vec<Vec<f64>> = Vec::with_capacity(2);
+        for (i, (team, actual, expected)) in [
             (&m.team1, team1_actual, team1_expected),
             (&m.team2, team2_actual, team2_expected),
-        ] {
-            for &player_id in team {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ratings: Vec<f64> = team
+                .iter()
+                .map(|id| state.get(id).map_or(INITIAL_RATING, |s| s.0))
+                .collect();
+            let total = team.len() as f64 * K_FACTOR * mov_factor * (actual - expected);
+            shares.push(split_team_change(&ratings, opp_avg[i], total));
+        }
+
+        for (team, team_shares) in [&m.team1, &m.team2].into_iter().zip(&shares) {
+            for (&player_id, share) in team.iter().zip(team_shares) {
                 let s = state.entry(player_id).or_insert((INITIAL_RATING, 0));
-                s.0 += K_FACTOR * mov_factor * (actual - expected);
+                s.0 += share;
                 s.1 += 1;
                 on_snapshot(m.id, player_id, s.0);
             }
@@ -253,6 +276,33 @@ pub fn session_win_probabilities(conn: &Connection, session_id: i64) -> Result<H
         }
     }
     Ok(out)
+}
+
+/// Split a team's total Elo change `team_total` between its players.
+///
+/// Each player's individual expectation against the opposing team's average is
+/// `e_i = expected_score(r_i, opp_avg)`. For a gain the weight is `1 - e_i`
+/// (the weaker player gains more); for a loss it is `e_i` (the stronger player
+/// loses more). Shares are `team_total * w_i / sum(w)`, so they always sum to
+/// `team_total`. A zero total gives all zeros; a degenerate weight sum falls
+/// back to an equal split. Equal-rated teammates (and 1v1) split equally.
+pub fn split_team_change(team_ratings: &[f64], opp_avg: f64, team_total: f64) -> Vec<f64> {
+    let n = team_ratings.len();
+    if team_total == 0.0 {
+        return vec![0.0; n];
+    }
+    let weights: Vec<f64> = team_ratings
+        .iter()
+        .map(|&r| {
+            let e = expected_score(r, opp_avg);
+            if team_total > 0.0 { 1.0 - e } else { e }
+        })
+        .collect();
+    let sum: f64 = weights.iter().sum();
+    if sum <= 0.0 {
+        return vec![team_total / n as f64; n];
+    }
+    weights.iter().map(|w| team_total * w / sum).collect()
 }
 
 /// Standard Elo expected score of a team rated `a` against a team rated `b`.
@@ -630,5 +680,168 @@ mod tests {
         assert!(!probs.contains_key(&3));
         drop(conn);
         let _ = std::fs::remove_file(path);
+    }
+
+    fn rm(id: i64, t1: &[i64], t2: &[i64], winner: Option<i64>, sc: Option<(i64, i64)>) -> ReplayMatch {
+        ReplayMatch {
+            id,
+            team1: t1.to_vec(),
+            team2: t2.to_vec(),
+            team1_score: sc.map(|s| s.0),
+            team2_score: sc.map(|s| s.1),
+            winner,
+        }
+    }
+
+    fn assert_close(actual: &[f64], expected: &[f64], tol: f64) {
+        assert_eq!(actual.len(), expected.len());
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() < tol, "{actual:?} vs {expected:?}");
+        }
+    }
+
+    #[test]
+    fn split_win_example() {
+        // team2 (1300, 1000) beats team1 (1200, 1200), mov 1.
+        let total = 2.0 * K_FACTOR * (1.0 - expected_score(1150.0, 1200.0));
+        assert!((total - 13.7151).abs() < 1e-3);
+        let s = split_team_change(&[1300.0, 1000.0], 1200.0, total);
+        assert_close(&s, &[4.4089, 9.3062], 1e-3);
+        assert!((s.iter().sum::<f64>() - total).abs() < 1e-9);
+    }
+
+    #[test]
+    fn split_loss_example() {
+        let total = 2.0 * K_FACTOR * (0.0 - expected_score(1150.0, 1200.0));
+        assert!((total + 10.2849).abs() < 1e-3);
+        let s = split_team_change(&[1300.0, 1000.0], 1200.0, total);
+        assert_close(&s, &[-7.4780, -2.8069], 1e-3);
+        assert!((s.iter().sum::<f64>() - total).abs() < 1e-9);
+    }
+
+    #[test]
+    fn split_draw_example() {
+        // Draw (mov 1): team1 (1200, 1200) vs team2 (1300, 1000).
+        let e2 = expected_score(1150.0, 1200.0);
+        let t2 = 2.0 * K_FACTOR * (0.5 - e2);
+        let t1 = 2.0 * K_FACTOR * (0.5 - (1.0 - e2));
+        assert!((t2 - 1.7151).abs() < 1e-3);
+        assert_close(&split_team_change(&[1300.0, 1000.0], 1200.0, t2), &[0.5513, 1.1638], 1e-3);
+        assert_close(&split_team_change(&[1200.0, 1200.0], 1150.0, t1), &[-0.8576, -0.8576], 1e-3);
+    }
+
+    #[test]
+    fn split_zero_total_is_all_zero() {
+        assert_eq!(split_team_change(&[1300.0, 1000.0], 1200.0, 0.0), vec![0.0, 0.0]);
+    }
+
+    #[test]
+    fn equal_teammates_and_1v1_match_old_rule() {
+        let matches = vec![
+            rm(1, &[1], &[2], Some(1), Some((10, 3))),
+            rm(2, &[1], &[2], Some(2), Some((8, 10))),
+            rm(3, &[1], &[2], None, None),
+            rm(4, &[3, 4], &[5, 6], Some(1), Some((10, 9))),
+            rm(5, &[3, 4], &[5, 6], Some(2), Some((4, 10))),
+            rm(6, &[3, 4], &[5, 6], None, None),
+        ];
+        let mut got: Vec<(i64, i64, f64)> = Vec::new();
+        replay(&matches, |m, p, r| got.push((m, p, r)));
+
+        // Old rule: every player on a team gets K*mov*(actual - E_team).
+        let mut state: HashMap<i64, f64> = HashMap::new();
+        let mut want: Vec<(i64, i64, f64)> = Vec::new();
+        for m in &matches {
+            let avg = |t: &[i64], st: &HashMap<i64, f64>| {
+                t.iter().map(|id| st.get(id).copied().unwrap_or(INITIAL_RATING)).sum::<f64>() / t.len() as f64
+            };
+            let e1 = expected_score(avg(&m.team1, &state), avg(&m.team2, &state));
+            let (a1, a2) = match m.winner {
+                Some(1) => (1.0, 0.0),
+                Some(2) => (0.0, 1.0),
+                _ => (0.5, 0.5),
+            };
+            let mov = match (m.winner, m.team1_score, m.team2_score) {
+                (Some(_), Some(s1), Some(s2)) => {
+                    (1.0 + MOV_COEF * ((((s1 - s2).abs() + 1) as f64).ln() - 2.0_f64.ln())).clamp(1.0, MOV_CAP)
+                }
+                _ => 1.0,
+            };
+            for (team, actual, e) in [(&m.team1, a1, e1), (&m.team2, a2, 1.0 - e1)] {
+                for &p in team {
+                    let r = state.entry(p).or_insert(INITIAL_RATING);
+                    *r += K_FACTOR * mov * (actual - e);
+                    want.push((m.id, p, *r));
+                }
+            }
+        }
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(&want) {
+            assert_eq!((g.0, g.1), (w.0, w.1));
+            assert!((g.2 - w.2).abs() < 1e-9, "{g:?} vs {w:?}");
+        }
+    }
+
+    // Preliminary matches that leave players with different ratings.
+    fn seeded_prelim() -> Vec<ReplayMatch> {
+        vec![
+            rm(1, &[1], &[3], Some(1), Some((10, 0))),
+            rm(2, &[1], &[3], Some(1), Some((10, 9))),
+            rm(3, &[2], &[4], Some(2), Some((3, 10))),
+        ]
+    }
+
+    #[test]
+    fn team_shares_sum_to_team_total_with_uneven_team_sizes() {
+        let prelim = seeded_prelim();
+        let before = replay(&prelim, |_, _, _| {});
+        let mut all = seeded_prelim();
+        all.push(rm(4, &[1, 4], &[3], Some(2), Some((6, 10))));
+        let mut snaps: Vec<(i64, f64)> = Vec::new();
+        replay(&all, |m, p, r| {
+            if m == 4 {
+                snaps.push((p, r));
+            }
+        });
+        assert_eq!(snaps.len(), 3);
+        // Team totals are n * K * mov * (actual - E_team) (unchanged by the
+        // split), so with uneven sizes the match is not zero-sum, exactly as
+        // under the old rule; what the split guarantees is that each team's
+        // shares add up to that team's total.
+        let delta = |ids: &[i64]| -> f64 {
+            snaps.iter().filter(|(p, _)| ids.contains(p)).map(|(p, r)| r - before[p].0).sum()
+        };
+        let e1 = expected_score((before[&1].0 + before[&4].0) / 2.0, before[&3].0);
+        let mov = (1.0 + MOV_COEF * (5.0_f64.ln() - 2.0_f64.ln())).clamp(1.0, MOV_CAP);
+        assert!((delta(&[1, 4]) - 2.0 * K_FACTOR * mov * (0.0 - e1)).abs() < 1e-9);
+        assert!((delta(&[3]) - K_FACTOR * mov * (1.0 - (1.0 - e1))).abs() < 1e-9);
+    }
+
+    #[test]
+    fn replay_uses_pre_match_ratings_for_both_teams() {
+        let prelim = seeded_prelim();
+        let before = replay(&prelim, |_, _, _| {});
+        let r = |id: i64| before[&id].0;
+        let mut all = seeded_prelim();
+        all.push(rm(4, &[1, 2], &[3, 4], Some(2), None));
+        let mut after: HashMap<i64, f64> = HashMap::new();
+        replay(&all, |m, p, rating| {
+            if m == 4 {
+                after.insert(p, rating);
+            }
+        });
+
+        let (t1, t2) = ([r(1), r(2)], [r(3), r(4)]);
+        let (a1, a2) = ((t1[0] + t1[1]) / 2.0, (t2[0] + t2[1]) / 2.0);
+        let e1 = expected_score(a1, a2);
+        // winner given, no scores -> mov 1.0
+        let s1 = split_team_change(&t1, a2, 2.0 * K_FACTOR * (0.0 - e1));
+        let s2 = split_team_change(&t2, a1, 2.0 * K_FACTOR * (1.0 - (1.0 - e1)));
+        for (i, id) in [1, 2].iter().enumerate() {
+            assert!((after[id] - (r(*id) + s1[i])).abs() < 1e-9);
+        }
+        for (i, id) in [3, 4].iter().enumerate() {
+            assert!((after[id] - (r(*id) + s2[i])).abs() < 1e-9);
+        }
     }
 }
