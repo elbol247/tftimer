@@ -954,6 +954,9 @@
             const existingErrors = document.querySelectorAll('.match-error, .finish-error');
             existingErrors.forEach(err => err.remove());
             
+            // A finish error belongs to the session it happened in.
+            document.getElementById('finish-error').textContent = '';
+            
             // Switch to overview tab by default
             this.switchSessionTab('overview');
             
@@ -975,7 +978,8 @@
                 overviewContent.classList.remove('hidden');
                 matchesContent.classList.add('hidden');
                 finishBtn.classList.remove('hidden');
-                finishError.classList.remove('hidden');
+                // Only show the error box when there is an error to show.
+                finishError.classList.toggle('hidden', !finishError.textContent.trim());
                 
                 // Restore read-only state based on session status
                 // This is set in showSessionDetail and should persist
