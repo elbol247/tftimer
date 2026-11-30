@@ -135,6 +135,8 @@ pub fn insert_session(
             (session_id, p.id),
         )?;
     }
+    // The current lineup starts out as the starting teams.
+    crate::lineup::set_lineup(&tx, session_id, team1, team2)?;
 
     tx.commit()?;
     Ok(session_id)

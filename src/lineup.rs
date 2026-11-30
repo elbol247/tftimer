@@ -1,0 +1,160 @@
+//! A session's **current lineup**: who is on which side right now.
+//!
+//! Distinct from the starting teams (`session_players`, set when the session
+//! is created and never changed). The lineup starts equal to the starting
+//! teams, is replaced when players reshuffle (`PUT /sessions/{id}/lineup`) and
+//! is the default for new matches. It never affects Elo.
+
+use crate::models::{get_or_create_player, Player};
+use rusqlite::{Connection, Result};
+
+/// The session's current lineup as (team1, team2), each ordered by player id.
+pub fn get_lineup(conn: &Connection, session_id: i64) -> Result<(Vec<Player>, Vec<Player>)> {
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.name, sl.team FROM session_lineup sl
+         JOIN players p ON p.id = sl.player_id
+         WHERE sl.session_id = ?1
+         ORDER BY p.id",
+    )?;
+    let rows = stmt.query_map([session_id], |r| {
+        Ok((Player { id: r.get(0)?, name: r.get(1)? }, r.get::<_, i64>(2)?))
+    })?;
+    let (mut t1, mut t2) = (Vec::new(), Vec::new());
+    for row in rows {
+        let (p, team) = row?;
+        if team == 1 { t1.push(p) } else { t2.push(p) }
+    }
+    Ok((t1, t2))
+}
+
+/// Replace the session's current lineup. Unknown names become new players.
+/// Opens no transaction of its own: callers that need atomicity with other
+/// writes run it inside theirs.
+pub fn set_lineup(conn: &Connection, session_id: i64, team1: &[String], team2: &[String]) -> Result<()> {
+    conn.execute("DELETE FROM session_lineup WHERE session_id = ?1", [session_id])?;
+    for (team, names) in [(1, team1), (2, team2)] {
+        for name in names {
+            let p = get_or_create_player(conn, name)?;
+            conn.execute(
+                "INSERT OR REPLACE INTO session_lineup (session_id, player_id, team) VALUES (?1, ?2, ?3)",
+                (session_id, p.id, team),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Give every session without a lineup one: its last match's players, or its
+/// starting teams if it has no matches. Sessions that already have a lineup
+/// are never touched, so this is safe to run on every open.
+pub fn backfill(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO session_lineup (session_id, player_id, team)
+             SELECT m.session_id, mp.player_id, mp.team
+             FROM match_players mp
+             JOIN matches m ON m.id = mp.match_id
+             WHERE mp.team IN (1, 2)
+               AND m.id = (SELECT MAX(id) FROM matches WHERE session_id = m.session_id)
+               AND m.session_id NOT IN (SELECT session_id FROM session_lineup);
+         INSERT OR IGNORE INTO session_lineup (session_id, player_id, team)
+             SELECT sp.session_id, sp.player_id, sp.team
+             FROM session_players sp
+             WHERE sp.team IN (1, 2)
+               AND sp.session_id NOT IN (SELECT session_id FROM session_lineup);",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+    use crate::models;
+    use rusqlite::Connection;
+
+    fn names(team: &[crate::models::Player]) -> Vec<String> {
+        team.iter().map(|p| p.name.clone()).collect()
+    }
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn cleanup(path: std::path::PathBuf, conn: Connection) {
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn set_then_get_roundtrip() {
+        let (path, mut conn) = db::open_temp("lineup_roundtrip");
+        let sid = models::insert_session(&mut conn, "2026-11-30 10:00:00", None, &s(&["A", "B"]), &s(&["C", "D"]), None).unwrap();
+        let (t1, t2) = get_lineup(&conn, sid).unwrap();
+        assert_eq!((names(&t1), names(&t2)), (s(&["A", "B"]), s(&["C", "D"])));
+
+        set_lineup(&conn, sid, &s(&["A", "C"]), &s(&["B", "D"])).unwrap();
+        let (t1, t2) = get_lineup(&conn, sid).unwrap();
+        assert_eq!((names(&t1), names(&t2)), (s(&["A", "C"]), s(&["B", "D"])));
+
+        // Starting teams are untouched.
+        let (st1, st2) = db::get_session_teams(&conn, sid).unwrap();
+        assert_eq!((names(&st1), names(&st2)), (s(&["A", "B"]), s(&["C", "D"])));
+        cleanup(path, conn);
+    }
+
+    /// Seed a session the way a pre-lineup database would have it: starting
+    /// teams in session_players, matches in match_players, no lineup rows.
+    fn legacy_session(conn: &Connection, t1: &[&str], t2: &[&str], matches: &[(&[&str], &[&str])]) -> i64 {
+        conn.execute("INSERT INTO sessions (started_at, duration_s) VALUES ('2026-11-30 10:00:00', 600)", []).unwrap();
+        let sid = conn.last_insert_rowid();
+        for (team, names) in [(1, t1), (2, t2)] {
+            for n in names {
+                let p = models::get_or_create_player(conn, n).unwrap();
+                conn.execute("INSERT INTO session_players (session_id, player_id, team) VALUES (?1, ?2, ?3)", (sid, p.id, team)).unwrap();
+            }
+        }
+        for (m1, m2) in matches {
+            conn.execute("INSERT INTO matches (session_id, winner) VALUES (?1, 1)", [sid]).unwrap();
+            let mid = conn.last_insert_rowid();
+            for (team, names) in [(1, *m1), (2, *m2)] {
+                for n in names {
+                    let p = models::get_or_create_player(conn, n).unwrap();
+                    conn.execute("INSERT INTO match_players (match_id, player_id, team) VALUES (?1, ?2, ?3)", (mid, p.id, team)).unwrap();
+                }
+            }
+        }
+        sid
+    }
+
+    #[test]
+    fn backfill_uses_last_match_then_starting_teams() {
+        let (path, conn) = db::open_temp("lineup_backfill");
+        let s1 = legacy_session(&conn, &["A", "B"], &["C", "D"], &[(&["A", "B"], &["C", "D"]), (&["A", "C"], &["B", "D"])]);
+        let s2 = legacy_session(&conn, &["E", "F"], &["G", "H"], &[]);
+        conn.execute("DELETE FROM session_lineup", []).unwrap();
+
+        backfill(&conn).unwrap();
+
+        let (t1, t2) = get_lineup(&conn, s1).unwrap();
+        assert_eq!((names(&t1), names(&t2)), (s(&["A", "C"]), s(&["B", "D"])));
+        let (t1, t2) = get_lineup(&conn, s2).unwrap();
+        assert_eq!((names(&t1), names(&t2)), (s(&["E", "F"]), s(&["G", "H"])));
+        cleanup(path, conn);
+    }
+
+    #[test]
+    fn backfill_is_idempotent_and_keeps_changes() {
+        let (path, conn) = db::open_temp("lineup_backfill_idem");
+        let s1 = legacy_session(&conn, &["A", "B"], &["C", "D"], &[(&["A", "C"], &["B", "D"])]);
+        conn.execute("DELETE FROM session_lineup", []).unwrap();
+        backfill(&conn).unwrap();
+
+        set_lineup(&conn, s1, &s(&["A", "D"]), &s(&["B", "C"])).unwrap();
+        backfill(&conn).unwrap();
+
+        let (t1, t2) = get_lineup(&conn, s1).unwrap();
+        assert_eq!((names(&t1), names(&t2)), (s(&["A", "D"]), s(&["B", "C"])));
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM session_lineup WHERE session_id = ?1", [s1], |r| r.get(0)).unwrap();
+        assert_eq!(n, 4);
+        cleanup(path, conn);
+    }
+}

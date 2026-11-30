@@ -4,6 +4,7 @@ mod competition_handlers;
 mod daily_summary;
 mod elo;
 mod handlers;
+mod lineup;
 mod models;
 
 use actix_web::{web, App, HttpResponse, HttpServer};

@@ -53,6 +53,7 @@ pub fn open(path: &str) -> Result<Connection> {
     migrate_make_duration_nullable(&conn)?;
     migrate_add_session_players_team(&conn)?;
     migrate_add_session_tournament(&conn)?;
+    crate::lineup::backfill(&conn)?;
     // Enforce FOREIGN KEY / ON DELETE CASCADE (SQLite leaves them off by
     // default, per connection). This MUST come after the migrations: the
     // legacy migrations rebuild tables via DROP TABLE, which with foreign
@@ -133,6 +134,15 @@ fn init_schema(conn: &Connection) -> Result<()> {
             name       TEXT NOT NULL,
             starts_at  TEXT NOT NULL,
             ended_at   TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS session_lineup (
+            session_id INTEGER NOT NULL,
+            player_id  INTEGER NOT NULL,
+            team       INTEGER NOT NULL,  -- 1 or 2 (current lineup)
+            PRIMARY KEY (session_id, player_id),
+            FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
+            FOREIGN KEY (player_id)  REFERENCES players(id)
         );
         "#,
     )
