@@ -110,8 +110,8 @@ pub async fn create_session(data: web::Json<CreateSession>) -> Result<HttpRespon
         started_at: started,
         duration_s: dur,
         duration: fmt_duration(dur),
-        team1: body.team1,
-        team2: body.team2,
+        team1: body.team1.iter().map(|n| n.trim().to_string()).collect(),
+        team2: body.team2.iter().map(|n| n.trim().to_string()).collect(),
         tournament_id: body.tournament_id,
         tournament_name,
     }))
@@ -140,7 +140,7 @@ pub async fn update_session(
     let session_id = path.into_inner();
     let mut conn = connect()?;
 
-    if !crate::db::session_exists(&conn, session_id).unwrap_or(false) {
+    if !crate::db::session_exists(&conn, session_id).ctx("Failed to look up session")? {
         return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
     }
 
