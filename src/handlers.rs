@@ -1311,7 +1311,7 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
         crate::competition_handlers::update_competition,
         crate::competition_handlers::delete_competition,
         crate::competition_handlers::set_session_tournament,
-        set_session_lineup,
+        set_session_lineup, version,
     ),
     components(schemas(
         CreateSession, UpdateSession, CreateMatch, UpdateMatch, MatchScore, Player,
@@ -1325,16 +1325,30 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
         crate::competition_handlers::CreateCompetition,
         crate::competition_handlers::UpdateCompetition,
         crate::competition_handlers::SetSessionTournament,
-        LineupView, SetLineup,
+        LineupView, SetLineup, VersionInfo,
     )),
     info(
         title = "tftimer API",
         description = "Track time spent playing table football: sessions, matches, players and stats.",
-        version = "0.1.0"
     ),
     servers((url = "/"))
 )]
 pub struct ApiDoc;
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VersionInfo {
+    /// The running server's version, from Cargo.toml.
+    pub version: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/version",
+    responses((status = 200, description = "Server version", body = VersionInfo))
+)]
+pub async fn version() -> HttpResponse {
+    HttpResponse::Ok().json(VersionInfo { version: env!("CARGO_PKG_VERSION").to_string() })
+}
 
 pub async fn openapi_json() -> impl Responder {
     HttpResponse::Ok()
@@ -1999,5 +2013,25 @@ mod test_stats_sort {
         let mut stats = vec![team(1, "X", 1150.0), team(2, "Y", 1250.0)];
         sort_team_stats(&mut stats, Some("elo"));
         assert_eq!(tnames(&stats), ["Y", "X"]);
+    }
+}
+
+#[cfg(test)]
+mod test_version {
+    use super::*;
+
+    #[actix_web::test]
+    async fn version_reports_the_crate_version() {
+        let req = actix_web::test::TestRequest::default().to_http_request();
+        let resp = version().await.respond_to(&req);
+        assert_eq!(resp.status(), actix_web::http::StatusCode::OK);
+        let body = actix_web::body::to_bytes(resp.into_body()).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn openapi_version_is_the_crate_version() {
+        assert_eq!(ApiDoc::openapi().info.version, env!("CARGO_PKG_VERSION"));
     }
 }

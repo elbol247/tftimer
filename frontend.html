@@ -204,7 +204,7 @@
     </style>
 </head>
 <body>
-    <h1>⚽ tftimer</h1>
+    <h1>⚽ tftimer <span id="app-version" style="font-size: 14px; font-weight: normal; color: #999;"></span></h1>
     
     <!-- Global Stats at the top -->
     <div class="card">
@@ -533,12 +533,25 @@
         currentSessionMatches: [],  // Store matches for current session modal
         competitions: [],           // Seasons and tournaments, newest first
         
+        // Show the running server's version next to the title.
+        async loadVersion() {
+            try {
+                const res = await fetch('/version');
+                if (!res.ok) return;
+                const { version } = await res.json();
+                document.getElementById('app-version').textContent = `v${version}`;
+            } catch (err) {
+                console.error('Failed to load version:', err);
+            }
+        },
+
         async init() {
             // Set the initial view synchronously, BEFORE any async work. Otherwise
             // the later `show('create')` (after `await loadSessions()`) can run
             // AFTER the user has already clicked a tab (e.g. Stats) and silently
             // override/hide it, making the tab appear to show nothing.
             this.show('create');
+            this.loadVersion();
             await this.loadCompetitions();
             await this.loadSessions();
             await this.loadPlayers();

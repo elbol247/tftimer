@@ -63,6 +63,7 @@ async fn main() -> std::io::Result<()> {
             .route("/elo/ratings/{match_id}", web::get().to(handlers::elo_match_ratings_handler))
             .route("/elo/predict", web::post().to(handlers::elo_predict_handler))
             .route("/elo/recalculate", web::post().to(handlers::recalculate_ratings))
+            .route("/version", web::get().to(handlers::version))
             .route("/openapi.json", web::get().to(handlers::openapi_json))
             .route("/swagger-ui", web::get().to(handlers::swagger_ui))
             .route("/daily", web::get().to(handlers::daily_summary))
