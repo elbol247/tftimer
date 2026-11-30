@@ -316,20 +316,14 @@
         
         <div id="session-modal-content"></div>
         <div id="match-form-container" class="hidden" style="margin-top: 20px;">
-            <h3 style="margin-top: 20px;">Add Match</h3>
+            <h3 id="match-form-title" style="margin-top: 20px;">Add Match</h3>
             <div id="match-error" class="error hidden" style="margin-bottom: 15px;"></div>
             <div class="match-form">
                 <form onsubmit="app.addMatch(event)">
                     <div class="form-row">
-                        <div>
-                            <label>Team 1 Players (comma-separated)</label>
-                            <input type="text" id="match-team1" placeholder="e.g., Alice, Bob">
-                        </div>
-                    </div>
-                    <div class="form-row">
-                        <div>
-                            <label>Team 2 Players (comma-separated)</label>
-                            <input type="text" id="match-team2" placeholder="e.g., Dave, Eve">
+                        <div style="width: 100%;">
+                            <label id="match-teams-label">Teams</label>
+                            <div id="match-teams"></div>
                         </div>
                     </div>
                     <div class="match-form score-row">
@@ -351,7 +345,7 @@
                         </div>
                     </div>
                     <div class="form-row">
-                        <button type="submit" class="primary">Add Match</button>
+                        <button type="submit" class="primary" data-picker-save="match-teams">Add Match</button>
                     </div>
                 </form>
             </div>
@@ -915,6 +909,7 @@
             
             // Current session (lineup editing, match form) and its matches
             this.currentSession = session;
+            this.showMatchFormAddMode();
             this.loadLineupPrediction(session);
             // Store matches for editing/deleting
             this.currentSessionMatches = session.matches || [];
@@ -1170,20 +1165,16 @@
             // Clear previous errors
             this.clearErrors();
             
-            const team1Input = document.getElementById('match-team1').value;
-            const team2Input = document.getElementById('match-team2').value;
             const scoreTeam1 = document.getElementById('match-score-team1').value;
             const scoreTeam2 = document.getElementById('match-score-team2').value;
             const winnerInput = document.getElementById('match-winner').value;
             
-            // Parse team players
-            const team1 = team1Input.split(',').map(s => s.trim()).filter(s => s.length > 0);
-            const team2 = team2Input.split(',').map(s => s.trim()).filter(s => s.length > 0);
-            
-            // Teams are optional: if left blank, the backend falls back to the
-            // session's default team composition. So empty inputs are allowed.
-            // (When provided, they must be non-empty, but blank = use defaults.)
-            
+            // Adding: no teams, so the server uses the session's current lineup.
+            // Editing: the teams as arranged in the picker.
+            const { team1, team2 } = modal.dataset.editingMatchId
+                ? this.readTeamPicker('match-teams')
+                : { team1: [], team2: [] };
+
             // Build score object
             let score = null;
             if (scoreTeam1 || scoreTeam2) {
@@ -1253,16 +1244,9 @@
                 matchForm.insertBefore(successMsg, matchForm.firstChild);
                 
                 // Clear form
-                document.getElementById('match-team1').value = '';
-                document.getElementById('match-team2').value = '';
                 document.getElementById('match-score-team1').value = '';
                 document.getElementById('match-score-team2').value = '';
                 document.getElementById('match-winner').value = '';
-                delete modal.dataset.editingMatchId;
-                
-                // Reset button text
-                const submitBtn = modal.querySelector('#match-form-container form button[type="submit"]');
-                if (submitBtn) submitBtn.textContent = 'Add Match';
                 
                 setTimeout(() => {
                     successMsg.remove();
@@ -1391,8 +1375,9 @@
             }
             
             // Populate the form with match data
-            document.getElementById('match-team1').value = match.team1.map(p => p.name).join(', ');
-            document.getElementById('match-team2').value = match.team2.map(p => p.name).join(', ');
+            document.getElementById('match-form-title').textContent = `Edit Match #${matchId}`;
+            document.getElementById('match-teams-label').textContent = 'Teams (click a player to move them to the other side)';
+            this.renderTeamPicker('match-teams', match.team1, match.team2);
             
             if (match.score && match.score.team1 !== null && match.score.team2 !== null) {
                 document.getElementById('match-score-team1').value = match.score.team1;
@@ -2081,6 +2066,22 @@
             }
             await this.loadSessions();
             await this.showSessionDetail(id);
+        },
+
+        // Match form in "add" mode: teams come from the current lineup.
+        showMatchFormAddMode() {
+            const modal = document.getElementById('session-modal');
+            delete modal.dataset.editingMatchId;
+            const lineup = this.lineupOf(this.currentSession);
+            document.getElementById('match-form-title').textContent = 'Add Match';
+            document.getElementById('match-teams-label').textContent = 'Teams (current lineup — change it in the Overview tab)';
+            document.getElementById('match-teams').innerHTML =
+                `<div style="padding: 8px 0;">${this.teamNames(lineup.team1)} <span style="color: #999;">vs</span> ${this.teamNames(lineup.team2)}</div>`;
+            const submitBtn = modal.querySelector('#match-form-container form button[type="submit"]');
+            if (submitBtn) {
+                submitBtn.textContent = 'Add Match';
+                submitBtn.disabled = false;
+            }
         },
 
         // Two-column team editor: click a chip to move it to the other team.
