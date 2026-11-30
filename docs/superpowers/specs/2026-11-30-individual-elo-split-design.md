@@ -32,8 +32,14 @@ Worked example: team1 (1200, 1200) vs team2 (1300, 1000), team2 wins by 1.
 For each match with both teams non-empty, using pre-match ratings:
 1. `E_team` = expected score of the team's average vs the opponents' average
    (unchanged), `mov` = margin-of-victory factor (unchanged).
-2. Team total `T = n · K · mov · (actual − E_team)`, `n` = team size
-   (today every player gets `T / n`).
+2. Team total `T = n_avg · K · mov · (actual − E_team)` with
+   `n_avg = (n1 + n2) / 2`, so team 1 gets `+T` and team 2 gets exactly `−T`.
+   For equal team sizes this equals today's `n · K · mov · (actual − E_team)`.
+   (User decision: every match is zero-sum, including uneven sizes like 2v1;
+   the old per-player rule was not zero-sum there and that was a bug. Pot size
+   "average team size" chosen over smaller/larger team size: symmetric, and
+   1v1/2v2 unchanged. Example: two 1200s beat one 1200 by one goal → winners
+   +4.5 each, single loser −9.)
 3. Each player's individual expectation `e_i = expected_score(r_i, opp_avg)`.
 4. Weights: if `T > 0`, `w_i = 1 − e_i`; if `T < 0`, `w_i = e_i`.
    Player change `= T · w_i / Σw`. If `T == 0`, nobody changes.
@@ -41,8 +47,10 @@ For each match with both teams non-empty, using pre-match ratings:
 5. Draws need no special case: a favoured team drawing has `T < 0`, so its
    stronger player loses more; the underdog team has `T > 0`.
 
-Properties: per team the shares sum to `T`, so totals are zero-sum exactly as
-today; equal teammates ⇒ equal weights ⇒ identical to today; 1v1 ⇒ identical.
+Properties: per team the shares sum to its total and the two totals cancel, so
+every match is zero-sum (also 2v1); equal teammates ⇒ equal weights ⇒ identical
+to today; 1v1 and 2v2 totals ⇒ identical to today. On the current data (all
+2v2) the pot change affects no rating.
 
 ## Where
 Only `elo::replay` changes (it feeds global ratings, stored snapshots, and

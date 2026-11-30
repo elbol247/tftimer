@@ -12,10 +12,10 @@
 
 ## Global Constraints
 
-- Team total per match is unchanged: `T = n · K · mov · (actual − E_team)` with `K_FACTOR = 12.0`, existing `mov` factor and team-average `expected_score`.
+- Team total per match (Task 1, equal sizes): `T = n · K · mov · (actual − E_team)` — superseded for uneven sizes by the zero-sum line below (Task 3) with `K_FACTOR = 12.0`, existing `mov` factor and team-average `expected_score`.
 - Individual expectation `e_i = expected_score(r_i, opp_avg)` using PRE-match ratings.
 - Weights: `T > 0` → `w_i = 1 − e_i`; `T < 0` → `w_i = e_i`; share `= T · w_i / Σw`; `T == 0` → all 0; `Σw <= 0` (guard) → equal split `T / n`.
-- Zero-sum per match; 1v1 and equal-rated teammates must rate exactly as the old rule.
+- Zero-sum per match for ALL team sizes (user decision): team totals T1 = n_avg·K·mov·(actual1 − E_team1), T2 = −T1, n_avg = (n1+n2)/2. 1v1 and equal-rated teammates in equal-size teams must rate exactly as the old rule.
 - `team1_win_prob`, `/elo/predict` and `session_win_probabilities` stay team-average based — do not touch them.
 - AGENTS.md: never touch `data/stable/`; no `cargo build --release`; comparison runs on COPIES of `data/dev/tftimer.db` on ports 8083/8084 with `TFTIMER_DISABLE_BACKUP=1`.
 
@@ -111,3 +111,24 @@ No code changes. Produces a report for the user before promotion.
 - [ ] **Step 3: Diff** `GET /elo/ratings` (and `GET /stats` for sanity: matches/wins unchanged): per player old rating, new rating, Δ, old rank, new rank, matches. Report: full table sorted by new rank, top 5 risers/fallers, max |Δ|, and the check that Σ(rating − 1200) over all players is ≈ 0 for both (zero-sum).
 
 - [ ] **Step 4: Clean up** — stop both servers, remove the worktree and DB copies.
+
+### Task 3: Zero-sum pot for uneven team sizes
+
+User decision after Task 1: every match must be zero-sum, including uneven
+team sizes (2v1, 1v2). Pot = average team size (spec, "The rule (B)" step 2).
+
+**Files:**
+- Modify: `src/elo.rs` (`replay` team totals; tests in `mod tests`)
+- Modify: `docs/superpowers/plans/…` none; AGENTS.md only if its Elo sentence mentions team totals
+
+**Interfaces:**
+- Consumes: `split_team_change(team_ratings, opp_avg, team_total) -> Vec<f64>` (Task 1), unchanged.
+- `replay` signature and `on_snapshot` contract unchanged.
+
+- [ ] **Step 1: Write the failing tests** in `src/elo.rs` `mod tests`:
+  - `uneven_sizes_are_zero_sum`: fresh players, a 2v1 match where the pair wins by one goal (all start at 1200, mov 1): pair gets +4.5 each, single player −9.0 (1e-9); Σ of all deltas == 0 (1e-9). Also a 1v2 loss case from seeded uneven ratings: Σ deltas == 0.
+  - Replace `team_shares_sum_to_team_total_with_uneven_team_sizes`' total expectation with the new pot (`n_avg = 1.5`) and add the zero-sum assertion.
+- [ ] **Step 2: Run** `cargo test --bin tftimer elo::tests` — expected FAIL (pair gets +6 each, single −6).
+- [ ] **Step 3: Implement** in `replay`: `n_avg = (team1.len() + team2.len()) as f64 / 2.0`; team 1 total `T1 = n_avg · K_FACTOR · mov · (actual1 − E_team1)`, team 2 total `T2 = −T1`; shares via `split_team_change` as before. Update the doc/comment wording ("team total") accordingly.
+- [ ] **Step 4: Run** `cargo test` and `cargo clippy --all-targets` — all pass, 0 warnings; `equal_teammates_and_1v1_match_old_rule` must still pass unchanged.
+- [ ] **Step 5: Commit** `fix: make uneven-size matches zero-sum (pot = average team size)`.
