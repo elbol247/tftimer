@@ -1064,7 +1064,7 @@
                 </div>
                 <div class="form-row" style="align-items: center; margin: 10px 0;">
                     <label style="margin: 0 8px 0 0;">🏆 Tournament:</label>
-                    <select id="session-detail-tournament" onchange="app.setSessionTournament(${id}, this.value)">
+                    <select id="session-detail-tournament" aria-label="Tournament" onchange="app.setSessionTournament(${id}, this.value)">
                         ${this.tournamentOptions(session.tournament_id)}
                     </select>
                 </div>
@@ -1384,9 +1384,9 @@
             // When a team reaches 10 points, they automatically win
             let winner = null;
             if (winnerInput === '' && score) {
-                if (score.team1 === 10) {
+                if (score.team1 === 10 && score.team2 < 10) {
                     winner = 1;
-                } else if (score.team2 === 10) {
+                } else if (score.team2 === 10 && score.team1 < 10) {
                     winner = 2;
                 }
             } else if (winnerInput !== '') {
