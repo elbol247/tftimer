@@ -1,3 +1,4 @@
+mod api_error;
 mod db;
 mod competitions;
 mod competition_handlers;
@@ -8,6 +9,7 @@ mod lineup;
 mod models;
 
 use actix_web::{web, App, HttpResponse, HttpServer};
+use api_error::ApiError;
 use std::fs;
 
 #[actix_web::main]
@@ -27,6 +29,10 @@ async fn main() -> std::io::Result<()> {
 
     HttpServer::new(|| {
         App::new()
+            // Malformed bodies, query strings and path ids: JSON 400, not plain text.
+            .app_data(web::JsonConfig::default().error_handler(|e, _| ApiError::BadRequest(e.to_string()).into()))
+            .app_data(web::QueryConfig::default().error_handler(|e, _| ApiError::BadRequest(e.to_string()).into()))
+            .app_data(web::PathConfig::default().error_handler(|e, _| ApiError::BadRequest(e.to_string()).into()))
             // Serve the frontend HTML
             .route("/", web::get().to(|| async {
                 let frontend = std::env::var("TFTIMER_FRONTEND")

@@ -1,6 +1,7 @@
 use crate::models::{self, Player, Session, Match, TeamStat, GlobalStats, EloRating, EloStats};
 use crate::models::{MatchRating, MatchRatings};
 use crate::daily_summary::get_daily_summary;
+use crate::api_error::{ApiError, Context};
 use actix_web::{web, HttpResponse, Responder};
 use chrono::{Local, NaiveDateTime, TimeZone};
 use rusqlite::Connection;
@@ -14,37 +15,29 @@ use crate::models::{
     player_full_stats, resolve_range,
 };
 
-pub(crate) fn connect() -> Result<Connection, HttpResponse> {
+pub(crate) fn connect() -> Result<Connection, ApiError> {
     crate::db::open(&crate::db::db_path())
-        .map_err(|e| HttpResponse::ServiceUnavailable().json(serde_json::json!({
-            "error": format!("Database unavailable: {e}")
-        })))
+        .map_err(|e| ApiError::Unavailable(format!("Database unavailable: {e}")))
 }
 
 /// Validate a player name: non-empty, <= 50 chars after trimming.
-fn validate_player_name(name: &str) -> Result<(), HttpResponse> {
+fn validate_player_name(name: &str) -> Result<(), ApiError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        return Err(HttpResponse::BadRequest().json(serde_json::json!({
-            "error": "Player name cannot be empty or whitespace-only"
-        })));
+        return Err(ApiError::BadRequest("Player name cannot be empty or whitespace-only".into()));
     }
     if trimmed.len() > 50 {
-        return Err(HttpResponse::BadRequest().json(serde_json::json!({
-            "error": "Player name exceeds 50 characters"
-        })));
+        return Err(ApiError::BadRequest("Player name exceeds 50 characters".into()));
     }
     Ok(())
 }
 
 /// Validate all player names in a team.
 /// Returns Ok(()) if all names are valid, or Err with the first invalid name.
-fn validate_team_names(team: &[String]) -> Result<(), HttpResponse> {
+fn validate_team_names(team: &[String]) -> Result<(), ApiError> {
     for name in team {
-        if let Err(_) = validate_player_name(name) {
-            return Err(HttpResponse::BadRequest().json(serde_json::json!({
-                "error": format!("Invalid team name '{name}'")
-            })));
+        if validate_player_name(name).is_err() {
+            return Err(ApiError::BadRequest(format!("Invalid team name '{name}'")));
         }
     }
     Ok(())
@@ -90,43 +83,23 @@ fn parse_duration(arg: &str) -> Option<i64> {
 /// Used when a `PATCH /sessions/{id}` request omits the duration: the server
 /// (which owns the authoritative start timestamp and clock) derives the
 /// elapsed time instead of trusting the client.
-fn compute_elapsed_duration(conn: &Connection, session_id: i64) -> Result<i64, HttpResponse> {
-    let session = match get_session_model(conn, session_id) {
-        Ok(Some(s)) => s,
-        Ok(None) => {
-            return Err(HttpResponse::NotFound().json(serde_json::json!({
-                "error": format!("Session #{session_id} does not exist.")
-            })))
-        }
-        Err(e) => {
-            return Err(HttpResponse::InternalServerError().json(serde_json::json!({
-                "error": format!("Failed to load session: {e}")
-            })))
-        }
-    };
+fn compute_elapsed_duration(conn: &Connection, session_id: i64) -> Result<i64, ApiError> {
+    let session = get_session_model(conn, session_id)
+        .ctx("Failed to load session")?
+        .ok_or_else(|| ApiError::NotFound(format!("Session #{session_id} does not exist.")))?;
 
-    let naive = match NaiveDateTime::parse_from_str(&session.started_at, "%Y-%m-%d %H:%M:%S") {
-        Ok(dt) => dt,
-        Err(e) => {
-            return Err(HttpResponse::InternalServerError().json(serde_json::json!({
-                "error": format!("Could not parse started_at '{}': {e}", session.started_at)
-            })))
-        }
-    };
-    let started = match Local.from_local_datetime(&naive).single() {
-        Some(dt) => dt,
-        None => {
-            return Err(HttpResponse::InternalServerError().json(serde_json::json!({
-                "error": format!("Ambiguous local time for started_at '{}'.", session.started_at)
-            })))
-        }
-    };
+    let naive = NaiveDateTime::parse_from_str(&session.started_at, "%Y-%m-%d %H:%M:%S").map_err(|e| {
+        ApiError::Internal(format!("Could not parse started_at '{}': {e}", session.started_at))
+    })?;
+    let started = Local.from_local_datetime(&naive).single().ok_or_else(|| {
+        ApiError::Internal(format!("Ambiguous local time for started_at '{}'.", session.started_at))
+    })?;
 
     let elapsed_secs = (Local::now() - started).num_seconds();
     if elapsed_secs <= 0 {
-        return Err(HttpResponse::BadRequest().json(serde_json::json!({
-            "error": "Session has not started yet (started_at is in the future), so its duration cannot be computed."
-        })));
+        return Err(ApiError::BadRequest(
+            "Session has not started yet (started_at is in the future), so its duration cannot be computed.".into(),
+        ));
     }
 
     // Floor to whole minutes and return as seconds (a multiple of 60).
@@ -268,13 +241,12 @@ pub struct EloRatingsQuery {
 }
 
 /// Resolve `?competition=<id>`; unknown ids are a 404.
-fn resolve_scope(conn: &Connection, competition: Option<i64>) -> Result<Option<crate::competitions::Scope>, HttpResponse> {
+fn resolve_scope(conn: &Connection, competition: Option<i64>) -> Result<Option<crate::competitions::Scope>, ApiError> {
     let Some(id) = competition else { return Ok(None) };
-    match crate::competitions::load_scope(conn, id, &crate::competitions::now_string()) {
-        Ok(Some(scope)) => Ok(Some(scope)),
-        Ok(None) => Err(not_found(format!("Competition #{id} does not exist."))),
-        Err(e) => Err(server_error("Failed to load competition", e)),
-    }
+    crate::competitions::load_scope(conn, id, &crate::competitions::now_string())
+        .ctx("Failed to load competition")?
+        .map(Some)
+        .ok_or_else(|| ApiError::NotFound(format!("Competition #{id} does not exist.")))
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -489,65 +461,50 @@ fn match_view(m: &Match) -> MatchView {
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn create_session(data: web::Json<CreateSession>) -> impl Responder {
+pub async fn create_session(data: web::Json<CreateSession>) -> Result<HttpResponse, ApiError> {
     let body = data.into_inner();
     // Same rules as a lineup: both teams non-empty, valid names, nobody twice.
-    if let Err(e) = validate_lineup(&body.team1, &body.team2) {
-        return e;
-    }
+    validate_lineup(&body.team1, &body.team2)?;
     let dur = match body.duration {
-        Some(ref d) => match parse_duration(d) {
-            Some(v) => Some(v),
-            None => {
-                return HttpResponse::BadRequest().json(serde_json::json!({
-                    "error": "Invalid duration. Examples: '45m', '1h30m', '90' (minutes)."
-                }))
-            }
-        },
+        Some(ref d) => Some(parse_duration(d).ok_or_else(invalid_duration)?),
         None => None,
     };
-    let mut conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
+    let mut conn = connect()?;
     let tournament_name = match body.tournament_id {
         None => None,
-        Some(tid) => match crate::competitions::check_tournament(&conn, tid, true) {
-            Ok(()) => crate::competitions::get(&conn, tid, &crate::competitions::now_string())
+        Some(tid) => {
+            crate::competitions::check_tournament(&conn, tid, true)
+                .map_err(|e| crate::competition_handlers::competition_error(e, "tournament", tid))?;
+            crate::competitions::get(&conn, tid, &crate::competitions::now_string())
                 .ok()
                 .flatten()
-                .map(|c| c.name),
-            Err(e) => return crate::competition_handlers::competition_error(e, "tournament", tid),
-        },
+                .map(|c| c.name)
+        }
     };
     let started = match body.started_at {
-        Some(ref raw) => match crate::competitions::normalize_timestamp(raw) {
-            Some(n) => n,
-            None => {
-                return HttpResponse::BadRequest().json(serde_json::json!({
-                    "error": format!("Invalid started_at '{raw}': use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS")
-                }))
-            }
-        },
+        Some(ref raw) => crate::competitions::normalize_timestamp(raw).ok_or_else(|| {
+            ApiError::BadRequest(format!(
+                "Invalid started_at '{raw}': use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS"
+            ))
+        })?,
         None => Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
     };
-    match insert_session(&mut conn, &started, dur, &body.team1, &body.team2, body.tournament_id) {
-        Ok(id) => {
-            HttpResponse::Created().json(CreateSessionResponse {
-                id,
-                started_at: started,
-                duration_s: dur,
-                duration: fmt_duration(dur),
-                team1: body.team1,
-                team2: body.team2,
-                tournament_id: body.tournament_id,
-                tournament_name,
-            })
-        }
-        Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
-            "error": format!("Failed to insert session: {e}")
-        })),
-    }
+    let id = insert_session(&mut conn, &started, dur, &body.team1, &body.team2, body.tournament_id)
+        .ctx("Failed to insert session")?;
+    Ok(HttpResponse::Created().json(CreateSessionResponse {
+        id,
+        started_at: started,
+        duration_s: dur,
+        duration: fmt_duration(dur),
+        team1: body.team1,
+        team2: body.team2,
+        tournament_id: body.tournament_id,
+        tournament_name,
+    }))
+}
+
+fn invalid_duration() -> ApiError {
+    ApiError::BadRequest("Invalid duration. Examples: '45m', '1h30m', '90' (minutes).".into())
 }
 
 #[utoipa::path(
@@ -565,17 +522,12 @@ pub async fn create_session(data: web::Json<CreateSession>) -> impl Responder {
 pub async fn update_session(
     path: web::Path<i64>,
     data: web::Json<UpdateSession>,
-) -> impl Responder {
+) -> Result<HttpResponse, ApiError> {
     let session_id = path.into_inner();
-    let mut conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
+    let mut conn = connect()?;
 
     if !crate::db::session_exists(&conn, session_id).unwrap_or(false) {
-        return HttpResponse::NotFound().json(serde_json::json!({
-            "error": format!("Session #{session_id} does not exist.")
-        }));
+        return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
     }
 
     // Explicit duration wins; if omitted/empty, fall back to now - started_at.
@@ -585,30 +537,16 @@ pub async fn update_session(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(d) => match parse_duration(d) {
-            Some(v) => v,
-            None => {
-                return HttpResponse::BadRequest().json(serde_json::json!({
-                    "error": "Invalid duration. Examples: '45m', '1h30m', '90' (minutes)."
-                }))
-            }
-        },
-        None => match compute_elapsed_duration(&conn, session_id) {
-            Ok(d) => d,
-            Err(resp) => return resp,
-        },
+        Some(d) => parse_duration(d).ok_or_else(invalid_duration)?,
+        None => compute_elapsed_duration(&conn, session_id)?,
     };
 
-    match crate::models::update_session_duration(&mut conn, session_id, dur) {
-        Ok(_) => HttpResponse::Ok().json(UpdateSessionResponse {
-            id: session_id,
-            duration_s: dur,
-            duration: fmt_duration(Some(dur)),
-        }),
-        Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
-            "error": format!("Failed to update session: {e}")
-        })),
-    }
+    crate::models::update_session_duration(&mut conn, session_id, dur).ctx("Failed to update session")?;
+    Ok(HttpResponse::Ok().json(UpdateSessionResponse {
+        id: session_id,
+        duration_s: dur,
+        duration: fmt_duration(Some(dur)),
+    }))
 }
 
 #[utoipa::path(
@@ -619,22 +557,15 @@ pub async fn update_session(
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn list_sessions() -> impl Responder {
-    let conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    match models_list_sessions(&conn) {
-        Ok(sessions) => HttpResponse::Ok().json(
-            sessions
-                .iter()
-                .map(session_view)
-                .collect::<Vec<SessionView>>(),
-        ),
-        Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
-            "error": format!("Failed to list sessions: {e}")
-        })),
-    }
+pub async fn list_sessions() -> Result<HttpResponse, ApiError> {
+    let conn = connect()?;
+    let sessions = models_list_sessions(&conn).ctx("Failed to list sessions")?;
+    Ok(HttpResponse::Ok().json(
+        sessions
+            .iter()
+            .map(session_view)
+            .collect::<Vec<SessionView>>(),
+    ))
 }
 
 #[utoipa::path(
@@ -647,38 +578,28 @@ pub async fn list_sessions() -> impl Responder {
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn get_session(path: web::Path<i64>) -> impl Responder {
+pub async fn get_session(path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
     let id = path.into_inner();
-    let conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
+    let conn = connect()?;
+    let s = get_session_model(&conn, id)
+        .ctx("Failed to get session")?
+        .ok_or_else(|| ApiError::NotFound(format!("Session #{id} not found.")))?;
+    let matches = get_matches_for_session(&conn, id).unwrap_or_default();
+    let match_count = matches.len() as i64;
+    // Average match length is derived from the session duration
+    // divided by the number of matches (individual matches don't
+    // store their own duration).
+    let avg_match_s = match (s.duration_s, match_count) {
+        (Some(dur), n) if n > 0 => dur as f64 / n as f64,
+        _ => 0.0,
     };
-    match get_session_model(&conn, id) {
-        Ok(Some(s)) => {
-            let matches = get_matches_for_session(&conn, id).unwrap_or_default();
-            let match_count = matches.len() as i64;
-            // Average match length is derived from the session duration
-            // divided by the number of matches (individual matches don't
-            // store their own duration).
-            let avg_match_s = match (s.duration_s, match_count) {
-                (Some(dur), n) if n > 0 => dur as f64 / n as f64,
-                _ => 0.0,
-            };
-            HttpResponse::Ok().json(SessionDetail {
-                session: session_view(&s),
-                matches: matches.iter().map(match_view).collect(),
-                match_count,
-                avg_match_s: avg_match_s.round() as i64,
-                avg_match_time: fmt_duration(Some(avg_match_s.round() as i64)),
-            })
-        }
-        Ok(None) => HttpResponse::NotFound().json(serde_json::json!({
-            "error": format!("Session #{id} not found.")
-        })),
-        Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
-            "error": format!("Failed to get session: {e}")
-        })),
-    }
+    Ok(HttpResponse::Ok().json(SessionDetail {
+        session: session_view(&s),
+        matches: matches.iter().map(match_view).collect(),
+        match_count,
+        avg_match_s: avg_match_s.round() as i64,
+        avg_match_time: fmt_duration(Some(avg_match_s.round() as i64)),
+    }))
 }
 
 #[utoipa::path(
@@ -693,26 +614,18 @@ pub async fn get_session(path: web::Path<i64>) -> impl Responder {
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn get_session_ratings(path: web::Path<i64>) -> impl Responder {
+pub async fn get_session_ratings(path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
     let session_id = path.into_inner();
-    let conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    
+    let conn = connect()?;
+
     // Verify session exists
     if !crate::db::session_exists(&conn, session_id).unwrap_or(false) {
-        return HttpResponse::NotFound().json(serde_json::json!({
-            "error": format!("Session #{session_id} not found.")
-        }));
+        return Err(ApiError::NotFound(format!("Session #{session_id} not found.")));
     }
-    
-    match crate::elo::get_match_ratings_for_session(&conn, session_id) {
-        Ok(ratings) => HttpResponse::Ok().json(ratings),
-        Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
-            "error": format!("Failed to get match ratings: {e}")
-        })),
-    }
+
+    let ratings = crate::elo::get_match_ratings_for_session(&conn, session_id)
+        .ctx("Failed to get match ratings")?;
+    Ok(HttpResponse::Ok().json(ratings))
 }
 
 #[utoipa::path(
@@ -726,37 +639,26 @@ pub async fn get_session_ratings(path: web::Path<i64>) -> impl Responder {
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) -> impl Responder {
+pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) -> Result<HttpResponse, ApiError> {
     let session_id = path.into_inner();
     let body = data.into_inner();
 
     // Teams are optional - if not specified, the session defaults are used.
-    if let Err(e) = validate_match_input(&body.team1, &body.team2, &body.score, body.winner) {
-        return e;
-    }
+    validate_match_input(&body.team1, &body.team2, &body.score, body.winner)?;
 
-    let mut conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
+    let mut conn = connect()?;
 
-    match crate::db::session_exists(&conn, session_id) {
-        Ok(true) => {}
-        Ok(false) => return not_found(format!("Session #{session_id} does not exist.")),
-        Err(e) => return server_error("Failed to look up session", e),
+    if !crate::db::session_exists(&conn, session_id).ctx("Failed to look up session")? {
+        return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
     }
 
     // A side left out comes from the current lineup; refuse if that would
     // leave a team with nobody on it.
-    match crate::lineup::get_lineup(&conn, session_id) {
-        Ok(lineup) => {
-            if crate::lineup::resolve_teams(&lineup, &body.team1, &body.team2).is_none() {
-                return HttpResponse::BadRequest().json(serde_json::json!({
-                    "error": "A team would have no players. Send both teams, or fix the session's lineup."
-                }));
-            }
-        }
-        Err(e) => return server_error("Failed to load lineup", e),
+    let lineup = crate::lineup::get_lineup(&conn, session_id).ctx("Failed to load lineup")?;
+    if crate::lineup::resolve_teams(&lineup, &body.team1, &body.team2).is_none() {
+        return Err(ApiError::BadRequest(
+            "A team would have no players. Send both teams, or fix the session's lineup.".into(),
+        ));
     }
 
     let (t1s, t2s) = match &body.score {
@@ -764,33 +666,23 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
         None => (None, None),
     };
 
-    let result = write_and_rerate(&mut conn, |tx| {
+    let id = write_and_rerate(&mut conn, |tx| {
         crate::models::insert_match(tx, session_id, &body.team1, &body.team2, t1s, t2s, body.winner)
-    });
-    match result {
-        Ok(id) => HttpResponse::Created().json(CreateMatchResponse {
-            id,
-            session_id,
-            team1: body.team1,
-            team2: body.team2,
-            score: body.score,
-            winner: body.winner,
-        }),
-        Err(e) => server_error("Failed to create match", e),
-    }
+    })
+    .ctx("Failed to create match")?;
+    Ok(HttpResponse::Created().json(CreateMatchResponse {
+        id,
+        session_id,
+        team1: body.team1,
+        team2: body.team2,
+        score: body.score,
+        winner: body.winner,
+    }))
 }
 
 // ---------------------------------------------------------------------------
 // Match write helpers
 // ---------------------------------------------------------------------------
-
-pub(crate) fn not_found(msg: String) -> HttpResponse {
-    HttpResponse::NotFound().json(serde_json::json!({ "error": msg }))
-}
-
-pub(crate) fn server_error(context: &str, e: impl std::fmt::Display) -> HttpResponse {
-    HttpResponse::InternalServerError().json(serde_json::json!({ "error": format!("{context}: {e}") }))
-}
 
 /// Run a match write and the full Elo recalculation in ONE transaction, so a
 /// match is never saved without its ratings (or vice versa), and a failure
@@ -807,22 +699,21 @@ fn write_and_rerate<T>(
 }
 
 /// 404 unless `match_id` exists AND belongs to `session_id`.
-fn check_match_in_session(conn: &Connection, session_id: i64, match_id: i64) -> Result<(), HttpResponse> {
-    match crate::models::match_session_id(conn, match_id) {
-        Ok(Some(s)) if s == session_id => Ok(()),
-        Ok(_) => Err(not_found(format!("Match #{match_id} does not exist in session #{session_id}."))),
-        Err(e) => Err(server_error("Failed to look up match", e)),
+fn check_match_in_session(conn: &Connection, session_id: i64, match_id: i64) -> Result<(), ApiError> {
+    match crate::models::match_session_id(conn, match_id).ctx("Failed to look up match")? {
+        Some(s) if s == session_id => Ok(()),
+        _ => Err(ApiError::NotFound(format!(
+            "Match #{match_id} does not exist in session #{session_id}."
+        ))),
     }
 }
 
 /// Validate a lineup: both teams non-empty, plus the match-team rules
 /// (valid names, nobody on both sides or listed twice).
-fn validate_lineup(team1: &[String], team2: &[String]) -> Result<(), HttpResponse> {
+fn validate_lineup(team1: &[String], team2: &[String]) -> Result<(), ApiError> {
     for (label, team) in [("team1", team1), ("team2", team2)] {
         if team.is_empty() {
-            return Err(HttpResponse::BadRequest().json(serde_json::json!({
-                "error": format!("Provide at least one player in {label}.")
-            })));
+            return Err(ApiError::BadRequest(format!("Provide at least one player in {label}.")));
         }
     }
     validate_match_input(team1, team2, &None, None)
@@ -840,34 +731,25 @@ fn validate_lineup(team1: &[String], team2: &[String]) -> Result<(), HttpRespons
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn set_session_lineup(path: web::Path<i64>, data: web::Json<SetLineup>) -> impl Responder {
+pub async fn set_session_lineup(path: web::Path<i64>, data: web::Json<SetLineup>) -> Result<HttpResponse, ApiError> {
     let session_id = path.into_inner();
     let body = data.into_inner();
-    if let Err(e) = validate_lineup(&body.team1, &body.team2) {
-        return e;
-    }
-    let mut conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    match crate::db::session_exists(&conn, session_id) {
-        Ok(true) => {}
-        Ok(false) => return not_found(format!("Session #{session_id} does not exist.")),
-        Err(e) => return server_error("Failed to look up session", e),
+    validate_lineup(&body.team1, &body.team2)?;
+    let mut conn = connect()?;
+    if !crate::db::session_exists(&conn, session_id).ctx("Failed to look up session")? {
+        return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
     }
     // No Elo impact: the lineup is only the default for future matches.
-    let result = conn.transaction().and_then(|tx| {
-        crate::lineup::set_lineup(&tx, session_id, &body.team1, &body.team2)?;
-        tx.commit()
-    });
-    if let Err(e) = result {
-        return server_error("Failed to save lineup", e);
-    }
-    match crate::models::get_session(&conn, session_id) {
-        Ok(Some(sess)) => HttpResponse::Ok().json(session_view(&sess)),
-        Ok(None) => not_found(format!("Session #{session_id} does not exist.")),
-        Err(e) => server_error("Lineup saved but session could not be reloaded", e),
-    }
+    conn.transaction()
+        .and_then(|tx| {
+            crate::lineup::set_lineup(&tx, session_id, &body.team1, &body.team2)?;
+            tx.commit()
+        })
+        .ctx("Failed to save lineup")?;
+    let sess = crate::models::get_session(&conn, session_id)
+        .ctx("Lineup saved but session could not be reloaded")?
+        .ok_or_else(|| ApiError::NotFound(format!("Session #{session_id} does not exist.")))?;
+    Ok(HttpResponse::Ok().json(session_view(&sess)))
 }
 
 /// Validate a create/update match request: player names, no player on both
@@ -877,7 +759,7 @@ fn validate_match_input(
     team2: &[String],
     score: &Option<MatchScore>,
     winner: Option<i64>,
-) -> Result<(), HttpResponse> {
+) -> Result<(), ApiError> {
     validate_team_names(team1)?;
     validate_team_names(team2)?;
 
@@ -886,32 +768,27 @@ fn validate_match_input(
     let mut seen = std::collections::HashSet::new();
     for name in team1.iter().chain(team2) {
         if !seen.insert(name.trim().to_lowercase()) {
-            return Err(HttpResponse::BadRequest().json(serde_json::json!({
-                "error": format!("Player '{}' appears more than once in the match", name.trim())
-            })));
+            return Err(ApiError::BadRequest(format!(
+                "Player '{}' appears more than once in the match",
+                name.trim()
+            )));
         }
     }
 
-    if let Some(s) = score {
-        if s.team1.is_some_and(|v| v < 0) || s.team2.is_some_and(|v| v < 0) {
-            return Err(HttpResponse::BadRequest().json(serde_json::json!({
-                "error": "Scores cannot be negative"
-            })));
-        }
+    if let Some(s) = score
+        && (s.team1.is_some_and(|v| v < 0) || s.team2.is_some_and(|v| v < 0))
+    {
+        return Err(ApiError::BadRequest("Scores cannot be negative".into()));
     }
 
     if let Some(w) = winner {
         if w != 1 && w != 2 {
-            return Err(HttpResponse::BadRequest().json(serde_json::json!({
-                "error": "winner must be 1, 2, or omitted for a draw"
-            })));
+            return Err(ApiError::BadRequest("winner must be 1, 2, or omitted for a draw".into()));
         }
         if let Some(MatchScore { team1: Some(a), team2: Some(b) }) = score {
             let consistent = if w == 1 { a > b } else { b > a };
             if !consistent {
-                return Err(HttpResponse::BadRequest().json(serde_json::json!({
-                    "error": "winner contradicts the score"
-                })));
+                return Err(ApiError::BadRequest("winner contradicts the score".into()));
             }
         }
     }
@@ -933,24 +810,18 @@ fn validate_match_input(
 )]
 pub async fn delete_match(
     path: web::Path<(i64, i64)>,
-) -> impl Responder {
+) -> Result<HttpResponse, ApiError> {
     let (session_id, match_id) = path.into_inner();
-    let mut conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
+    let mut conn = connect()?;
 
-    if let Err(e) = check_match_in_session(&conn, session_id, match_id) {
-        return e;
-    }
+    check_match_in_session(&conn, session_id, match_id)?;
 
-    match write_and_rerate(&mut conn, |tx| crate::models::delete_match(tx, match_id)) {
-        Ok(deleted) => HttpResponse::Ok().json(serde_json::json!({
-            "success": true,
-            "deleted": deleted
-        })),
-        Err(e) => server_error("Failed to delete match", e),
-    }
+    let deleted = write_and_rerate(&mut conn, |tx| crate::models::delete_match(tx, match_id))
+        .ctx("Failed to delete match")?;
+    Ok(HttpResponse::Ok().json(serde_json::json!({
+        "success": true,
+        "deleted": deleted
+    })))
 }
 
 #[utoipa::path(
@@ -971,22 +842,15 @@ pub async fn delete_match(
 pub async fn update_match(
     path: web::Path<(i64, i64)>,
     data: web::Json<UpdateMatch>,
-) -> impl Responder {
+) -> Result<HttpResponse, ApiError> {
     let (session_id, match_id) = path.into_inner();
     let body = data.into_inner();
 
-    if let Err(e) = validate_match_input(&body.team1, &body.team2, &body.score, body.winner) {
-        return e;
-    }
+    validate_match_input(&body.team1, &body.team2, &body.score, body.winner)?;
 
-    let mut conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
+    let mut conn = connect()?;
 
-    if let Err(e) = check_match_in_session(&conn, session_id, match_id) {
-        return e;
-    }
+    check_match_in_session(&conn, session_id, match_id)?;
 
     let (t1s, t2s) = match &body.score {
         Some(s) => (s.team1, s.team2),
@@ -995,21 +859,18 @@ pub async fn update_match(
 
     // Scores/winner are always overwritten (omitted = NULL = draw/unknown);
     // a team's roster is only replaced when that team is provided.
-    let result = write_and_rerate(&mut conn, |tx| {
+    write_and_rerate(&mut conn, |tx| {
         crate::models::update_match(tx, match_id, t1s, t2s, body.winner)?;
         crate::models::replace_match_teams(tx, match_id, &body.team1, &body.team2)
-    });
-    if let Err(e) = result {
-        return server_error("Failed to update match", e);
-    }
+    })
+    .ctx("Failed to update match")?;
 
-    match crate::models::get_matches_for_session(&conn, session_id) {
-        Ok(matches) => match matches.into_iter().find(|m| m.id == match_id) {
-            Some(m) => HttpResponse::Ok().json(match_view(&m)),
-            None => not_found(format!("Match #{match_id} does not exist in session #{session_id}.")),
-        },
-        Err(e) => server_error("Match updated but could not be reloaded", e),
-    }
+    let matches = crate::models::get_matches_for_session(&conn, session_id)
+        .ctx("Match updated but could not be reloaded")?;
+    let m = matches.into_iter().find(|m| m.id == match_id).ok_or_else(|| {
+        ApiError::NotFound(format!("Match #{match_id} does not exist in session #{session_id}."))
+    })?;
+    Ok(HttpResponse::Ok().json(match_view(&m)))
 }
 
 #[utoipa::path(
@@ -1020,17 +881,10 @@ pub async fn update_match(
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn list_players() -> impl Responder {
-    let conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    match models_list_players(&conn) {
-        Ok(players) => HttpResponse::Ok().json(players.iter().map(player_view).collect::<Vec<Player>>()),
-        Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
-            "error": format!("Failed to list players: {e}")
-        })),
-    }
+pub async fn list_players() -> Result<HttpResponse, ApiError> {
+    let conn = connect()?;
+    let players = models_list_players(&conn).ctx("Failed to list players")?;
+    Ok(HttpResponse::Ok().json(players.iter().map(player_view).collect::<Vec<Player>>()))
 }
 
 #[utoipa::path(
@@ -1042,24 +896,12 @@ pub async fn list_players() -> impl Responder {
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
+pub async fn player_stats(query: web::Query<StatsQuery>) -> Result<HttpResponse, ApiError> {
     let range = resolve_range(query.range.as_deref().unwrap_or(""));
-    let conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    let scope = match resolve_scope(&conn, query.competition) {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let mut stats = match player_full_stats(&conn, range.clone(), query.player.as_deref(), scope.as_ref()) {
-        Ok(s) => s,
-        Err(e) => {
-            return HttpResponse::InternalServerError().json(serde_json::json!({
-                "error": format!("Failed to compute stats: {e}")
-            }))
-        }
-    };
+    let conn = connect()?;
+    let scope = resolve_scope(&conn, query.competition)?;
+    let mut stats = player_full_stats(&conn, range.clone(), query.player.as_deref(), scope.as_ref())
+        .ctx("Failed to compute stats")?;
 
     // Ratings for the Elo column and the "elo" sort: the competition's own Elo
     // when scoped, otherwise current global Elo.
@@ -1110,12 +952,12 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
         .map(|(f, t)| format!("{f} .. {t}"))
         .unwrap_or_default();
 
-    HttpResponse::Ok().json(PlayerStatsResponse {
+    Ok(HttpResponse::Ok().json(PlayerStatsResponse {
         range: label,
         count: rows.len(),
         players: rows,
         competition: scope.map(|sc| sc.competition),
-    })
+    }))
 }
 
 #[utoipa::path(
@@ -1127,42 +969,31 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> impl Responder {
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn global_stats(query: web::Query<StatsQuery>) -> impl Responder {
+pub async fn global_stats(query: web::Query<StatsQuery>) -> Result<HttpResponse, ApiError> {
     let range = resolve_range(query.range.as_deref().unwrap_or(""));
-    let conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    let scope = match resolve_scope(&conn, query.competition) {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    match models_global_stats(&conn, range.clone(), scope.as_ref()) {
-        Ok(g) => {
-            let label = range
-                .as_ref()
-                .map(|(f, t)| format!("{f} .. {t}"))
-                .unwrap_or_default();
-            HttpResponse::Ok().json(GlobalStatsResponse {
-                competition: scope.map(|sc| sc.competition),
-                range: label,
-                sessions: g.sessions,
-                matches: g.matches,
-                players: g.players,
-                total_play_s: g.total_play_s,
-                total_play_time: fmt_duration(Some(g.total_play_s)),
-                avg_session_s: g.avg_session_s.round() as i64,
-                avg_session_time: fmt_duration(Some(g.avg_session_s.round() as i64)),
-                avg_match_s: g.avg_match_s.round() as i64,
-                avg_match_time: fmt_duration(Some(g.avg_match_s.round() as i64)),
-                longest_session_s: g.longest_session_s,
-                longest_session_time: fmt_duration(Some(g.longest_session_s)),
-            })
-        }
-        Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
-            "error": format!("Failed to compute global stats: {e}")
-        })),
-    }
+    let conn = connect()?;
+    let scope = resolve_scope(&conn, query.competition)?;
+    let g = models_global_stats(&conn, range.clone(), scope.as_ref())
+        .ctx("Failed to compute global stats")?;
+    let label = range
+        .as_ref()
+        .map(|(f, t)| format!("{f} .. {t}"))
+        .unwrap_or_default();
+    Ok(HttpResponse::Ok().json(GlobalStatsResponse {
+        competition: scope.map(|sc| sc.competition),
+        range: label,
+        sessions: g.sessions,
+        matches: g.matches,
+        players: g.players,
+        total_play_s: g.total_play_s,
+        total_play_time: fmt_duration(Some(g.total_play_s)),
+        avg_session_s: g.avg_session_s.round() as i64,
+        avg_session_time: fmt_duration(Some(g.avg_session_s.round() as i64)),
+        avg_match_s: g.avg_match_s.round() as i64,
+        avg_match_time: fmt_duration(Some(g.avg_match_s.round() as i64)),
+        longest_session_s: g.longest_session_s,
+        longest_session_time: fmt_duration(Some(g.longest_session_s)),
+    }))
 }
 
 /// Goals for divided by goals against; `None` when nothing was conceded
@@ -1231,29 +1062,17 @@ fn sort_team_stats(stats: &mut [TeamStat], by: Option<&str>) {
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder {
+pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> Result<HttpResponse, ApiError> {
     let range = resolve_range(query.range.as_deref().unwrap_or(""));
     let min_matches = query.min_matches.unwrap_or(0);
     let team_player = query.team_player.as_deref();
-    let conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    
+    let conn = connect()?;
+
     // If a range is specified, we need to get matches within that range
     // For now, we'll ignore the range for team stats (could be added later)
-    let scope = match resolve_scope(&conn, query.competition) {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let stats = match models_team_stats(&conn, None, team_player, scope.as_ref()) {
-        Ok(s) => s,
-        Err(e) => {
-            return HttpResponse::InternalServerError().json(serde_json::json!({
-                "error": format!("Failed to compute team stats: {e}")
-            }))
-        }
-    };
+    let scope = resolve_scope(&conn, query.competition)?;
+    let stats = models_team_stats(&conn, None, team_player, scope.as_ref())
+        .ctx("Failed to compute team stats")?;
     
     // Filter teams by minimum matches
     let mut stats: Vec<TeamStat> = stats
@@ -1293,12 +1112,12 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> impl Responder
         .map(|(f, t)| format!("{f} .. {t}"))
         .unwrap_or_default();
 
-    HttpResponse::Ok().json(TeamStatsResponse {
+    Ok(HttpResponse::Ok().json(TeamStatsResponse {
         range: label,
         count: rows.len(),
         teams: rows,
         competition: scope.map(|sc| sc.competition),
-    })
+    }))
 }
 
 /// OpenAPI 3.0 document, generated from the handler/path annotations below.
@@ -1391,7 +1210,6 @@ pub async fn swagger_ui() -> impl Responder {
     HttpResponse::Ok().content_type("text/html; charset=utf-8").body(html)
 }
 
-/// Serve the simple UI.
 // Serve the frontend HTML file as a static asset
 // The frontend is now served from frontend.html in the root directory
 // via Actix Files (see main.rs)
@@ -1435,25 +1253,20 @@ fn models_team_stats(
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn elo_ratings_handler(query: web::Query<EloRatingsQuery>) -> impl Responder {
-    let conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    let scope = match resolve_scope(&conn, query.competition) {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
+pub async fn elo_ratings_handler(query: web::Query<EloRatingsQuery>) -> Result<HttpResponse, ApiError> {
+    let conn = connect()?;
+    let scope = resolve_scope(&conn, query.competition)?;
     let result = crate::elo::get_elo_stats(&conn).and_then(|mut stats| {
         if let Some(sc) = &scope {
             stats.ratings = crate::elo::competition_ratings(&conn, &sc.session_ids)?;
         }
         Ok(stats)
     });
-    match result {
+    // Legacy wording kept byte-identical: this failure body is a bare JSON string.
+    Ok(match result {
         Ok(stats) => HttpResponse::Ok().json(stats),
         Err(e) => HttpResponse::InternalServerError().json(format!("Error: {}", e)),
-    }
+    })
 }
 
 #[utoipa::path(
@@ -1464,20 +1277,11 @@ pub async fn elo_ratings_handler(query: web::Query<EloRatingsQuery>) -> impl Res
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn recalculate_ratings() -> impl Responder {
-    let mut conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    match crate::elo::recalculate_and_save_ratings(&mut conn) {
-        Ok(_) => match crate::elo::get_elo_stats(&conn) {
-            Ok(stats) => HttpResponse::Ok().json(stats),
-            Err(e) => HttpResponse::InternalServerError()
-                .json(serde_json::json!({"error": format!("Failed to read ratings: {e}")})),
-        },
-        Err(e) => HttpResponse::InternalServerError()
-            .json(serde_json::json!({"error": format!("Failed to recalculate ratings: {e}")})),
-    }
+pub async fn recalculate_ratings() -> Result<HttpResponse, ApiError> {
+    let mut conn = connect()?;
+    crate::elo::recalculate_and_save_ratings(&mut conn).ctx("Failed to recalculate ratings")?;
+    let stats = crate::elo::get_elo_stats(&conn).ctx("Failed to read ratings")?;
+    Ok(HttpResponse::Ok().json(stats))
 }
 
 #[utoipa::path(
@@ -1494,11 +1298,8 @@ pub async fn recalculate_ratings() -> impl Responder {
 )]
 pub async fn elo_match_ratings_handler(
     path: web::Path<i64>,
-) -> impl Responder {
-    let conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
+) -> Result<HttpResponse, ApiError> {
+    let conn = connect()?;
     let match_id = path.into_inner();
     
     // Verify match exists
@@ -1508,11 +1309,12 @@ pub async fn elo_match_ratings_handler(
         |r| r.get(0),
     ).unwrap_or(0);
     
+    // Legacy wording kept byte-identical: these bodies are bare JSON strings.
     if match_exists == 0 {
-        return HttpResponse::NotFound().json(format!("Match {} not found", match_id));
+        return Ok(HttpResponse::NotFound().json(format!("Match {} not found", match_id)));
     }
-    
-    match crate::elo::get_match_rating_snapshots(&conn, match_id) {
+
+    Ok(match crate::elo::get_match_rating_snapshots(&conn, match_id) {
         Ok(ratings) => HttpResponse::Ok().json(MatchRatingsResponse {
             match_id,
             ratings: ratings.into_iter().map(|r| models::MatchRating {
@@ -1523,7 +1325,7 @@ pub async fn elo_match_ratings_handler(
             }).collect(),
         }),
         Err(e) => HttpResponse::InternalServerError().json(format!("Error: {}", e)),
-    }
+    })
 }
 
 #[utoipa::path(
@@ -1538,20 +1340,16 @@ pub async fn elo_match_ratings_handler(
 )]
 pub async fn elo_predict_handler(
     web::Json(predict_req): web::Json<EloPredictRequest>,
-) -> impl Responder {
-    let conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    match crate::elo::predict_match(&conn, &predict_req.team1, &predict_req.team2) {
-        Ok(crate::elo::Prediction::Probabilities(prob_t1, prob_t2)) => HttpResponse::Ok().json(EloPrediction {
+) -> Result<HttpResponse, ApiError> {
+    let conn = connect()?;
+    match crate::elo::predict_match(&conn, &predict_req.team1, &predict_req.team2)
+        .ctx("Prediction failed")?
+    {
+        crate::elo::Prediction::Probabilities(prob_t1, prob_t2) => Ok(HttpResponse::Ok().json(EloPrediction {
             team1_win_prob: prob_t1,
             team2_win_prob: prob_t2,
-        }),
-        Ok(crate::elo::Prediction::Invalid(msg)) => {
-            HttpResponse::BadRequest().json(serde_json::json!({ "error": msg }))
-        }
-        Err(e) => server_error("Prediction failed", e),
+        })),
+        crate::elo::Prediction::Invalid(msg) => Err(ApiError::BadRequest(msg)),
     }
 }
 
@@ -1620,13 +1418,10 @@ pub struct PlayerMatchView {
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn get_player(path: web::Path<i64>) -> impl Responder {
+pub async fn get_player(path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
     let player_id = path.into_inner();
-    let conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    
+    let conn = connect()?;
+
     // Get player info
     let player: Option<Player> = conn.query_row(
         "SELECT id, name FROM players WHERE id = ?1",
@@ -1638,16 +1433,13 @@ pub async fn get_player(path: web::Path<i64>) -> impl Responder {
     ).ok();
     
     let Some(player) = player else {
-        return HttpResponse::NotFound().json(serde_json::json!({
-            "error": format!("Player #{player_id} not found.")
-        }));
+        return Err(ApiError::NotFound(format!("Player #{player_id} not found.")));
     };
     
     // Calculate player stats
-    let stats = match player_full_stats(&conn, None, Some(&player.name), None) {
-        Ok(s) => s.get(0).cloned(),
-        Err(_) => None,
-    };
+    let stats = player_full_stats(&conn, None, Some(&player.name), None)
+        .ok()
+        .and_then(|s| s.first().cloned());
     
     let (total_sessions, total_play_time, total_matches, wins, losses, draws, win_pct) = if let Some(s) = &stats {
         (s.sessions, fmt_duration(Some(s.total_s)), s.matches, s.wins, s.losses, s.draws,
@@ -1666,12 +1458,10 @@ pub async fn get_player(path: web::Path<i64>) -> impl Responder {
         .find(|r| r.player.id == player_id)
         .map(|r| r.rating);
 
-    let matches_with_ratings = match player_match_history(&conn, player_id) {
-        Ok(m) => m,
-        Err(e) => return server_error("Failed to load match history", e),
-    };
+    let matches_with_ratings =
+        player_match_history(&conn, player_id).ctx("Failed to load match history")?;
 
-    HttpResponse::Ok().json(PlayerDetailView {
+    Ok(HttpResponse::Ok().json(PlayerDetailView {
         player,
         total_sessions,
         total_play_time,
@@ -1682,8 +1472,11 @@ pub async fn get_player(path: web::Path<i64>) -> impl Responder {
         win_pct,
         current_elo,
         matches: matches_with_ratings,
-    })
+    }))
 }
+
+/// (match_id, session_id, team1_score, team2_score, winner, team, started_at)
+type MatchRow = (i64, i64, Option<i64>, Option<i64>, Option<i64>, i64, String);
 
 /// A player's match history, newest first, with Elo before/after and the
 /// pre-match win probability. Uses three queries total regardless of how many
@@ -1691,7 +1484,7 @@ pub async fn get_player(path: web::Path<i64>) -> impl Responder {
 fn player_match_history(conn: &Connection, player_id: i64) -> rusqlite::Result<Vec<PlayerMatchView>> {
     use std::collections::HashMap;
 
-    let matches: Vec<(i64, i64, Option<i64>, Option<i64>, Option<i64>, i64, String)> = conn
+    let matches: Vec<MatchRow> = conn
         .prepare(
             "SELECT m.id, m.session_id, m.team1_score, m.team2_score, m.winner, mp.team, s.started_at
              FROM matches m
@@ -1809,20 +1602,13 @@ fn player_match_history(conn: &Connection, player_id: i64) -> rusqlite::Result<V
 
 /// Get daily summary for a specific date.
 /// Query param `date` in "YYYY-MM-DD" format. Defaults to today.
-pub async fn daily_summary(path: web::Query<DailySummaryQuery>) -> impl Responder {
+pub async fn daily_summary(path: web::Query<DailySummaryQuery>) -> Result<HttpResponse, ApiError> {
     let date = path.date.clone().unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string());
-    
-    let conn = match connect() {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    
-    match get_daily_summary(&conn, &date) {
-        Ok(summary) => HttpResponse::Ok().json(summary),
-        Err(e) => HttpResponse::InternalServerError().json(serde_json::json!({
-            "error": format!("Failed to get daily summary: {e}")
-        })),
-    }
+
+    let conn = connect()?;
+
+    let summary = get_daily_summary(&conn, &date).ctx("Failed to get daily summary")?;
+    Ok(HttpResponse::Ok().json(summary))
 }
 
 #[cfg(test)]
@@ -1866,6 +1652,7 @@ mod test_validate_player_name {
 mod test_lineup {
     use super::*;
     use actix_web::http::StatusCode;
+    use actix_web::ResponseError;
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
@@ -1877,14 +1664,14 @@ mod test_lineup {
 
     #[test]
     fn validate_lineup_rejects_empty_team() {
-        assert_eq!(validate_lineup(&[], &s(&["B"])).unwrap_err().status(), StatusCode::BAD_REQUEST);
-        assert_eq!(validate_lineup(&s(&["A"]), &[]).unwrap_err().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(validate_lineup(&[], &s(&["B"])).unwrap_err().status_code(), StatusCode::BAD_REQUEST);
+        assert_eq!(validate_lineup(&s(&["A"]), &[]).unwrap_err().status_code(), StatusCode::BAD_REQUEST);
     }
 
     #[test]
     fn validate_lineup_rejects_player_on_both_sides() {
         let err = validate_lineup(&s(&["Alice"]), &s(&["alice"])).unwrap_err();
-        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
     }
 
     #[test]

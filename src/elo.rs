@@ -167,7 +167,7 @@ pub fn replay(
             (Some(_), Some(s1), Some(s2)) => {
                 let pd = ((s1 - s2).abs() as f64) + 1.0;
                 let f = 1.0 + MOV_COEF * (pd.ln() - 2.0_f64.ln());
-                f.max(1.0).min(MOV_CAP)
+                f.clamp(1.0, MOV_CAP)
             }
             _ => 1.0,
         };

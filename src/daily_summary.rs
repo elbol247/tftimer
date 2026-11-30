@@ -151,7 +151,7 @@ pub fn get_daily_summary(conn: &Connection, date: &str) -> Result<DailySummary> 
          JOIN sessions s ON s.id = m.session_id 
          WHERE DATE(s.started_at) = DATE(?1)
          ORDER BY team_key"
-    )?.query_map([date], |row| Ok(row.get::<_, String>(0)?))?.collect::<Result<Vec<_>>>()?;
+    )?.query_map([date], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>>>()?;
 
     for team_key in team_rows {
         let matches: i64 = conn.query_row(

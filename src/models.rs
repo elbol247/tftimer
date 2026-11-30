@@ -194,7 +194,7 @@ pub fn insert_match(
 
     // Insert match players for team1
     for name in &resolved_team1 {
-        let p = get_or_create_player(&tx, name)?;
+        let p = get_or_create_player(tx, name)?;
         tx.execute(
             "INSERT OR IGNORE INTO match_players (match_id, player_id, team) VALUES (?1, ?2, 1)",
             (match_id, p.id),
@@ -203,7 +203,7 @@ pub fn insert_match(
 
     // Insert match players for team2
     for name in &resolved_team2 {
-        let p = get_or_create_player(&tx, name)?;
+        let p = get_or_create_player(tx, name)?;
         tx.execute(
             "INSERT OR IGNORE INTO match_players (match_id, player_id, team) VALUES (?1, ?2, 2)",
             (match_id, p.id),
@@ -430,11 +430,11 @@ pub fn resolve_range(spec: &str) -> Option<(String, String)> {
         let start = chrono::NaiveDate::from_ymd_opt(now.year(), 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
         return Some((start.format("%Y-%m-%d %H:%M:%S").to_string(), end));
     }
-    if let Some(days) = s.strip_prefix("past-") {
-        if let Ok(n) = days.parse::<i64>() {
-            let start = (now - Duration::days(n)).format("%Y-%m-%d %H:%M:%S").to_string();
-            return Some((start, end));
-        }
+    if let Some(days) = s.strip_prefix("past-")
+        && let Ok(n) = days.parse::<i64>()
+    {
+        let start = (now - Duration::days(n)).format("%Y-%m-%d %H:%M:%S").to_string();
+        return Some((start, end));
     }
     if let Some((from, to)) = s.split_once("..") {
         let from = if from.is_empty() { "0000-01-01 00:00:00".to_string() } else { from.trim().to_string() };
@@ -893,7 +893,7 @@ pub fn team_stats(
             let mut total_rating = 0.0;
             let mut count = 0;
             for &pid in &player_ids {
-                match conn.query_row(
+                if let Ok(rating) = conn.query_row(
                     "SELECT COALESCE(latest.rating, 1200.0) 
                      FROM players p 
                      LEFT JOIN (
@@ -907,11 +907,8 @@ pub fn team_stats(
                     [pid],
                     |r| r.get::<_, f64>(0)
                 ) {
-                    Ok(rating) => {
-                        total_rating += rating;
-                        count += 1;
-                    }
-                    Err(_) => {}
+                    total_rating += rating;
+                    count += 1;
                 }
             }
             
