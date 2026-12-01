@@ -1339,7 +1339,7 @@ dependencies = [
 
 [[package]]
 name = "tftimer"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "actix-files",
  "actix-web",
