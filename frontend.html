@@ -141,6 +141,16 @@
             color: #666;
             margin-bottom: 10px;
         }
+        .session-elo-deltas {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px 14px;
+            font-size: 13px;
+            color: #333;
+            margin-bottom: 10px;
+        }
+        .session-elo-deltas-title { flex-basis: 100%; font-size: 12px; color: #666; }
+        .session-elo-delta { white-space: nowrap; }
         .session-tab {
             background: none;
             border: none;
@@ -1055,6 +1065,26 @@
                 return map;
             };
 
+            // Per-player Elo change over the whole session: the sum of every
+            // rated match's (after - before), sorted best first.
+            const sessionDeltas = new Map();
+            Object.values(matchRatings || {}).forEach(entries => {
+                (entries || []).forEach(r => {
+                    if (r.rating == null || r.rating_before == null) return;
+                    const cur = sessionDeltas.get(r.player.id)
+                        || { name: r.player.name, delta: 0 };
+                    cur.delta += Number(r.rating) - Number(r.rating_before);
+                    sessionDeltas.set(r.player.id, cur);
+                });
+            });
+            const deltaRows = [...sessionDeltas.values()].sort((a, b) => b.delta - a.delta);
+            const sessionDeltaHtml = deltaRows.length ? `
+                <div class="session-elo-deltas">
+                    <div class="session-elo-deltas-title">📈 Elo this session</div>
+                    ${deltaRows.map(p => `<span class="session-elo-delta">${esc(p.name)} ${eloDeltaHtml(p.delta)}</span>`).join('')}
+                </div>
+            ` : '';
+
             // Overview tab content
             const overviewHtml = `
                 <div id="lineup-block">${this.renderLineupBlock(session)}</div>
@@ -1062,6 +1092,7 @@
                     <span>📅 Started: ${started}</span>
                     <span>⏱️ Duration: ${duration}</span>${avgMatchHtml}
                 </div>
+                ${sessionDeltaHtml}
                 <div class="form-row" style="align-items: center; margin: 10px 0;">
                     <label style="margin: 0 8px 0 0;">🏆 Tournament:</label>
                     <select id="session-detail-tournament" aria-label="Tournament" onchange="app.setSessionTournament(${id}, this.value)">
