@@ -69,3 +69,13 @@ stable DB by its first match write or a Recalculate click after promotion.
 
 ## Left to the builder
 Code structure inside `replay`, test names, comparison report format.
+
+## Accepted consequence (user decision, 2026-12-01)
+The before/after comparison on stable data showed that the rule compresses
+ratings (top-to-bottom spread 624 → 268; e.g. Tomas −217, Roman +194, Peter
+3rd → 5th). Cause: "gain less on a win, lose more on a loss" gives the stronger
+teammate a negative expected change whenever the team performs exactly as
+expected, so frequent partners drift toward each other. Alternatives offered —
+keep the equal split, or a constant smaller share for the stronger player on
+both wins and losses (no drift) — were declined; the user chose to keep this
+rule as specified.
