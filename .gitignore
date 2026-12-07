@@ -20,3 +20,6 @@
 
 # Docker compose secrets
 .env
+
+# Local deployment notes
+/DEPLOY.md
