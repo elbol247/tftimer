@@ -9,7 +9,7 @@ mod handlers;
 mod lineup;
 mod models;
 
-use actix_web::{web, App, HttpResponse, HttpServer};
+use actix_web::{middleware, web, App, HttpResponse, HttpServer};
 use std::fs;
 
 #[actix_web::main]
@@ -50,8 +50,20 @@ async fn main() -> std::io::Result<()> {
 
     HttpServer::new(|| {
         App::new()
+            // Every write needs a valid API key; see `auth::gate`.
+            .wrap(middleware::from_fn(auth::gate))
             // Malformed bodies, query strings and path ids: JSON 400, not plain text.
             .configure(api_error::extractor_errors)
+            .configure(routes)
+    })
+    .bind((host, port))?
+    .run()
+    .await
+}
+
+/// Every route of the app (shared by `main` and the tests).
+pub fn routes(cfg: &mut web::ServiceConfig) {
+    cfg
             // Serve the frontend HTML
             .route("/", web::get().to(|| async {
                 let frontend = std::env::var("TFTIMER_FRONTEND")
@@ -102,11 +114,7 @@ async fn main() -> std::io::Result<()> {
             .route("/competitions/{id}", web::patch().to(competition_handlers::update_competition))
             .route("/competitions/{id}", web::delete().to(competition_handlers::delete_competition))
             .route("/sessions/{id}/tournament", web::put().to(competition_handlers::set_session_tournament))
-            .route("/sessions/{id}/lineup", web::put().to(handlers::set_session_lineup))
-    })
-    .bind((host, port))?
-    .run()
-    .await
+            .route("/sessions/{id}/lineup", web::put().to(handlers::set_session_lineup));
 }
 
 #[cfg(test)]

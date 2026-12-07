@@ -3,6 +3,11 @@
 //! or reissue.
 
 use crate::api_error::ApiError;
+use actix_web::body::BoxBody;
+use actix_web::dev::{ServiceRequest, ServiceResponse};
+use actix_web::http::Method;
+use actix_web::middleware::Next;
+use actix_web::{FromRequest, HttpMessage, HttpRequest, ResponseError};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -234,6 +239,105 @@ pub fn revoke_key(conn: &Connection, id: i64) -> Result<(), KeyError> {
     Err(if active { KeyError::LastAdmin } else { KeyError::NotFound })
 }
 
+/// Public without a key: every read, plus the stateless Elo prediction.
+pub fn requires_key(method: &Method, path: &str) -> bool {
+    !(matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+        || (*method == Method::POST && path == "/elo/predict"))
+}
+
+enum Presented<'a> {
+    Missing,
+    Key(&'a str),
+    Malformed,
+}
+
+/// `Authorization: Bearer <key>`; the scheme is case-insensitive.
+fn parse_authorization(req: &ServiceRequest) -> Presented<'_> {
+    let Some(value) = req.headers().get("authorization") else {
+        return Presented::Missing;
+    };
+    let Ok(value) = value.to_str() else {
+        return Presented::Malformed;
+    };
+    match value.trim().split_once(char::is_whitespace) {
+        Some((scheme, key)) if scheme.eq_ignore_ascii_case("bearer") && !key.trim().is_empty() => {
+            Presented::Key(key.trim())
+        }
+        _ => Presented::Malformed,
+    }
+}
+
+/// Middleware: resolve the presented key into an `AuthUser` extension, and
+/// reject protected requests that have no valid key. An invalid key on a
+/// public request is ignored (the request proceeds anonymously).
+pub async fn gate(
+    req: ServiceRequest,
+    next: Next<impl actix_web::body::MessageBody + 'static>,
+) -> Result<ServiceResponse<BoxBody>, actix_web::Error> {
+    let protected = requires_key(req.method(), req.path());
+    let (user, missing) = match parse_authorization(&req) {
+        Presented::Key(key) => {
+            let looked_up = crate::handlers::connect()
+                .map_err(|e| e.to_string())
+                .and_then(|conn| resolve_key(&conn, key).map_err(|e| e.to_string()));
+            match looked_up {
+                Ok(user) => (user, false),
+                Err(_) if !protected => (None, false),
+                Err(e) => {
+                    return Ok(req.into_response(
+                        ApiError::Unavailable(format!("Could not check API key: {e}")).error_response(),
+                    ));
+                }
+            }
+        }
+        Presented::Missing => (None, true),
+        Presented::Malformed => (None, false),
+    };
+    match user {
+        Some(user) => {
+            req.extensions_mut().insert(user);
+        }
+        None if protected => {
+            let msg = if missing {
+                "API key required. Sign in with your key."
+            } else {
+                "Invalid or revoked API key."
+            };
+            return Ok(req.into_response(ApiError::Unauthorized(msg.into()).error_response()));
+        }
+        None => {}
+    }
+    Ok(next.call(req).await?.map_into_boxed_body())
+}
+
+impl FromRequest for AuthUser {
+    type Error = ApiError;
+    type Future = std::future::Ready<Result<Self, ApiError>>;
+
+    fn from_request(req: &HttpRequest, _: &mut actix_web::dev::Payload) -> Self::Future {
+        std::future::ready(req.extensions().get::<AuthUser>().cloned().ok_or_else(|| {
+            ApiError::Unauthorized("API key required. Sign in with your key.".into())
+        }))
+    }
+}
+
+/// Test app: the real routes behind the real gate.
+#[cfg(test)]
+pub async fn test_app() -> impl actix_web::dev::Service<
+    actix_http::Request,
+    Response = ServiceResponse<BoxBody>,
+    Error = actix_web::Error,
+> {
+    use actix_web::{middleware, test, App};
+    test::init_service(
+        App::new()
+            .wrap(middleware::from_fn(gate))
+            .configure(crate::api_error::extractor_errors)
+            .configure(crate::routes),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,6 +414,115 @@ mod tests {
         assert!(matches!(revoke_key(&conn, a.id), Err(KeyError::NotFound)));
         assert!(matches!(reissue_key(&conn, a.id), Err(KeyError::NotFound)));
         done(path, conn);
+    }
+
+    use actix_web::test as awtest;
+
+    #[test]
+    fn requires_key_table() {
+        assert!(!requires_key(&Method::GET, "/sessions"));
+        assert!(!requires_key(&Method::HEAD, "/sessions"));
+        assert!(!requires_key(&Method::OPTIONS, "/sessions"));
+        assert!(!requires_key(&Method::POST, "/elo/predict"));
+        for (m, p) in PROTECTED {
+            assert!(requires_key(&m, p), "{m} {p}");
+        }
+    }
+
+    const PROTECTED: [(Method, &str); 11] = [
+        (Method::POST, "/sessions"),
+        (Method::PATCH, "/sessions/1"),
+        (Method::PUT, "/sessions/1/lineup"),
+        (Method::PUT, "/sessions/1/tournament"),
+        (Method::POST, "/sessions/1/matches"),
+        (Method::PUT, "/sessions/1/matches/2"),
+        (Method::DELETE, "/sessions/1/matches/2"),
+        (Method::POST, "/elo/recalculate"),
+        (Method::POST, "/competitions"),
+        (Method::PATCH, "/competitions/1"),
+        (Method::DELETE, "/competitions/1"),
+    ];
+
+    const SESSION_BODY: &str = r#"{"team1":["Alice"],"team2":["Bob"]}"#;
+
+    async fn send(
+        app: &impl actix_web::dev::Service<
+            actix_http::Request,
+            Response = ServiceResponse<BoxBody>,
+            Error = actix_web::Error,
+        >,
+        method: Method,
+        path: &str,
+        auth: Option<&str>,
+        body: &str,
+    ) -> (u16, serde_json::Value) {
+        let mut req = awtest::TestRequest::default()
+            .method(method)
+            .uri(path)
+            .insert_header(("content-type", "application/json"))
+            .set_payload(body.to_string());
+        if let Some(a) = auth {
+            req = req.insert_header(("authorization", a));
+        }
+        let resp = awtest::call_service(app, req.to_request()).await;
+        let status = resp.status().as_u16();
+        let bytes = actix_web::body::to_bytes(resp.into_body()).await.unwrap_or_default();
+        (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+    }
+
+    #[actix_web::test]
+    async fn writes_without_key_are_401() {
+        let (_g, path) = db::test_env_db("auth_401");
+        let app = test_app().await;
+        for (m, p) in PROTECTED {
+            for body in ["{}", SESSION_BODY] {
+                let (status, v) = send(&app, m.clone(), p, None, body).await;
+                assert_eq!(status, 401, "{m} {p}");
+                assert_eq!(v["error"], "API key required. Sign in with your key.");
+            }
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn garbage_and_revoked_keys_are_401() {
+        let (_g, path) = db::test_env_db("auth_garbage");
+        let conn = db::open(path.to_str().unwrap()).unwrap();
+        let (row, key) = create_key(&conn, "Alice", Role::User, None).unwrap();
+        let app = test_app().await;
+
+        let (s, v) = send(&app, Method::POST, "/sessions", Some("Bearer nope"), SESSION_BODY).await;
+        assert_eq!(s, 401);
+        assert_eq!(v["error"], "Invalid or revoked API key.");
+        let (s, _) = send(&app, Method::POST, "/sessions", Some(&key), SESSION_BODY).await;
+        assert_eq!(s, 401, "scheme required");
+
+        let (s, _) = send(&app, Method::POST, "/sessions", Some(&format!("bearer {key}")), SESSION_BODY).await;
+        assert_eq!(s, 201, "lowercase scheme accepted");
+
+        revoke_key(&conn, row.id).unwrap();
+        let (s, _) = send(&app, Method::POST, "/sessions", Some(&format!("Bearer {key}")), SESSION_BODY).await;
+        assert_eq!(s, 401);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn reads_stay_public() {
+        let (_g, path) = db::test_env_db("auth_reads");
+        let conn = db::open(path.to_str().unwrap()).unwrap();
+        let (row, key) = create_key(&conn, "Alice", Role::User, None).unwrap();
+        revoke_key(&conn, row.id).unwrap();
+        let app = test_app().await;
+
+        let (s, _) = send(&app, Method::GET, "/sessions", None, "").await;
+        assert_eq!(s, 200);
+        let (s, _) = send(&app, Method::GET, "/sessions", Some(&format!("Bearer {key}")), "").await;
+        assert_eq!(s, 200);
+        let (s, _) = send(&app, Method::POST, "/elo/predict", None, r#"{"team1":[1],"team2":[2]}"#).await;
+        assert_ne!(s, 401);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

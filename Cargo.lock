@@ -1401,6 +1401,7 @@ name = "tftimer"
 version = "0.6.0"
 dependencies = [
  "actix-files",
+ "actix-http",
  "actix-web",
  "chrono",
  "getrandom",

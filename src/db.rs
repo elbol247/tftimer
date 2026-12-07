@@ -108,6 +108,21 @@ pub fn open_temp(name: &str) -> (std::path::PathBuf, Connection) {
     (path, conn)
 }
 
+/// Test helper for tests that go through `handlers::connect()`: serializes
+/// them on a process-wide lock, creates + migrates a temp DB and points
+/// `TFTIMER_DB` at it. Hold the guard for the whole test.
+#[cfg(test)]
+pub fn test_env_db(name: &str) -> (std::sync::MutexGuard<'static, ()>, std::path::PathBuf) {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = std::env::temp_dir().join(format!("tftimer_test_env_{name}_{}.db", std::process::id()));
+    let _ = fs::remove_file(&path);
+    migrate(path.to_str().unwrap()).unwrap();
+    // SAFETY: every test touching TFTIMER_DB holds LOCK.
+    unsafe { std::env::set_var("TFTIMER_DB", &path) };
+    (guard, path)
+}
+
 fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         r#"

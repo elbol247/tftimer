@@ -290,9 +290,7 @@ mod tests {
     #[actix_web::test]
     async fn create_session_rejects_player_on_both_teams() {
         // Point connect() at a throwaway file in case validation is skipped.
-        let tmp = std::env::temp_dir().join(format!("tftimer_test_create_dup_{}.db", std::process::id()));
-        // SAFETY: no other test reads or writes TFTIMER_DB.
-        unsafe { std::env::set_var("TFTIMER_DB", &tmp) };
+        let (_guard, tmp) = crate::db::test_env_db("create_dup");
         let body = CreateSession {
             team1: s(&["Alice"]),
             team2: s(&["alice"]),
