@@ -21,16 +21,15 @@ async fn main() -> std::io::Result<()> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(8082);
 
-    if let Err(e) = db::migrate(&db::db_path()) {
-        eprintln!("tftimer: database setup failed: {e}");
-        std::process::exit(1);
-    }
-
     if std::env::args().nth(1).as_deref() == Some("create-admin-key") {
         let name = std::env::args().skip(2).collect::<Vec<_>>().join(" ");
-        if name.trim().is_empty() {
+        if name.trim().is_empty() || name.trim_start().starts_with('-') {
             eprintln!("usage: tftimer create-admin-key \"<name>\"");
             std::process::exit(2);
+        }
+        if let Err(e) = db::migrate(&db::db_path()) {
+            eprintln!("tftimer: database setup failed: {e}");
+            std::process::exit(1);
         }
         let result = db::open(&db::db_path())
             .map_err(auth::KeyError::from)
@@ -45,6 +44,11 @@ async fn main() -> std::io::Result<()> {
                 std::process::exit(1);
             }
         }
+    }
+
+    if let Err(e) = db::migrate(&db::db_path()) {
+        eprintln!("tftimer: database setup failed: {e}");
+        std::process::exit(1);
     }
 
     println!("tftimer API listening on http://{host}:{port}");

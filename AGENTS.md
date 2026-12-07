@@ -47,7 +47,7 @@ NEVER run dev against the stable DB. The two scripts already isolate them via
   `PRAGMA foreign_keys` only for the connections used after the migrations.
   Keep it that way: the legacy migrations rebuild tables with
   `DROP TABLE`, which with foreign keys on would cascade-delete matches.
-- All writes need `Authorization: Bearer <key>`; see `src/auth.rs`. Create the first admin key with `cargo run -- create-admin-key "Name"` (honours `TFTIMER_DB`).
+- All writes need `Authorization: Bearer <key>` (the only exception is the stateless `POST /elo/predict`); see `src/auth.rs`. Create the first admin key with `cargo run -- create-admin-key "Name"` (honours `TFTIMER_DB`).
 - Every write that changes matches (create/update/delete) must go through
   `handlers::matches::write_and_rerate`, which runs the write and
   `elo::recalculate_in` in ONE transaction. Do not call

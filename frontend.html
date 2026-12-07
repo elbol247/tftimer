@@ -782,6 +782,7 @@
             document.getElementById('auth-user-text').innerHTML = this.me
                 ? `Signed in as <strong>${esc(this.me.name)}</strong> (${esc(this.me.role)})` : '';
             // A hidden tab must not stay on screen after signing out / expiry.
+            if (cls !== 'auth-admin') document.getElementById('admin-key-shown').innerHTML = '';
             if (this.currentView === 'admin' && cls !== 'auth-admin') this.show('sessions');
             if (this.currentView === 'create' && cls === 'auth-anon') this.show('sessions');
         },
@@ -2482,6 +2483,8 @@
             const k = (this.keys || []).find(x => x.id === id);
             try {
                 const res = await api(`/keys/${id}/reissue`, { method: 'POST' });
+                // Reissuing your own key kills the one this browser holds: keep it signed in.
+                if (this.me && id === this.me.id) localStorage.setItem(KEY_STORAGE, res.api_key);
                 this.showNewKey(k ? k.name : `#${id}`, res.api_key);
             } catch (err) {
                 this.showError('admin-error', err.message);

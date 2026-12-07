@@ -91,11 +91,13 @@ pub async fn swagger_ui() -> impl Responder {
   <head>
     <meta charset="UTF-8" />
     <title>tftimer API - Swagger UI</title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css" />
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0/swagger-ui.css"
+      integrity="sha384-z/AtSaOHGn5MJ5auAHXUypohywlIWLBZo1jeGmhdpVIbCnFhxAH92cwdV41oyINc" crossorigin="anonymous" />
   </head>
   <body>
     <div id="swagger-ui"></div>
-    <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0/swagger-ui-bundle.js"
+      integrity="sha384-fUpRgC19yPykTqzdrUbdAg8NTiu16NEKf9U12J+IJWCg8/1mEI8f2+PEIz60Wyd+" crossorigin="anonymous"></script>
     <script>
       window.onload = () => {
         window.ui = SwaggerUIBundle({
@@ -126,6 +128,17 @@ mod test_version {
         let body = actix_web::body::to_bytes(resp.into_body()).await.unwrap();
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    #[actix_web::test]
+    async fn swagger_ui_pins_assets_with_sri() {
+        let req = actix_web::test::TestRequest::default().to_http_request();
+        let resp = swagger_ui().await.respond_to(&req);
+        let body = actix_web::body::to_bytes(resp.into_body()).await.ok().unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(!html.contains("@5/"));
+        assert_eq!(html.matches("integrity=\"sha384-").count(), 2);
+        assert_eq!(html.matches("crossorigin=\"anonymous\"").count(), 2);
     }
 
     #[test]

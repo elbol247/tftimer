@@ -96,6 +96,14 @@ Interactive docs:
 - `GET /openapi.json`
 - `GET /swagger-ui`
 
+### Authentication
+- Send `Authorization: Bearer <key>`. Reads are public; every write needs a
+  key, except `POST /elo/predict` (stateless). Create the first admin key with
+  `tftimer create-admin-key "<name>"`; admins then manage keys in the app.
+- `GET /auth/me` (who am I), `GET /keys`, `POST /keys`,
+  `POST /keys/{id}/reissue`, `DELETE /keys/{id}` (admin), and the entry review
+  endpoints `GET /review/recent`, `POST /review/matches`.
+
 ### Seasons & tournaments
 - A **season** runs from its start until the next season starts; sessions belong
   to it automatically by `started_at`. A **tournament** contains only sessions

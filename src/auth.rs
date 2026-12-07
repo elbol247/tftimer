@@ -91,7 +91,9 @@ impl std::fmt::Display for KeyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             KeyError::InvalidName(m) => f.write_str(m),
-            KeyError::DuplicateName => f.write_str("A key with that name already exists."),
+            KeyError::DuplicateName => f.write_str(
+                "A key with that name already exists. Use a different name (e.g. add a suffix),                  or revoke the old key first.",
+            ),
             KeyError::UnknownPlayer => f.write_str("Unknown player."),
             KeyError::NotFound => f.write_str("Key not found."),
             KeyError::LastAdmin => f.write_str("Cannot revoke the last active admin key."),
@@ -145,11 +147,15 @@ pub fn create_key(
     if len == 0 || len > 50 {
         return Err(KeyError::InvalidName("Name must be 1-50 characters.".into()));
     }
-    let dup: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM api_keys WHERE revoked_at IS NULL AND LOWER(name) = LOWER(?1))",
-        [name],
-        |r| r.get(0),
-    )?;
+    // Fold case in Rust: SQLite's LOWER() only handles ASCII ("Šimon" vs "šimon").
+    let wanted = name.to_lowercase();
+    let mut stmt = conn.prepare("SELECT name FROM api_keys WHERE revoked_at IS NULL")?;
+    let dup = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .iter()
+        .any(|n| n.to_lowercase() == wanted);
+    drop(stmt);
     if dup {
         return Err(KeyError::DuplicateName);
     }
@@ -245,6 +251,9 @@ pub fn requires_key(method: &Method, path: &str) -> bool {
         || (*method == Method::POST && path == "/elo/predict"))
 }
 
+/// Request extension: a key was presented but did not resolve.
+struct InvalidKey;
+
 enum Presented<'a> {
     Missing,
     Key(&'a str),
@@ -305,7 +314,11 @@ pub async fn gate(
             };
             return Ok(req.into_response(ApiError::Unauthorized(msg.into()).error_response()));
         }
-        None => {}
+        None => {
+            if !missing {
+                req.extensions_mut().insert(InvalidKey);
+            }
+        }
     }
     Ok(next.call(req).await?.map_into_boxed_body())
 }
@@ -315,8 +328,14 @@ impl FromRequest for AuthUser {
     type Future = std::future::Ready<Result<Self, ApiError>>;
 
     fn from_request(req: &HttpRequest, _: &mut actix_web::dev::Payload) -> Self::Future {
-        std::future::ready(req.extensions().get::<AuthUser>().cloned().ok_or_else(|| {
-            ApiError::Unauthorized("API key required. Sign in with your key.".into())
+        let ext = req.extensions();
+        std::future::ready(ext.get::<AuthUser>().cloned().ok_or_else(|| {
+            let msg = if ext.get::<InvalidKey>().is_some() {
+                "Invalid or revoked API key."
+            } else {
+                "API key required. Sign in with your key."
+            };
+            ApiError::Unauthorized(msg.into())
         }))
     }
 }
@@ -505,6 +524,30 @@ mod tests {
         assert_eq!(s, 401);
         drop(conn);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn get_with_invalid_key_says_invalid_not_required() {
+        let (_g, path) = db::test_env_db("auth_me_invalid");
+        let app = test_app().await;
+        let (s, v) = send(&app, Method::GET, "/auth/me", Some("Bearer tft_wrong"), "").await;
+        assert_eq!(s, 401);
+        assert_eq!(v["error"], "Invalid or revoked API key.");
+        let (s, v) = send(&app, Method::GET, "/auth/me", None, "").await;
+        assert_eq!(s, 401);
+        assert_eq!(v["error"], "API key required. Sign in with your key.");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn duplicate_names_fold_unicode_case_and_hint() {
+        let (path, conn) = db::open_temp("auth_unicode_dup");
+        create_key(&conn, "Šimon", Role::User, None).unwrap();
+        let err = create_key(&conn, "šimon", Role::User, None).unwrap_err();
+        assert!(matches!(err, KeyError::DuplicateName));
+        let msg = err.to_string();
+        assert!(msg.contains("Use a different name") && msg.contains("revoke the old key"), "{msg}");
+        done(path, conn);
     }
 
     #[actix_web::test]
