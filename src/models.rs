@@ -69,6 +69,9 @@ pub struct Match {
     pub winner: Option<i64>,
     pub team1: Vec<Player>,
     pub team2: Vec<Player>,
+    /// API key that entered the match (None for legacy matches).
+    pub entered_by_id: Option<i64>,
+    pub entered_by_name: Option<String>,
 }
 
 /// Get or create a player by name. The name is trimmed; lookup is
@@ -229,6 +232,36 @@ pub fn match_session_id(conn: &rusqlite::Connection, match_id: i64) -> Result<Op
         .optional()
 }
 
+/// Record who entered a match and when; `reviewed` also stamps `reviewed_at`.
+pub fn set_match_entry(conn: &rusqlite::Connection, match_id: i64, entered_by: i64, reviewed: bool) -> Result<()> {
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    conn.execute(
+        "UPDATE matches SET entered_by = ?1, entered_at = ?2, reviewed_at = CASE WHEN ?3 THEN ?2 END WHERE id = ?4",
+        rusqlite::params![entered_by, now, reviewed, match_id],
+    )?;
+    Ok(())
+}
+
+/// The api key id that entered a match (None for legacy matches or unknown ids).
+pub fn match_entered_by(conn: &rusqlite::Connection, match_id: i64) -> Result<Option<i64>> {
+    use rusqlite::OptionalExtension;
+    Ok(conn
+        .query_row("SELECT entered_by FROM matches WHERE id = ?1", [match_id], |r| r.get(0))
+        .optional()?
+        .flatten())
+}
+
+/// Mark a match as needing review again (an edit by a non-admin).
+pub fn clear_match_review(conn: &rusqlite::Connection, match_id: i64) -> Result<()> {
+    conn.execute("UPDATE matches SET reviewed_at = NULL WHERE id = ?1", [match_id])?;
+    Ok(())
+}
+
+pub fn set_session_creator(conn: &rusqlite::Connection, session_id: i64, key_id: i64) -> Result<()> {
+    conn.execute("UPDATE sessions SET created_by = ?1 WHERE id = ?2", rusqlite::params![key_id, session_id])?;
+    Ok(())
+}
+
 pub fn get_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Option<Session>> {
     let meta = conn
         .query_row(
@@ -290,7 +323,9 @@ pub fn list_sessions(conn: &rusqlite::Connection) -> Result<Vec<Session>> {
 
 pub fn get_matches_for_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Vec<Match>> {
     let mut stmt = conn.prepare(
-        "SELECT id, session_id, team1_score, team2_score, winner FROM matches WHERE session_id = ?1 ORDER BY id",
+        "SELECT m.id, m.session_id, m.team1_score, m.team2_score, m.winner, m.entered_by, k.name
+         FROM matches m LEFT JOIN api_keys k ON k.id = m.entered_by
+         WHERE m.session_id = ?1 ORDER BY m.id",
     )?;
     let rows = stmt.query_map([session_id], |row| {
         Ok((
@@ -299,14 +334,16 @@ pub fn get_matches_for_session(conn: &rusqlite::Connection, session_id: i64) -> 
             row.get::<_, Option<i64>>(2)?,
             row.get::<_, Option<i64>>(3)?,
             row.get::<_, Option<i64>>(4)?,
+            row.get::<_, Option<i64>>(5)?,
+            row.get::<_, Option<String>>(6)?,
         ))
     })?.collect::<Result<Vec<_>>>()?;
 
     let mut out = Vec::new();
-    for (id, session_id, t1, t2, w) in rows {
+    for (id, session_id, t1, t2, w, entered_by_id, entered_by_name) in rows {
         let team1 = players_in_match(conn, id, 1)?;
         let team2 = players_in_match(conn, id, 2)?;
-        out.push(Match { id, session_id, team1_score: t1, team2_score: t2, winner: w, team1, team2 });
+        out.push(Match { id, session_id, team1_score: t1, team2_score: t2, winner: w, team1, team2, entered_by_id, entered_by_name });
     }
     Ok(out)
 }

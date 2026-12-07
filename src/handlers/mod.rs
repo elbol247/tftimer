@@ -2,6 +2,7 @@ use crate::models::{self, Player, Session, Match, TeamStat, GlobalStats, EloRati
 use crate::models::{MatchRating, MatchRatings};
 use crate::daily_summary::get_daily_summary;
 use crate::api_error::{ApiError, Context};
+use crate::auth::AuthUser;
 use actix_web::{web, HttpResponse, Responder};
 use chrono::{Local, NaiveDateTime, TimeZone};
 use rusqlite::Connection;
@@ -259,6 +260,14 @@ pub struct MatchView {
     pub winner: Option<i64>,
     /// Team 1's pre-match Elo win probability (0..1); null when the match is unrated.
     pub team1_win_prob: Option<f64>,
+    /// Who entered the match; null for legacy matches.
+    pub entered_by: Option<EnteredBy>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct EnteredBy {
+    pub id: i64,
+    pub name: String,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -400,6 +409,10 @@ fn match_view(m: &Match, team1_win_prob: Option<f64>) -> MatchView {
         score,
         winner: m.winner,
         team1_win_prob,
+        entered_by: match (m.entered_by_id, &m.entered_by_name) {
+            (Some(id), Some(name)) => Some(EnteredBy { id, name: name.clone() }),
+            _ => None,
+        },
     }
 }
 

@@ -2,6 +2,7 @@
 
 use crate::competitions::{self, CompetitionError, CompetitionPatch, Kind};
 use crate::api_error::{ApiError, Context};
+use crate::auth::AuthUser;
 use crate::handlers::{connect, session_view};
 use actix_web::{web, HttpResponse};
 use serde::Deserialize;
@@ -80,7 +81,8 @@ pub struct CreateCompetition {
         (status = 400, description = "Invalid input", body = crate::handlers::ErrorResponse),
     )
 )]
-pub async fn create_competition(data: web::Json<CreateCompetition>) -> Result<HttpResponse, ApiError> {
+pub async fn create_competition(user: AuthUser, data: web::Json<CreateCompetition>) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
     let body = data.into_inner();
     let kind = match parse_kind(Some(&body.kind))? {
         Some(k) => k,
@@ -123,7 +125,8 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::
         (status = 404, description = "Not found", body = crate::handlers::ErrorResponse),
     )
 )]
-pub async fn update_competition(path: web::Path<i64>, data: web::Json<UpdateCompetition>) -> Result<HttpResponse, ApiError> {
+pub async fn update_competition(user: AuthUser, path: web::Path<i64>, data: web::Json<UpdateCompetition>) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
     let id = path.into_inner();
     let body = data.into_inner();
     let ended_at = match body.ended_at {
@@ -147,7 +150,8 @@ pub async fn update_competition(path: web::Path<i64>, data: web::Json<UpdateComp
         (status = 404, description = "Not found", body = crate::handlers::ErrorResponse),
     )
 )]
-pub async fn delete_competition(path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
+pub async fn delete_competition(user: AuthUser, path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
     let id = path.into_inner();
     let conn = connect()?;
     if competitions::delete(&conn, id).ctx("Failed to delete competition")? {
@@ -176,7 +180,8 @@ pub struct SetSessionTournament {
         (status = 404, description = "Session or tournament not found", body = crate::handlers::ErrorResponse),
     )
 )]
-pub async fn set_session_tournament(path: web::Path<i64>, data: web::Json<SetSessionTournament>) -> Result<HttpResponse, ApiError> {
+pub async fn set_session_tournament(user: AuthUser, path: web::Path<i64>, data: web::Json<SetSessionTournament>) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
     let session_id = path.into_inner();
     let tournament_id = data.into_inner().tournament_id;
     let conn = connect()?;

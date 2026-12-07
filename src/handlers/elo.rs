@@ -59,7 +59,8 @@ pub async fn elo_ratings_handler(query: web::Query<EloRatingsQuery>) -> Result<H
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn recalculate_ratings() -> Result<HttpResponse, ApiError> {
+pub async fn recalculate_ratings(user: AuthUser) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
     let mut conn = connect()?;
     crate::elo::recalculate_and_save_ratings(&mut conn).ctx("Failed to recalculate ratings")?;
     let stats = crate::elo::get_elo_stats(&conn).ctx("Failed to read ratings")?;

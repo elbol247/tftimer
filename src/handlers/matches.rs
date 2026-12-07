@@ -11,7 +11,11 @@ use super::*;
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) -> Result<HttpResponse, ApiError> {
+pub async fn create_match(
+    user: AuthUser,
+    path: web::Path<i64>,
+    data: web::Json<CreateMatch>,
+) -> Result<HttpResponse, ApiError> {
     let session_id = path.into_inner();
     let body = data.into_inner();
 
@@ -39,7 +43,9 @@ pub async fn create_match(path: web::Path<i64>, data: web::Json<CreateMatch>) ->
     };
 
     let id = write_and_rerate(&mut conn, |tx| {
-        crate::models::insert_match(tx, session_id, &body.team1, &body.team2, t1s, t2s, body.winner)
+        let id = crate::models::insert_match(tx, session_id, &body.team1, &body.team2, t1s, t2s, body.winner)?;
+        crate::models::set_match_entry(tx, id, user.id, user.is_admin())?;
+        Ok(id)
     })
     .ctx("Failed to create match")?;
     Ok(HttpResponse::Created().json(CreateMatchResponse {
@@ -77,6 +83,16 @@ fn check_match_in_session(conn: &Connection, session_id: i64, match_id: i64) -> 
         _ => Err(ApiError::NotFound(format!(
             "Match #{match_id} does not exist in session #{session_id}."
         ))),
+    }
+}
+
+/// 403 unless the user is an admin or entered the match themselves.
+fn require_can_modify(conn: &Connection, user: &AuthUser, match_id: i64) -> Result<(), ApiError> {
+    let owner = crate::models::match_entered_by(conn, match_id).ctx("Failed to look up match")?;
+    if user.can_modify(owner) {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden("You can only change matches you entered.".into()))
     }
 }
 
@@ -148,12 +164,14 @@ fn validate_match_input(
     )
 )]
 pub async fn delete_match(
+    user: AuthUser,
     path: web::Path<(i64, i64)>,
 ) -> Result<HttpResponse, ApiError> {
     let (session_id, match_id) = path.into_inner();
     let mut conn = connect()?;
 
     check_match_in_session(&conn, session_id, match_id)?;
+    require_can_modify(&conn, &user, match_id)?;
 
     let deleted = write_and_rerate(&mut conn, |tx| crate::models::delete_match(tx, match_id))
         .ctx("Failed to delete match")?;
@@ -179,6 +197,7 @@ pub async fn delete_match(
     )
 )]
 pub async fn update_match(
+    user: AuthUser,
     path: web::Path<(i64, i64)>,
     data: web::Json<UpdateMatch>,
 ) -> Result<HttpResponse, ApiError> {
@@ -190,6 +209,7 @@ pub async fn update_match(
     let mut conn = connect()?;
 
     check_match_in_session(&conn, session_id, match_id)?;
+    require_can_modify(&conn, &user, match_id)?;
 
     let (t1s, t2s) = match &body.score {
         Some(s) => (s.team1, s.team2),
@@ -200,6 +220,9 @@ pub async fn update_match(
     // a team's roster is only replaced when that team is provided.
     write_and_rerate(&mut conn, |tx| {
         crate::models::update_match(tx, match_id, t1s, t2s, body.winner)?;
+        if !user.is_admin() {
+            crate::models::clear_match_review(tx, match_id)?;
+        }
         crate::models::replace_match_teams(tx, match_id, &body.team1, &body.team2)
     })
     .ctx("Failed to update match")?;
@@ -263,5 +286,212 @@ mod tests {
         assert!(check_winner(ms(Some(6), Some(3)), None));
         assert!(check_winner(ms(Some(3), None), Some(2)));
         assert!(check_winner(None, Some(1)));
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use crate::auth::{create_key, test_app, Role};
+    use crate::db;
+    use actix_web::http::Method;
+    use actix_web::{body::BoxBody, dev::ServiceResponse, test as awtest};
+    use serde_json::{json, Value};
+
+    async fn send(
+        app: &impl actix_web::dev::Service<
+            actix_http::Request,
+            Response = ServiceResponse<BoxBody>,
+            Error = actix_web::Error,
+        >,
+        method: Method,
+        path: &str,
+        key: &str,
+        body: Value,
+    ) -> (u16, Value) {
+        let req = awtest::TestRequest::default()
+            .method(method)
+            .uri(path)
+            .insert_header(("content-type", "application/json"))
+            .insert_header(("authorization", format!("Bearer {key}")))
+            .set_payload(body.to_string())
+            .to_request();
+        let resp = awtest::call_service(app, req).await;
+        let status = resp.status().as_u16();
+        let bytes = actix_web::body::to_bytes(resp.into_body()).await.unwrap_or_default();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    struct Fx {
+        path: std::path::PathBuf,
+        a: (i64, String),
+        u1: (i64, String),
+        u2: (i64, String),
+        sid: i64,
+        m1: i64,
+        m2: i64,
+        legacy: i64,
+    }
+
+    fn match_body() -> Value {
+        json!({"team1": ["Alice"], "team2": ["Bob"], "score": {"team1": 5, "team2": 3}, "winner": 1})
+    }
+
+    async fn setup(app: &impl actix_web::dev::Service<
+        actix_http::Request,
+        Response = ServiceResponse<BoxBody>,
+        Error = actix_web::Error,
+    >, path: std::path::PathBuf) -> Fx {
+        let mut conn = db::open(path.to_str().unwrap()).unwrap();
+        let (a, ak) = create_key(&conn, "A", Role::Admin, None).unwrap();
+        let (u1, u1k) = create_key(&conn, "U1", Role::User, None).unwrap();
+        let (u2, u2k) = create_key(&conn, "U2", Role::User, None).unwrap();
+        let _ = &mut conn;
+        let (s, v) = send(app, Method::POST, "/sessions", &u1k, json!({"team1": ["Alice"], "team2": ["Bob"]})).await;
+        assert_eq!(s, 201);
+        let sid = v["id"].as_i64().unwrap();
+        let (s, v) = send(app, Method::POST, &format!("/sessions/{sid}/matches"), &u1k, match_body()).await;
+        assert_eq!(s, 201);
+        let m1 = v["id"].as_i64().unwrap();
+        let (s, v) = send(app, Method::POST, &format!("/sessions/{sid}/matches"), &u2k, match_body()).await;
+        assert_eq!(s, 201);
+        let m2 = v["id"].as_i64().unwrap();
+        let legacy = crate::models::insert_match(
+            &conn, sid, &["Alice".to_string()], &["Bob".to_string()], Some(5), Some(3), Some(1),
+        ).unwrap();
+        Fx { path, a: (a.id, ak), u1: (u1.id, u1k), u2: (u2.id, u2k), sid, m1, m2, legacy }
+    }
+
+    fn mpath(f: &Fx, id: i64) -> String {
+        format!("/sessions/{}/matches/{id}", f.sid)
+    }
+
+    fn cleanup(f: Fx) {
+        let _ = std::fs::remove_file(f.path);
+    }
+
+    #[actix_web::test]
+    async fn user_edits_own_match_only() {
+        let (_g, path) = db::test_env_db("perm_own");
+        let app = test_app().await;
+        let f = setup(&app, path).await;
+        assert_eq!(send(&app, Method::PUT, &mpath(&f, f.m1), &f.u1.1, match_body()).await.0, 200);
+        let (s, v) = send(&app, Method::PUT, &mpath(&f, f.m2), &f.u1.1, match_body()).await;
+        assert_eq!(s, 403);
+        assert_eq!(v["error"], "You can only change matches you entered.");
+        assert_eq!(send(&app, Method::DELETE, &mpath(&f, f.m2), &f.u1.1, json!({})).await.0, 403);
+        assert_eq!(send(&app, Method::PUT, &mpath(&f, f.legacy), &f.u1.1, match_body()).await.0, 403);
+        assert_eq!(send(&app, Method::DELETE, &mpath(&f, f.m2), &f.u2.1, json!({})).await.0, 200);
+        cleanup(f);
+    }
+
+    #[actix_web::test]
+    async fn admin_edits_anything() {
+        let (_g, path) = db::test_env_db("perm_admin");
+        let app = test_app().await;
+        let f = setup(&app, path).await;
+        assert_eq!(send(&app, Method::PUT, &mpath(&f, f.m1), &f.a.1, match_body()).await.0, 200);
+        assert_eq!(send(&app, Method::PUT, &mpath(&f, f.legacy), &f.a.1, match_body()).await.0, 200);
+        assert_eq!(send(&app, Method::DELETE, &mpath(&f, f.legacy), &f.a.1, json!({})).await.0, 200);
+        cleanup(f);
+    }
+
+    #[actix_web::test]
+    async fn any_user_runs_any_session() {
+        let (_g, path) = db::test_env_db("perm_session");
+        let app = test_app().await;
+        let f = setup(&app, path).await;
+        let (s, _) = send(&app, Method::PUT, &format!("/sessions/{}/lineup", f.sid), &f.u2.1,
+            json!({"team1": ["Alice"], "team2": ["Bob"]})).await;
+        assert_eq!(s, 200);
+        let (s, _) = send(&app, Method::PATCH, &format!("/sessions/{}", f.sid), &f.u2.1, json!({"duration": "10m"})).await;
+        assert_eq!(s, 200);
+        cleanup(f);
+    }
+
+    #[actix_web::test]
+    async fn admin_only_routes() {
+        let (_g, path) = db::test_env_db("perm_admin_only");
+        let app = test_app().await;
+        let f = setup(&app, path).await;
+        let comp = json!({"kind": "season", "name": "S1", "starts_at": "2026-01-01"});
+        let tour = json!({"tournament_id": null});
+        let tpath = format!("/sessions/{}/tournament", f.sid);
+        for (m, p, b) in [
+            (Method::POST, "/elo/recalculate".to_string(), json!({})),
+            (Method::POST, "/competitions".to_string(), comp.clone()),
+            (Method::PUT, tpath.clone(), tour.clone()),
+        ] {
+            let (s, v) = send(&app, m.clone(), &p, &f.u1.1, b.clone()).await;
+            assert_eq!(s, 403, "{m} {p}");
+            assert_eq!(v["error"], "Admin key required.");
+            let (s, _) = send(&app, m.clone(), &p, &f.a.1, b).await;
+            assert!((200..300).contains(&s), "{m} {p} -> {s}");
+        }
+        // update/delete of a competition: forbidden for users.
+        assert_eq!(send(&app, Method::PATCH, "/competitions/1", &f.u1.1, json!({"name": "x"})).await.0, 403);
+        assert_eq!(send(&app, Method::DELETE, "/competitions/1", &f.u1.1, json!({})).await.0, 403);
+        cleanup(f);
+    }
+
+    #[actix_web::test]
+    async fn attribution_recorded() {
+        let (_g, path) = db::test_env_db("perm_attr");
+        let app = test_app().await;
+        let f = setup(&app, path).await;
+        let (s, v) = send(&app, Method::POST, &format!("/sessions/{}/matches", f.sid), &f.a.1, match_body()).await;
+        assert_eq!(s, 201);
+        let ma = v["id"].as_i64().unwrap();
+
+        let req = awtest::TestRequest::get().uri(&format!("/sessions/{}", f.sid)).to_request();
+        let resp = awtest::call_service(&app, req).await;
+        let v: Value = serde_json::from_slice(&actix_web::body::to_bytes(resp.into_body()).await.unwrap()).unwrap();
+        let find = |id: i64| v["matches"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap().clone();
+        assert_eq!(find(f.m1)["entered_by"], json!({"id": f.u1.0, "name": "U1"}));
+        assert!(find(f.legacy)["entered_by"].is_null());
+
+        let conn = db::open(f.path.to_str().unwrap()).unwrap();
+        let row = |id: i64| -> (Option<String>, Option<String>) {
+            conn.query_row("SELECT entered_at, reviewed_at FROM matches WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        };
+        let (e, r) = row(f.m1);
+        assert!(e.is_some() && r.is_none());
+        let (e, r) = row(ma);
+        assert!(e.is_some() && r.is_some());
+        let created_by: Option<i64> =
+            conn.query_row("SELECT created_by FROM sessions WHERE id = ?1", [f.sid], |r| r.get(0)).unwrap();
+        assert_eq!(created_by, Some(f.u1.0));
+        drop(conn);
+        cleanup(f);
+    }
+
+    #[actix_web::test]
+    async fn user_edit_clears_review() {
+        let (_g, path) = db::test_env_db("perm_review");
+        let app = test_app().await;
+        let f = setup(&app, path).await;
+        let conn = db::open(f.path.to_str().unwrap()).unwrap();
+        let reviewed = |id: i64| -> Option<String> {
+            conn.query_row("SELECT reviewed_at FROM matches WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+        };
+        let set = || conn.execute("UPDATE matches SET reviewed_at = '2026-01-01 00:00:00' WHERE id = ?1", [f.m1]).unwrap();
+        set();
+        assert!(reviewed(f.m1).is_some());
+        assert_eq!(send(&app, Method::PUT, &mpath(&f, f.m1), &f.u1.1, match_body()).await.0, 200);
+        assert!(reviewed(f.m1).is_none());
+        set();
+        assert_eq!(send(&app, Method::PUT, &mpath(&f, f.m1), &f.a.1, match_body()).await.0, 200);
+        assert!(reviewed(f.m1).is_some());
+        drop(conn);
+        cleanup(f);
+    }
+
+    #[actix_web::test]
+    async fn not_found_before_forbidden() {
+        let (_g, path) = db::test_env_db("perm_404");
+        let app = test_app().await;
+        let f = setup(&app, path).await;
+        assert_eq!(send(&app, Method::PUT, &mpath(&f, 99999), &f.u1.1, match_body()).await.0, 404);
+        assert_eq!(send(&app, Method::DELETE, &mpath(&f, 99999), &f.u1.1, json!({})).await.0, 404);
+        cleanup(f);
     }
 }

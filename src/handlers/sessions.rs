@@ -75,7 +75,7 @@ fn compute_elapsed_duration(conn: &Connection, session_id: i64) -> Result<i64, A
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn create_session(data: web::Json<CreateSession>) -> Result<HttpResponse, ApiError> {
+pub async fn create_session(user: AuthUser, data: web::Json<CreateSession>) -> Result<HttpResponse, ApiError> {
     let body = data.into_inner();
     // Same rules as a lineup: both teams non-empty, valid names, nobody twice.
     validate_lineup(&body.team1, &body.team2)?;
@@ -105,6 +105,7 @@ pub async fn create_session(data: web::Json<CreateSession>) -> Result<HttpRespon
     };
     let id = insert_session(&mut conn, &started, dur, &body.team1, &body.team2, body.tournament_id)
         .ctx("Failed to insert session")?;
+    crate::models::set_session_creator(&conn, id, user.id).ctx("Failed to record session creator")?;
     Ok(HttpResponse::Created().json(CreateSessionResponse {
         id,
         started_at: started,
@@ -134,6 +135,7 @@ fn invalid_duration() -> ApiError {
     )
 )]
 pub async fn update_session(
+    _user: AuthUser,
     path: web::Path<i64>,
     data: web::Json<UpdateSession>,
 ) -> Result<HttpResponse, ApiError> {
@@ -230,7 +232,7 @@ pub async fn get_session(path: web::Path<i64>) -> Result<HttpResponse, ApiError>
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn set_session_lineup(path: web::Path<i64>, data: web::Json<SetLineup>) -> Result<HttpResponse, ApiError> {
+pub async fn set_session_lineup(_user: AuthUser, path: web::Path<i64>, data: web::Json<SetLineup>) -> Result<HttpResponse, ApiError> {
     let session_id = path.into_inner();
     let body = data.into_inner();
     validate_lineup(&body.team1, &body.team2)?;
@@ -299,7 +301,8 @@ mod tests {
             tournament_id: None,
         };
         let req = actix_web::test::TestRequest::default().to_http_request();
-        let resp = create_session(web::Json(body)).await.respond_to(&req);
+        let user = AuthUser { id: 1, name: "t".into(), role: crate::auth::Role::User };
+        let resp = create_session(user, web::Json(body)).await.respond_to(&req);
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
