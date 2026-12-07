@@ -165,8 +165,11 @@ If you need to perform a restricted action, ask clearly:
   6. Ask user to restart stable instance.
 
 ## Git
-- The repo is **local only**: there is no remote. Never push, and don't
-  suggest PRs. The working branch is `master`.
+- Remote: `origin` = https://github.com/elbol247/tftimer (private GitHub
+  repo). The working branch is `master`, tracking `origin/master`.
+- Push only when the user asks. Never force-push, never rewrite pushed
+  history. When pushing a release, push its tag too
+  (`git push origin master release/{version}`).
 - Release tags are `release/{version}`, one per promoted version.
 
 ## Do NOT
