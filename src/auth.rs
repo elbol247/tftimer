@@ -214,24 +214,24 @@ pub fn reissue_key(conn: &Connection, id: i64) -> Result<String, KeyError> {
 }
 
 pub fn revoke_key(conn: &Connection, id: i64) -> Result<(), KeyError> {
-    let role: Option<String> = conn
-        .query_row("SELECT role FROM api_keys WHERE id = ?1 AND revoked_at IS NULL", [id], |r| r.get(0))
-        .optional()?;
-    let Some(role) = role else {
-        return Err(KeyError::NotFound);
-    };
-    if role == "admin" {
-        let admins: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM api_keys WHERE role = 'admin' AND revoked_at IS NULL",
-            [],
-            |r| r.get(0),
-        )?;
-        if admins <= 1 {
-            return Err(KeyError::LastAdmin);
-        }
+    // One statement, so the last-admin check and the revoke are atomic even
+    // with concurrent requests on separate connections.
+    let n = conn.execute(
+        "UPDATE api_keys SET revoked_at = ?1
+         WHERE id = ?2 AND revoked_at IS NULL
+           AND (role <> 'admin'
+                OR (SELECT COUNT(*) FROM api_keys WHERE role = 'admin' AND revoked_at IS NULL) > 1)",
+        params![now(), id],
+    )?;
+    if n > 0 {
+        return Ok(());
     }
-    conn.execute("UPDATE api_keys SET revoked_at = ?1 WHERE id = ?2", params![now(), id])?;
-    Ok(())
+    let active: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM api_keys WHERE id = ?1 AND revoked_at IS NULL)",
+        [id],
+        |r| r.get(0),
+    )?;
+    Err(if active { KeyError::LastAdmin } else { KeyError::NotFound })
 }
 
 #[cfg(test)]
