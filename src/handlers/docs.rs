@@ -15,6 +15,7 @@ use super::*;
         crate::competition_handlers::delete_competition,
         crate::competition_handlers::set_session_tournament,
         set_session_lineup, version,
+        auth_me, list_keys, create_key, reissue_key, revoke_key, review_recent, review_mark,
     ),
     components(schemas(
         CreateSession, UpdateSession, CreateMatch, UpdateMatch, MatchScore, Player,
@@ -29,7 +30,11 @@ use super::*;
         crate::competition_handlers::UpdateCompetition,
         crate::competition_handlers::SetSessionTournament,
         LineupView, SetLineup, VersionInfo,
+        crate::auth::AuthUser, crate::auth::ApiKeyRow, crate::auth::Role, EnteredBy,
+        CreateKey, CreateKeyResponse, ReissueKeyResponse, RevokeKeyResponse,
+        MarkReviewed, MarkReviewedResponse, crate::review::RecentEntry,
     )),
+    modifiers(&BearerAuth),
     info(
         title = "tftimer API",
         description = "Track time spent playing table football: sessions, matches, players and stats.",
@@ -37,6 +42,24 @@ use super::*;
     servers((url = "/"))
 )]
 pub struct ApiDoc;
+
+/// Registers the `api_key` bearer scheme referenced by protected paths.
+struct BearerAuth;
+
+impl utoipa::Modify for BearerAuth {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+        openapi.components.get_or_insert_with(Default::default).add_security_scheme(
+            "api_key",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .description(Some("API key, sent as `Authorization: Bearer tft_...`."))
+                    .build(),
+            ),
+        );
+    }
+}
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct VersionInfo {

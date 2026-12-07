@@ -75,8 +75,11 @@ pub struct CreateCompetition {
 #[utoipa::path(
     post,
     path = "/competitions",
+    security(("api_key" = [])),
     request_body = CreateCompetition,
     responses(
+        (status = 401, description = "Missing or invalid API key", body = crate::handlers::ErrorResponse),
+        (status = 403, description = "Admin key required", body = crate::handlers::ErrorResponse),
         (status = 201, description = "Created", body = crate::competitions::Competition),
         (status = 400, description = "Invalid input", body = crate::handlers::ErrorResponse),
     )
@@ -117,9 +120,12 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::
 #[utoipa::path(
     patch,
     path = "/competitions/{id}",
+    security(("api_key" = [])),
     params(("id" = i64, Path, description = "Competition id")),
     request_body = UpdateCompetition,
     responses(
+        (status = 401, description = "Missing or invalid API key", body = crate::handlers::ErrorResponse),
+        (status = 403, description = "Admin key required", body = crate::handlers::ErrorResponse),
         (status = 200, description = "Updated", body = crate::competitions::Competition),
         (status = 400, description = "Invalid input", body = crate::handlers::ErrorResponse),
         (status = 404, description = "Not found", body = crate::handlers::ErrorResponse),
@@ -144,8 +150,11 @@ pub async fn update_competition(user: AuthUser, path: web::Path<i64>, data: web:
 #[utoipa::path(
     delete,
     path = "/competitions/{id}",
+    security(("api_key" = [])),
     params(("id" = i64, Path, description = "Competition id")),
     responses(
+        (status = 401, description = "Missing or invalid API key", body = crate::handlers::ErrorResponse),
+        (status = 403, description = "Admin key required", body = crate::handlers::ErrorResponse),
         (status = 200, description = "Deleted; a tournament's sessions are untagged", body = serde_json::Value),
         (status = 404, description = "Not found", body = crate::handlers::ErrorResponse),
     )
@@ -172,9 +181,12 @@ pub struct SetSessionTournament {
 #[utoipa::path(
     put,
     path = "/sessions/{id}/tournament",
+    security(("api_key" = [])),
     params(("id" = i64, Path, description = "Session id")),
     request_body = SetSessionTournament,
     responses(
+        (status = 401, description = "Missing or invalid API key", body = crate::handlers::ErrorResponse),
+        (status = 403, description = "Admin key required", body = crate::handlers::ErrorResponse),
         (status = 200, description = "Session with its new tournament", body = crate::handlers::SessionView),
         (status = 400, description = "Not a tournament", body = crate::handlers::ErrorResponse),
         (status = 404, description = "Session or tournament not found", body = crate::handlers::ErrorResponse),

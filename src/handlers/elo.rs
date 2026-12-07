@@ -54,7 +54,10 @@ pub async fn elo_ratings_handler(query: web::Query<EloRatingsQuery>) -> Result<H
 #[utoipa::path(
     post,
     path = "/elo/recalculate",
+    security(("api_key" = [])),
     responses(
+        (status = 401, description = "Missing or invalid API key", body = ErrorResponse),
+        (status = 403, description = "Admin key required", body = ErrorResponse),
         (status = 200, description = "Ratings recomputed from match history", body = EloStats),
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )

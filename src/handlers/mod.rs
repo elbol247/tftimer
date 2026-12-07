@@ -16,6 +16,7 @@ use crate::models::{
     player_full_stats, resolve_range,
 };
 
+mod admin;
 mod daily;
 mod docs;
 mod elo;
@@ -24,6 +25,7 @@ mod players;
 mod sessions;
 mod stats;
 
+pub use admin::*;
 pub use daily::*;
 pub use docs::*;
 pub use elo::*;

@@ -68,8 +68,10 @@ fn compute_elapsed_duration(conn: &Connection, session_id: i64) -> Result<i64, A
 #[utoipa::path(
     post,
     path = "/sessions",
+    security(("api_key" = [])),
     request_body = CreateSession,
     responses(
+        (status = 401, description = "Missing or invalid API key", body = ErrorResponse),
         (status = 201, description = "Created", body = CreateSessionResponse),
         (status = 400, description = "Bad request (invalid input)", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
@@ -125,9 +127,11 @@ fn invalid_duration() -> ApiError {
 #[utoipa::path(
     patch,
     path = "/sessions/{id}",
+    security(("api_key" = [])),
     params(("id" = i64, Path, description = "Session id")),
     request_body = UpdateSession,
     responses(
+        (status = 401, description = "Missing or invalid API key", body = ErrorResponse),
         (status = 200, description = "Updated", body = UpdateSessionResponse),
         (status = 400, description = "Bad request (invalid duration)", body = ErrorResponse),
         (status = 404, description = "Not found", body = ErrorResponse),
@@ -223,9 +227,11 @@ pub async fn get_session(path: web::Path<i64>) -> Result<HttpResponse, ApiError>
 #[utoipa::path(
     put,
     path = "/sessions/{id}/lineup",
+    security(("api_key" = [])),
     params(("id" = i64, Path, description = "Session id")),
     request_body = SetLineup,
     responses(
+        (status = 401, description = "Missing or invalid API key", body = ErrorResponse),
         (status = 200, description = "Session with its new lineup", body = SessionView),
         (status = 400, description = "Bad request (invalid input)", body = ErrorResponse),
         (status = 404, description = "Session not found", body = ErrorResponse),

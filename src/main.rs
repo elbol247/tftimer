@@ -8,6 +8,7 @@ mod elo;
 mod handlers;
 mod lineup;
 mod models;
+mod review;
 
 use actix_web::{middleware, web, App, HttpResponse, HttpServer};
 use std::fs;
@@ -105,6 +106,13 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
             .route("/elo/ratings/{match_id}", web::get().to(handlers::elo_match_ratings_handler))
             .route("/elo/predict", web::post().to(handlers::elo_predict_handler))
             .route("/elo/recalculate", web::post().to(handlers::recalculate_ratings))
+            .route("/auth/me", web::get().to(handlers::auth_me))
+            .route("/keys", web::get().to(handlers::list_keys))
+            .route("/keys", web::post().to(handlers::create_key))
+            .route("/keys/{id}/reissue", web::post().to(handlers::reissue_key))
+            .route("/keys/{id}", web::delete().to(handlers::revoke_key))
+            .route("/review/recent", web::get().to(handlers::review_recent))
+            .route("/review/matches", web::post().to(handlers::review_mark))
             .route("/version", web::get().to(handlers::version))
             .route("/openapi.json", web::get().to(handlers::openapi_json))
             .route("/swagger-ui", web::get().to(handlers::swagger_ui))

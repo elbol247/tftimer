@@ -3,9 +3,11 @@ use super::*;
 #[utoipa::path(
     post,
     path = "/sessions/{id}/matches",
+    security(("api_key" = [])),
     params(("id" = i64, Path, description = "Session id")),
     request_body = CreateMatch,
     responses(
+        (status = 401, description = "Missing or invalid API key", body = ErrorResponse),
         (status = 201, description = "Created", body = CreateMatchResponse),
         (status = 404, description = "Session not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
@@ -153,11 +155,14 @@ fn validate_match_input(
 #[utoipa::path(
     delete,
     path = "/sessions/{session_id}/matches/{match_id}",
+    security(("api_key" = [])),
     params(
         ("session_id" = i64, Path, description = "Session id"),
         ("match_id" = i64, Path, description = "Match id"),
     ),
     responses(
+        (status = 401, description = "Missing or invalid API key", body = ErrorResponse),
+        (status = 403, description = "Not your match (only the entering key or an admin may change it)", body = ErrorResponse),
         (status = 200, description = "Match deleted", body = serde_json::Value),
         (status = 404, description = "Session or match not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
@@ -184,12 +189,15 @@ pub async fn delete_match(
 #[utoipa::path(
     put,
     path = "/sessions/{session_id}/matches/{match_id}",
+    security(("api_key" = [])),
     params(
         ("session_id" = i64, Path, description = "Session id"),
         ("match_id" = i64, Path, description = "Match id"),
     ),
     request_body = UpdateMatch,
     responses(
+        (status = 401, description = "Missing or invalid API key", body = ErrorResponse),
+        (status = 403, description = "Not your match (only the entering key or an admin may change it)", body = ErrorResponse),
         (status = 200, description = "Match updated", body = MatchView),
         (status = 404, description = "Session or match not found", body = ErrorResponse),
         (status = 400, description = "Bad request (invalid input)", body = ErrorResponse),
