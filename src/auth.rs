@@ -92,7 +92,7 @@ impl std::fmt::Display for KeyError {
         match self {
             KeyError::InvalidName(m) => f.write_str(m),
             KeyError::DuplicateName => f.write_str(
-                "A key with that name already exists. Use a different name (e.g. add a suffix),                  or revoke the old key first.",
+                "A key with that name already exists. Use a different name (e.g. add a suffix), or revoke the old key first.",
             ),
             KeyError::UnknownPlayer => f.write_str("Unknown player."),
             KeyError::NotFound => f.write_str("Key not found."),
@@ -546,7 +546,10 @@ mod tests {
         let err = create_key(&conn, "šimon", Role::User, None).unwrap_err();
         assert!(matches!(err, KeyError::DuplicateName));
         let msg = err.to_string();
-        assert!(msg.contains("Use a different name") && msg.contains("revoke the old key"), "{msg}");
+        assert_eq!(
+            msg,
+            "A key with that name already exists. Use a different name (e.g. add a suffix), or revoke the old key first."
+        );
         done(path, conn);
     }
 
