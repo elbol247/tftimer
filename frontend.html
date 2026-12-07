@@ -35,6 +35,13 @@
             color: white;
         }
         .hidden { display: none !important; }
+        body.auth-anon .needs-key { display: none !important; }
+        body:not(.auth-admin) .admin-only { display: none !important; }
+        .auth-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
+        .auth-bar input { width: 180px; }
+        .key-box { margin: 10px 0; padding: 12px; background: #fff3cd; border: 2px solid #ffc107; border-radius: 6px; }
+        .key-box code { display: block; margin: 8px 0; padding: 8px; background: #fff; word-break: break-all; font-size: 14px; }
+        tr.unreviewed td { background: #fff8e1; }
         .card {
             background: white;
             border-radius: 8px;
@@ -254,7 +261,20 @@
     </style>
 </head>
 <body>
-    <h1>⚽ tftimer <span id="app-version" style="font-size: 14px; font-weight: normal; color: #999;"></span></h1>
+    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+        <h1>⚽ tftimer <span id="app-version" style="font-size: 14px; font-weight: normal; color: #999;"></span></h1>
+        <div class="auth-bar">
+            <form id="auth-signin" class="auth-bar" onsubmit="app.signIn(event)">
+                <input type="password" id="auth-key-input" placeholder="API key" aria-label="API key" autocomplete="off">
+                <button type="submit" class="primary">Sign in</button>
+            </form>
+            <div id="auth-signedin" class="auth-bar hidden">
+                <span id="auth-user-text"></span>
+                <button type="button" onclick="app.signOut()">Sign out</button>
+            </div>
+            <span id="auth-error" class="error hidden" style="margin: 0;"></span>
+        </div>
+    </div>
     
     <!-- Global Stats at the top -->
     <div class="card">
@@ -272,7 +292,7 @@
                     <select id="global-range" class="range-select" onchange="app.loadGlobalStats()"></select>
                 </div>
                 <button onclick="app.loadGlobalStats()" class="primary">Refresh</button>
-                <button onclick="app.recalculateEloRatings()" class="secondary" title="Recalculate all Elo ratings from match history">⚡ Recalculate</button>
+                <button onclick="app.recalculateEloRatings()" class="secondary admin-only" title="Recalculate all Elo ratings from match history">⚡ Recalculate</button>
             </div>
         </div>
         <div id="global-error" class="error hidden"></div>
@@ -280,15 +300,16 @@
     </div>
     
     <div class="nav" role="navigation" aria-label="Main">
-        <button onclick="app.show('create')" class="active">Create Session</button>
+        <button onclick="app.show('create')" class="active needs-key">Create Session</button>
         <button onclick="app.show('sessions')">Sessions</button>
         <button onclick="app.show('stats')">Stats</button>
         <button onclick="app.show('daily')">Daily</button>
         <button onclick="app.show('competitions')">Seasons &amp; Tournaments</button>
+        <button onclick="app.show('admin')" class="admin-only">Admin</button>
     </div>
 
     <!-- Create Session with Player List -->
-    <div id="create" class="card">
+    <div id="create" class="card needs-key">
         <h2>Create New Session</h2>
         <div id="create-error" class="error hidden"></div>
         <div id="create-success" class="success hidden"></div>
@@ -360,7 +381,7 @@
         </div>
         
         <div id="session-modal-content"></div>
-        <div id="match-form-container" class="hidden" style="margin-top: 20px;">
+        <div id="match-form-container" class="hidden needs-key" style="margin-top: 20px;">
             <h3 id="match-form-title" style="margin-top: 20px;">Add Match</h3>
             <div id="match-error" class="error hidden" style="margin-bottom: 15px;"></div>
             <div id="match-success" class="success hidden" style="margin-bottom: 15px;"></div>
@@ -399,7 +420,7 @@
         
 
         
-        <div style="margin-top: 20px; display: flex; gap: 10px;">
+        <div class="needs-key" style="margin-top: 20px; display: flex; gap: 10px;">
             <div style="flex: 1;">
                 <div id="finish-error" class="error hidden" style="margin-bottom: 10px;"></div>
                 <div id="finish-success" class="success hidden" style="margin-bottom: 10px;"></div>
@@ -518,7 +539,7 @@
                 Tournaments only contain sessions you attach to them. Everything still counts in All Time stats.
             </p>
             <div id="competitions-error" class="error hidden"></div>
-            <form onsubmit="app.createCompetition(event, 'season')" class="form-row">
+            <form onsubmit="app.createCompetition(event, 'season')" class="form-row admin-only">
                 <div>
                     <label for="new-season-name">New season name</label>
                     <input type="text" id="new-season-name" placeholder="e.g., Winter 2026" maxlength="50">
@@ -529,7 +550,7 @@
                 </div>
                 <button type="submit" class="primary">Start Season</button>
             </form>
-            <form onsubmit="app.createCompetition(event, 'tournament')" class="form-row">
+            <form onsubmit="app.createCompetition(event, 'tournament')" class="form-row admin-only">
                 <div>
                     <label for="new-tournament-name">New tournament name</label>
                     <input type="text" id="new-tournament-name" placeholder="e.g., Xmas Cup" maxlength="50">
@@ -541,6 +562,41 @@
                 <button type="submit" class="primary">Create Tournament</button>
             </form>
             <div id="competitions-list"></div>
+        </div>
+    </div>
+
+    <!-- Admin: API keys and recent entries -->
+    <div id="admin" class="hidden admin-only">
+        <div class="card">
+            <h2>API keys</h2>
+            <div id="admin-error" class="error hidden"></div>
+            <div id="admin-key-shown"></div>
+            <div id="admin-keys-list"></div>
+            <form onsubmit="app.createKey(event)" class="form-row" style="margin-top: 15px;">
+                <div>
+                    <label for="new-key-name">Name</label>
+                    <input type="text" id="new-key-name" maxlength="50" placeholder="e.g., Alice">
+                </div>
+                <div>
+                    <label for="new-key-role">Role</label>
+                    <select id="new-key-role">
+                        <option value="user">user</option>
+                        <option value="admin">admin</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="new-key-player">Player (optional)</label>
+                    <select id="new-key-player"><option value="">None</option></select>
+                </div>
+                <button type="submit" class="primary">Create key</button>
+            </form>
+        </div>
+        <div class="card">
+            <h2>Recent entries</h2>
+            <div style="margin-bottom: 10px;">
+                <button type="button" class="secondary" onclick="app.markAllReviewed()">Mark all shown as reviewed</button>
+            </div>
+            <div id="admin-recent-list"></div>
         </div>
     </div>
 
@@ -571,15 +627,26 @@
         }[ch]));
     }
 
+    const KEY_STORAGE = 'tftimer.apiKey';
+
     // The one fetch helper. Returns the parsed JSON body (or the raw text if
     // the body is not JSON). On a non-2xx response throws an Error whose
     // message is the server's `error` field, else the body text, else
     // `HTTP <status>`.
     async function api(url, opts) {
+        opts = Object.assign({}, opts);
+        const key = localStorage.getItem(KEY_STORAGE);
+        if (key) opts.headers = Object.assign({}, opts.headers, { Authorization: `Bearer ${key}` });
         const res = await fetch(url, opts);
         const text = await res.text();
         let data = null;
         try { data = text ? JSON.parse(text) : null; } catch (_) { data = null; }
+        if (res.status === 401 && key) {
+            localStorage.removeItem(KEY_STORAGE);
+            app.me = null;
+            app.applyAuth();
+            throw new Error('Your key is no longer valid. Sign in again.');
+        }
         if (!res.ok) {
             const msg = (data && typeof data === 'object' && data.error) || text.trim() || `HTTP ${res.status}`;
             throw new Error(msg);
@@ -673,6 +740,7 @@
 
     const app = {
         currentView: 'create',
+        me: null,                   // null (anonymous) or {id, name, role}
         sessions: [],
         currentSessionMatches: [],  // Store matches for current session modal
         competitions: [],           // Seasons and tournaments, newest first
@@ -690,6 +758,75 @@
             } catch (err) {
                 console.error('Failed to load version:', err);
             }
+        },
+
+        // ------------------------------------------------ authentication
+        async loadMe() {
+            this.me = null;
+            if (localStorage.getItem(KEY_STORAGE)) {
+                try {
+                    this.me = await api('/auth/me');
+                } catch (err) {
+                    console.error('Failed to load identity:', err);
+                }
+            }
+            this.applyAuth();
+        },
+
+        applyAuth() {
+            const cls = !this.me ? 'auth-anon' : (this.me.role === 'admin' ? 'auth-admin' : 'auth-user');
+            document.body.classList.remove('auth-anon', 'auth-user', 'auth-admin');
+            document.body.classList.add(cls);
+            document.getElementById('auth-signin').classList.toggle('hidden', !!this.me);
+            document.getElementById('auth-signedin').classList.toggle('hidden', !this.me);
+            document.getElementById('auth-user-text').innerHTML = this.me
+                ? `Signed in as <strong>${esc(this.me.name)}</strong> (${esc(this.me.role)})` : '';
+            // A hidden tab must not stay on screen after signing out / expiry.
+            if (this.currentView === 'admin' && cls !== 'auth-admin') this.show('sessions');
+            if (this.currentView === 'create' && cls === 'auth-anon') this.show('sessions');
+        },
+
+        async signIn(e) {
+            e.preventDefault();
+            const input = document.getElementById('auth-key-input');
+            const key = input.value.trim();
+            const errEl = document.getElementById('auth-error');
+            errEl.classList.add('hidden');
+            if (!key) return;
+            try {
+                const res = await fetch('/auth/me', { headers: { Authorization: `Bearer ${key}` } });
+                const text = await res.text();
+                let data = null;
+                try { data = JSON.parse(text); } catch (_) { /* not JSON */ }
+                if (!res.ok) throw new Error((data && data.error) || text.trim() || `HTTP ${res.status}`);
+                localStorage.setItem(KEY_STORAGE, key);
+                this.me = data;
+                input.value = '';
+                this.applyAuth();
+                this.refreshAfterAuthChange();
+            } catch (err) {
+                errEl.textContent = err.message;
+                errEl.classList.remove('hidden');
+            }
+        },
+
+        signOut() {
+            localStorage.removeItem(KEY_STORAGE);
+            this.me = null;
+            this.applyAuth();
+            this.refreshAfterAuthChange();
+        },
+
+        // Match edit/delete buttons depend on who is signed in.
+        refreshAfterAuthChange() {
+            this.closeSessionModal();
+            if (this.currentView === 'sessions') this.loadSessions();
+        },
+
+        canModifyMatch(match) {
+            if (!this.me) return false;
+            if (this.me.role === 'admin') return true;
+            return !!(match.entered_by && match.entered_by.id === this.me.id);
         },
 
         async init() {
@@ -747,6 +884,7 @@
                 else if (this.isModalOpen('session-modal')) this.closeSessionModal();
             });
             this.loadVersion();
+            await this.loadMe();
             await this.loadCompetitions();
             await this.loadSessions();
             await this.loadPlayers();
@@ -774,6 +912,7 @@
                 this.loadTeamStats();
             }
             if (view === 'competitions') this.loadCompetitionsView();
+            if (view === 'admin') this.loadAdminView();
             if (view === 'daily') {
                 // Default to today (local date) only when no date is chosen yet.
                 const dateInput = document.getElementById('daily-date');
@@ -1093,7 +1232,7 @@
                     <span>⏱️ Duration: ${duration}</span>${avgMatchHtml}
                 </div>
                 ${sessionDeltaHtml}
-                <div class="form-row" style="align-items: center; margin: 10px 0;">
+                <div class="form-row admin-only" style="align-items: center; margin: 10px 0;">
                     <label style="margin: 0 8px 0 0;">🏆 Tournament:</label>
                     <select id="session-detail-tournament" aria-label="Tournament" onchange="app.setSessionTournament(${id}, this.value)">
                         ${this.tournamentOptions(session.tournament_id)}
@@ -1666,11 +1805,12 @@
                 <div style="border-top: 1px solid #e0e0e0; border-bottom: 1px solid #e0e0e0; padding: 12px 0; margin: 12px 0; text-align: center;">
                     ${winnerHtml}
                     <div style="font-size: 11px; color: #999; margin-top: 4px;">Match #${match.id}</div>
+                    <div style="font-size: 11px; color: #999;">entered by ${match.entered_by ? esc(match.entered_by.name) : '—'}</div>
                 </div>
                 
                 ${scoreHtml}
                 
-                <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid #e0e0e0; display: flex; justify-content: flex-end; gap: 8px;">
+                ${this.canModifyMatch(match) ? `<div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid #e0e0e0; display: flex; justify-content: flex-end; gap: 8px;">
                     <button onclick="event.stopPropagation(); app.editMatch(${match.id}, ${match.session_id});" 
                             style="background: #1976d2; color: white; padding: 6px 12px; border: none; border-radius: 4px; cursor: pointer; font-size: 12px;">
                         ✏️ Edit
@@ -1679,7 +1819,7 @@
                             style="background: #d32f2f; color: white; padding: 6px 12px; border: none; border-radius: 4px; cursor: pointer; font-size: 12px;">
                         🗑️ Delete
                     </button>
-                </div>
+                </div>` : ''}
                 
                 ${ratingSummary}
             </div>`;
@@ -2098,7 +2238,7 @@
                 <div style="margin: 15px 0; padding: 15px; background: #f8f9fa; border-radius: 6px; border: 1px solid #e0e0e0;">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
                         <strong>Current lineup</strong>
-                        <button type="button" onclick="app.startLineupEdit()">Change teams</button>
+                        <button type="button" class="needs-key" onclick="app.startLineupEdit()">Change teams</button>
                     </div>
                     <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
                         <div style="flex: 1; text-align: center;">
@@ -2249,6 +2389,169 @@
             return { team1: [...state.team1], team2: [...state.team2] };
         },
 
+        // ------------------------------------------------ admin: keys and review
+        async loadAdminView() {
+            this.clearMessage('admin-error');
+            await Promise.all([this.loadKeys(), this.loadRecent(), this.loadKeyPlayers()]);
+        },
+
+        async loadKeyPlayers() {
+            try {
+                const players = await api('/players');
+                const sel = document.getElementById('new-key-player');
+                const current = sel.value;
+                sel.innerHTML = '<option value="">None</option>' + players
+                    .map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+                sel.value = current;
+            } catch (err) {
+                this.showError('admin-error', err.message);
+            }
+        },
+
+        async loadKeys() {
+            try {
+                this.keys = await api('/keys');
+            } catch (err) {
+                this.showError('admin-error', err.message);
+                return;
+            }
+            this.revokeArmed = null;
+            this.renderKeys();
+        },
+
+        renderKeys() {
+            const row = k => {
+                const active = !k.revoked_at;
+                const actions = active ? `
+                    <button type="button" class="secondary" onclick="app.reissueKey(${k.id})">Reissue</button>
+                    <button type="button" class="danger" onclick="app.revokeKey(${k.id})">${this.revokeArmed === k.id ? 'Click again to confirm' : 'Revoke'}</button>` : '';
+                return `<tr>
+                    <td style="font-weight: 500;">${esc(k.name)}</td>
+                    <td>${esc(k.role)}</td>
+                    <td>${esc(k.player_name || '')}</td>
+                    <td>${esc(formatTimestamp(k.created_at))}</td>
+                    <td>${active ? '<strong style="color: #28a745;">active</strong>' : `revoked ${esc(formatTimestamp(k.revoked_at))}`}</td>
+                    <td style="white-space: nowrap;">${actions}</td>
+                </tr>`;
+            };
+            document.getElementById('admin-keys-list').innerHTML = `<div class="table-scroll"><table class="player-stats-table">
+                <thead><tr><th>Name</th><th>Role</th><th>Player</th><th>Created</th><th>Status</th><th></th></tr></thead>
+                <tbody>${(this.keys || []).map(row).join('')}</tbody>
+            </table></div>`;
+        },
+
+        showNewKey(name, apiKey) {
+            const box = document.getElementById('admin-key-shown');
+            box.innerHTML = `<div class="key-box">
+                <strong>Key for ${esc(name)}</strong>
+                <code id="admin-key-text">${esc(apiKey)}</code>
+                <button type="button" class="primary" id="admin-key-copy">Copy</button>
+                <div style="margin-top: 8px;">Shown once — send it to ${esc(name)} now.</div>
+            </div>`;
+            document.getElementById('admin-key-copy').addEventListener('click', async e => {
+                try {
+                    await navigator.clipboard.writeText(apiKey);
+                    e.target.textContent = 'Copied';
+                } catch (err) {
+                    this.showError('admin-error', 'Copy failed; select the key and copy it manually.');
+                }
+            });
+        },
+
+        async createKey(e) {
+            e.preventDefault();
+            this.clearMessage('admin-error');
+            const name = document.getElementById('new-key-name').value.trim();
+            const role = document.getElementById('new-key-role').value;
+            const player = document.getElementById('new-key-player').value;
+            if (!name) { this.showError('admin-error', 'Please enter a name.'); return; }
+            const payload = { name, role };
+            if (player) payload.player_id = parseInt(player);
+            try {
+                const res = await api('/keys', jsonOpts('POST', payload));
+                document.getElementById('new-key-name').value = '';
+                this.showNewKey(res.key.name, res.api_key);
+                await this.loadKeys();
+            } catch (err) {
+                this.showError('admin-error', err.message);
+            }
+        },
+
+        async reissueKey(id) {
+            this.clearMessage('admin-error');
+            const k = (this.keys || []).find(x => x.id === id);
+            try {
+                const res = await api(`/keys/${id}/reissue`, { method: 'POST' });
+                this.showNewKey(k ? k.name : `#${id}`, res.api_key);
+            } catch (err) {
+                this.showError('admin-error', err.message);
+            }
+        },
+
+        async revokeKey(id) {
+            this.clearMessage('admin-error');
+            if (this.revokeArmed !== id) {
+                this.revokeArmed = id;
+                this.renderKeys();
+                return;
+            }
+            this.revokeArmed = null;
+            try {
+                await api(`/keys/${id}`, { method: 'DELETE' });
+            } catch (err) {
+                this.showError('admin-error', err.message);
+            }
+            await this.loadKeys();
+        },
+
+        async loadRecent() {
+            try {
+                this.recent = await api('/review/recent?limit=50');
+            } catch (err) {
+                this.showError('admin-error', err.message);
+                return;
+            }
+            const rows = this.recent.map(r => {
+                const score = r.score ? `${r.score.team1} - ${r.score.team2}` : '–';
+                return `<tr class="${r.reviewed ? '' : 'unreviewed'}">
+                    <td>${esc(formatTimestamp(r.entered_at))}</td>
+                    <td>${esc(r.entered_by ? r.entered_by.name : '—')}</td>
+                    <td><button type="button" class="link-btn" onclick="app.openSessionFromAdmin(${r.session_id})">Session #${r.session_id}</button></td>
+                    <td>${this.teamNames(r.team1)} vs ${this.teamNames(r.team2)}</td>
+                    <td>${esc(score)}</td>
+                    <td>${r.reviewed ? '✓' : `<button type="button" class="secondary" onclick="app.markReviewed(${r.match_id})">Reviewed</button>`}</td>
+                </tr>`;
+            }).join('');
+            document.getElementById('admin-recent-list').innerHTML = this.recent.length
+                ? `<div class="table-scroll"><table class="player-stats-table">
+                    <thead><tr><th>When</th><th>Entered by</th><th>Session</th><th>Teams</th><th>Score</th><th>Reviewed</th></tr></thead>
+                    <tbody>${rows}</tbody></table></div>`
+                : '<p style="color: #666;">No recent entries.</p>';
+        },
+
+        openSessionFromAdmin(sessionId) {
+            this.showSessionDetail(sessionId);
+        },
+
+        async markReviewed(matchId) {
+            await this.postReviewed([matchId]);
+        },
+
+        async markAllReviewed() {
+            const ids = (this.recent || []).filter(r => !r.reviewed).map(r => r.match_id);
+            if (ids.length) await this.postReviewed(ids);
+        },
+
+        async postReviewed(ids) {
+            this.clearMessage('admin-error');
+            try {
+                await api('/review/matches', jsonOpts('POST', { ids }));
+            } catch (err) {
+                this.showError('admin-error', err.message);
+            }
+            await this.loadRecent();
+        },
+
         // ------------------------------------------------ seasons & tournaments
 
         esc(text) {
@@ -2342,7 +2645,7 @@
                     <td style="font-weight: 500;">${this.esc(c.name)}</td>
                     <td>${esc(c.starts_at.slice(0, 10))}</td>
                     <td>${status}</td>
-                    <td style="white-space: nowrap;">
+                    <td class="admin-only" style="white-space: nowrap;">
                         <button class="secondary" onclick="app.renameCompetition(${c.id})">Rename</button>
                         ${finish}
                         <button class="danger" onclick="app.deleteCompetition(${c.id})">Delete</button>
@@ -2350,7 +2653,7 @@
                 </tr>`;
             };
             container.innerHTML = `<div class="table-scroll"><table class="player-stats-table">
-                <thead><tr><th>Type</th><th>Name</th><th>Starts</th><th>Status</th><th></th></tr></thead>
+                <thead><tr><th>Type</th><th>Name</th><th>Starts</th><th>Status</th><th class="admin-only"></th></tr></thead>
                 <tbody>${this.competitions.map(row).join('')}</tbody>
             </table></div>`;
         },
