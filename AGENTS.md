@@ -146,6 +146,8 @@ If you need to perform a restricted action, ask clearly:
 - Run stable: `./run-stable.sh` (port 8081). **User must do this** - never start/stop stable yourself.
 - Run dev: `./run-dev.sh` (port 8082). You can restart dev as needed.
 - Build frozen binary: `cargo build --release`. **Requires explicit permission** - ask first.
+- Create an admin API key: `tftimer create-admin-key "<name>"` (uses the
+  same `TFTIMER_DB`; prints the key once, then exits without starting the server).
 - Tests: `cargo test`. Tests seed throwaway SQLite files in the OS temp dir
   via `db::open_temp`; never point a test at a real DB.
 - Regression check for Elo/query changes: run old and new binaries side by

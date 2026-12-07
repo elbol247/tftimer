@@ -1,4 +1,5 @@
 mod api_error;
+mod auth;
 mod db;
 mod competitions;
 mod competition_handlers;
@@ -22,6 +23,27 @@ async fn main() -> std::io::Result<()> {
     if let Err(e) = db::migrate(&db::db_path()) {
         eprintln!("tftimer: database setup failed: {e}");
         std::process::exit(1);
+    }
+
+    if std::env::args().nth(1).as_deref() == Some("create-admin-key") {
+        let name = std::env::args().skip(2).collect::<Vec<_>>().join(" ");
+        if name.trim().is_empty() {
+            eprintln!("usage: tftimer create-admin-key \"<name>\"");
+            std::process::exit(2);
+        }
+        let result = db::open(&db::db_path())
+            .map_err(auth::KeyError::from)
+            .and_then(|conn| auth::create_key(&conn, &name, auth::Role::Admin, None));
+        match result {
+            Ok((row, key)) => {
+                println!("Admin key for {} (shown once):\n{key}", row.name);
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("tftimer: {e}");
+                std::process::exit(1);
+            }
+        }
     }
 
     println!("tftimer API listening on http://{host}:{port}");
