@@ -1,0 +1,12 @@
+# Keep the build context small and never ship local databases into the image.
+target/
+data/
+*.db
+*.db.bak.*
+*.log
+.git/
+.idea/
+.claude/
+.superpowers/
+docs/
+examples/

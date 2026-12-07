@@ -17,3 +17,6 @@
 
 # Local server logs
 *.log
+
+# Docker compose secrets
+.env

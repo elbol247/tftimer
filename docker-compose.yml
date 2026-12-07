@@ -1,0 +1,37 @@
+# tftimer on a home server, optionally exposed through a Cloudflare Tunnel.
+#
+#   docker compose up -d --build                       # app only, http://<server>:8080
+#   docker compose --profile tunnel up -d --build      # app + cloudflared
+#
+# Put settings in a .env file next to this file (see .env.example).
+
+services:
+  tftimer:
+    build: .
+    image: tftimer:latest
+    container_name: tftimer
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Europe/Bratislava}
+      # Uncomment to stop the one-backup-per-container-start snapshots in /data.
+      # TFTIMER_DISABLE_BACKUP: "1"
+    volumes:
+      - tftimer-data:/data
+    ports:
+      # LAN access. Drop this mapping if you only want to reach it via the tunnel.
+      - "${TFTIMER_LAN_PORT:-8080}:8080"
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: tftimer-cloudflared
+    restart: unless-stopped
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      tftimer:
+        condition: service_healthy
+
+volumes:
+  tftimer-data:
