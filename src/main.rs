@@ -159,7 +159,7 @@ mod test_db {
         let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
         assert_eq!(fk, 1);
         for t in ["players", "sessions", "session_players", "matches", "match_players",
-                  "match_ratings", "competitions", "session_lineup"] {
+                  "match_ratings", "competitions", "session_lineup", "api_keys"] {
             let n: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
                 [t], |r| r.get(0)).unwrap();
@@ -174,6 +174,55 @@ mod test_db {
             "SELECT COUNT(*) FROM players WHERE name = 'Keep'", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1);
         drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_attribution_columns_added_to_legacy_db() {
+        let path = std::env::temp_dir()
+            .join(format!("tftimer_test_attribution_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let p = path.to_str().unwrap();
+        {
+            let legacy = Connection::open(p).unwrap();
+            legacy.execute_batch(
+                r#"
+                CREATE TABLE sessions (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    started_at  TEXT NOT NULL,
+                    duration_s  INTEGER
+                );
+                CREATE TABLE matches (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id  INTEGER NOT NULL,
+                    team1_score INTEGER,
+                    team2_score INTEGER,
+                    winner      INTEGER,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                );
+                INSERT INTO sessions (started_at) VALUES ('2026-01-01 18:00:00');
+                INSERT INTO matches (session_id, team1_score, team2_score, winner)
+                    VALUES (1, 10, 5, 1);
+                "#,
+            ).unwrap();
+        }
+        db::migrate(p).unwrap();
+        let conn = db::open(p).unwrap();
+        let has = |table: &str, col: &str| -> bool {
+            conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+                [table, col], |r| r.get::<_, i64>(0)).unwrap() == 1
+        };
+        for c in ["entered_by", "entered_at", "reviewed_at"] {
+            assert!(has("matches", c), "missing matches.{c}");
+        }
+        assert!(has("sessions", "created_by"));
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM matches WHERE id = 1 AND entered_by IS NULL",
+            [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        drop(conn);
+        db::migrate(p).unwrap();
         let _ = std::fs::remove_file(path);
     }
 

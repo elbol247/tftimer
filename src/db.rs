@@ -68,6 +68,7 @@ pub fn migrate(path: &str) -> Result<()> {
     migrate_make_duration_nullable(&conn)?;
     migrate_add_session_players_team(&conn)?;
     migrate_add_session_tournament(&conn)?;
+    migrate_add_attribution(&conn)?;
     if !had_lineup_table {
         crate::lineup::backfill(&conn)?;
     }
@@ -180,8 +181,44 @@ fn init_schema(conn: &Connection) -> Result<()> {
             FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
             FOREIGN KEY (player_id)  REFERENCES players(id)
         );
+
+        -- Per-user API keys (only the hash is stored).
+        CREATE TABLE IF NOT EXISTS api_keys (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            name        TEXT NOT NULL,
+            role        TEXT NOT NULL CHECK (role IN ('user','admin')),
+            player_id   INTEGER REFERENCES players(id),
+            key_hash    TEXT NOT NULL UNIQUE,
+            created_at  TEXT NOT NULL,
+            revoked_at  TEXT
+        );
         "#,
     )
+}
+
+/// Add the nullable attribution columns (`matches.entered_by/entered_at/
+/// reviewed_at`, `sessions.created_by`). Each is added independently and only
+/// if missing. Additive `ALTER TABLE ... ADD COLUMN`, safe with foreign keys off.
+fn migrate_add_attribution(conn: &Connection) -> Result<()> {
+    let columns = [
+        ("matches", "entered_by", "INTEGER REFERENCES api_keys(id)"),
+        ("matches", "entered_at", "TEXT"),
+        ("matches", "reviewed_at", "TEXT"),
+        ("sessions", "created_by", "INTEGER REFERENCES api_keys(id)"),
+    ];
+    for (table, column, ty) in columns {
+        let has_column: bool = conn
+            .query_row(
+                "SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2",
+                [table, column],
+                |_| Ok(true),
+            )
+            .unwrap_or(false);
+        if !has_column {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty};"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Migrate `session_players` to carry a `team` column (default team
