@@ -169,6 +169,59 @@ pub async fn update_session(
     }))
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SetStartedAt {
+    /// New start time: `YYYY-MM-DD HH:MM:SS` or `YYYY-MM-DD` (local time).
+    pub started_at: String,
+}
+
+#[utoipa::path(
+    put,
+    path = "/sessions/{id}/started_at",
+    security(("api_key" = [])),
+    params(("id" = i64, Path, description = "Session id")),
+    request_body = SetStartedAt,
+    responses(
+        (status = 200, description = "Session with its new start time", body = SessionView),
+        (status = 400, description = "Invalid or future timestamp", body = ErrorResponse),
+        (status = 401, description = "Missing or invalid API key", body = ErrorResponse),
+        (status = 403, description = "Only an admin or the session's creator", body = ErrorResponse),
+        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+/// Change when a session started (admin or the key that created it). The
+/// start decides which season the session counts towards; global Elo
+/// follows match order, so it doesn't change.
+pub async fn set_session_started_at(
+    user: AuthUser,
+    path: web::Path<i64>,
+    data: web::Json<SetStartedAt>,
+) -> Result<HttpResponse, ApiError> {
+    let id = path.into_inner();
+    let raw = data.into_inner().started_at;
+    let started = crate::competitions::normalize_timestamp(&raw).ok_or_else(|| {
+        ApiError::BadRequest(format!("Invalid started_at '{raw}': use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS"))
+    })?;
+    if started > Local::now().format("%Y-%m-%d %H:%M:%S").to_string() {
+        return Err(ApiError::BadRequest("A session can't start in the future.".into()));
+    }
+    let conn = connect()?;
+    let owner = crate::models::session_created_by(&conn, id)
+        .ctx("Failed to look up session")?
+        .ok_or_else(|| ApiError::NotFound(format!("Session #{id} does not exist.")))?;
+    if !user.can_modify(owner) {
+        return Err(ApiError::Forbidden(
+            "Only an admin or whoever created the session can change its start time.".into(),
+        ));
+    }
+    crate::models::set_session_started_at(&conn, id, &started).ctx("Failed to update session")?;
+    let sess = crate::models::get_session(&conn, id)
+        .ctx("Start time saved but session could not be reloaded")?
+        .ok_or_else(|| ApiError::NotFound(format!("Session #{id} does not exist.")))?;
+    Ok(HttpResponse::Ok().json(session_view(&sess)))
+}
+
 #[utoipa::path(
     delete,
     path = "/sessions/{id}",
@@ -397,6 +450,33 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let resp = delete_session(admin, web::Path::from(sid)).await.respond_to(&req);
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[actix_web::test]
+    async fn set_started_at_checks_owner_format_and_future() {
+        let (_guard, tmp) = crate::db::test_env_db("set_started_at");
+        let sid = {
+            let mut conn = crate::db::open(tmp.to_str().unwrap()).unwrap();
+            let sid = insert_session(&mut conn, "2026-12-01 18:00:00", None, &s(&["A"]), &s(&["B"]), None).unwrap();
+            conn.execute("INSERT INTO api_keys (id, name, role, key_hash, created_at) VALUES (7, 'k', 'user', 'h', '2026-01-01')", []).unwrap();
+            crate::models::set_session_creator(&conn, sid, 7).unwrap();
+            sid
+        };
+        let req = actix_web::test::TestRequest::default().to_http_request();
+        let call = |id: i64, role, ts: &str| {
+            let user = AuthUser { id, name: "u".into(), role };
+            set_session_started_at(user, web::Path::from(sid), web::Json(SetStartedAt { started_at: ts.into() }))
+        };
+        use crate::auth::Role;
+        assert_eq!(call(8, Role::User, "2026-11-30 17:00:00").await.respond_to(&req).status(), StatusCode::FORBIDDEN);
+        assert_eq!(call(7, Role::User, "yesterday").await.respond_to(&req).status(), StatusCode::BAD_REQUEST);
+        assert_eq!(call(7, Role::User, "2999-01-01").await.respond_to(&req).status(), StatusCode::BAD_REQUEST);
+        assert_eq!(call(7, Role::User, "2026-11-30 17:00:00").await.respond_to(&req).status(), StatusCode::OK);
+        assert_eq!(call(1, Role::Admin, "2026-11-29").await.respond_to(&req).status(), StatusCode::OK);
+        let conn = crate::db::open(tmp.to_str().unwrap()).unwrap();
+        assert_eq!(crate::models::get_session(&conn, sid).unwrap().unwrap().started_at, "2026-11-29 00:00:00");
+        drop(conn);
         let _ = std::fs::remove_file(&tmp);
     }
 

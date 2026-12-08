@@ -353,6 +353,19 @@ pub fn set_session_creator(conn: &rusqlite::Connection, session_id: i64, key_id:
     Ok(())
 }
 
+/// The key that created a session: `None` if the session doesn't exist,
+/// `Some(None)` for sessions from before API keys.
+pub fn session_created_by(conn: &rusqlite::Connection, session_id: i64) -> Result<Option<Option<i64>>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row("SELECT created_by FROM sessions WHERE id = ?1", [session_id], |r| r.get(0))
+        .optional()
+}
+
+pub fn set_session_started_at(conn: &rusqlite::Connection, session_id: i64, started_at: &str) -> Result<()> {
+    conn.execute("UPDATE sessions SET started_at = ?1 WHERE id = ?2", params![started_at, session_id])?;
+    Ok(())
+}
+
 /// Outcome of [`delete_empty_session`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum DeleteSession {

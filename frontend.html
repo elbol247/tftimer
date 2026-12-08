@@ -1231,8 +1231,11 @@
             // Overview tab content
             const overviewHtml = `
                 <div id="lineup-block">${this.renderLineupBlock(session)}</div>
+                <div id="session-overview-error" class="error hidden"></div>
                 <div class="session-meta">
-                    <span>📅 Started: ${started}</span>
+                    <span id="session-started">📅 Started: ${started}
+                        <button type="button" class="link-btn needs-key" title="Change start time" aria-label="Change start time"
+                            onclick="app.startStartedEdit(${id})">✏️</button></span>
                     <span>⏱️ Duration: ${duration}</span>${avgMatchHtml}
                 </div>
                 ${sessionDeltaHtml}
@@ -2679,6 +2682,30 @@
             return `<option value="" ${selectedId ? '' : 'selected'}>None</option>` + ordered
                 .map(t => `<option value="${t.id}" ${t.id === selectedId ? 'selected' : ''}>${this.esc(t.name)}${t.ended_at ? ' (finished)' : ''}</option>`)
                 .join('');
+        },
+
+        // Inline editor for the session start time (admin or creator; the
+        // server enforces it).
+        startStartedEdit(sessionId) {
+            const s = this.currentSession;
+            if (!s || s.id !== sessionId) return;
+            const value = s.started_at.slice(0, 16).replace(' ', 'T');
+            document.getElementById('session-started').innerHTML = `📅 Started:
+                <input type="datetime-local" id="session-started-input" value="${esc(value)}" style="width: auto;">
+                <button type="button" class="primary" onclick="app.saveStartedAt(${sessionId})">Save</button>
+                <button type="button" class="secondary" onclick="app.showSessionDetail(${sessionId})">Cancel</button>`;
+        },
+
+        async saveStartedAt(sessionId) {
+            const v = document.getElementById('session-started-input').value;
+            if (!v) return;
+            const startedAt = v.replace('T', ' ') + (v.length === 16 ? ':00' : '');
+            try {
+                await api(`/sessions/${sessionId}/started_at`, jsonOpts('PUT', { started_at: startedAt }));
+                await Promise.all([this.showSessionDetail(sessionId), this.refreshAll()]);
+            } catch (err) {
+                this.showError('session-overview-error', err.message);
+            }
         },
 
         async deleteSession(sessionId) {

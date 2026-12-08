@@ -17,6 +17,10 @@ All notable changes to tftimer are recorded here. The format follows
   `POST /players/{id}/merge`, plus an Admin box in the player details. A merge
   moves all matches, sessions and key links, then recalculates Elo; players
   who played in the same match can't be merged.
+- A session's start time can be changed after the fact (the ✏️ next to
+  "Started" in the session overview, or `PUT /sessions/{id}/started_at`), by
+  an admin or whoever created the session. It decides which season the session
+  counts towards; global Elo doesn't change.
 
 ## [1.0.0] - 2026-12-07
 

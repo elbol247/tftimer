@@ -14,7 +14,7 @@ use super::*;
         crate::competition_handlers::update_competition,
         crate::competition_handlers::delete_competition,
         crate::competition_handlers::set_session_tournament,
-        set_session_lineup, version,
+        set_session_lineup, set_session_started_at, version,
         auth_me, list_keys, create_key, reissue_key, revoke_key, review_recent, review_mark,
     ),
     components(schemas(
@@ -29,7 +29,7 @@ use super::*;
         crate::competition_handlers::CreateCompetition,
         crate::competition_handlers::UpdateCompetition,
         crate::competition_handlers::SetSessionTournament,
-        LineupView, SetLineup, VersionInfo,
+        LineupView, SetLineup, SetStartedAt, VersionInfo,
         crate::auth::AuthUser, crate::auth::ApiKeyRow, crate::auth::Role, EnteredBy,
         CreateKey, CreateKeyResponse, ReissueKeyResponse, RevokeKeyResponse,
         MarkReviewed, MarkReviewedResponse, crate::review::RecentEntry,
