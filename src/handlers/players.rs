@@ -15,6 +15,99 @@ pub async fn list_players() -> Result<HttpResponse, ApiError> {
 }
 
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RenamePlayer {
+    /// New name (1-50 characters, trimmed).
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MergePlayer {
+    /// Id of the player that remains; the player in the path is merged into it.
+    pub into: i64,
+}
+
+#[utoipa::path(
+    patch,
+    path = "/players/{id}",
+    security(("api_key" = [])),
+    params(("id" = i64, Path, description = "Player id")),
+    request_body = RenamePlayer,
+    responses(
+        (status = 200, description = "Renamed", body = Player),
+        (status = 400, description = "Invalid name, or another player already has it (merge instead)", body = ErrorResponse),
+        (status = 401, description = "Missing or invalid API key", body = ErrorResponse),
+        (status = 403, description = "Admin key required", body = ErrorResponse),
+        (status = 404, description = "Player not found", body = ErrorResponse),
+    )
+)]
+/// Admin only. Rename a player; stats and Elo follow the player id, so
+/// nothing else changes.
+pub async fn rename_player(
+    user: AuthUser,
+    path: web::Path<i64>,
+    data: web::Json<RenamePlayer>,
+) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
+    let id = path.into_inner();
+    validate_player_name(&data.name)?;
+    let conn = connect()?;
+    match models::rename_player(&conn, id, &data.name).ctx("Failed to rename player")? {
+        models::RenamePlayer::Renamed(p) => Ok(HttpResponse::Ok().json(p)),
+        models::RenamePlayer::NotFound => Err(ApiError::NotFound(format!("Player #{id} not found."))),
+        models::RenamePlayer::NameTaken(other) => Err(ApiError::BadRequest(format!(
+            "Player '{}' (#{}) already exists. To combine the two, merge them instead.",
+            other.name, other.id
+        ))),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/players/{id}/merge",
+    security(("api_key" = [])),
+    params(("id" = i64, Path, description = "Player to merge away (deleted afterwards)")),
+    request_body = MergePlayer,
+    responses(
+        (status = 200, description = "Merged; returns the remaining player", body = Player),
+        (status = 400, description = "Same player, or both played in the same match", body = ErrorResponse),
+        (status = 401, description = "Missing or invalid API key", body = ErrorResponse),
+        (status = 403, description = "Admin key required", body = ErrorResponse),
+        (status = 404, description = "Player not found", body = ErrorResponse),
+    )
+)]
+/// Admin only. Move all of a player's matches, sessions and key links onto
+/// another player, delete the first one and recalculate Elo, in one
+/// transaction. Typical use: a typo created a second player.
+pub async fn merge_player(
+    user: AuthUser,
+    path: web::Path<i64>,
+    data: web::Json<MergePlayer>,
+) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
+    let from = path.into_inner();
+    let into = data.into;
+    let mut conn = connect()?;
+    // merge_players checks everything before its first write, so a refusal
+    // leaves the data untouched (the re-rate then reproduces the same ratings).
+    let outcome = super::matches::write_and_rerate(&mut conn, |tx| models::merge_players(tx, from, into))
+        .ctx("Failed to merge players")?;
+    match outcome {
+        Ok(p) => Ok(HttpResponse::Ok().json(p)),
+        Err(models::MergeRefused::SamePlayer) => {
+            Err(ApiError::BadRequest("Cannot merge a player into itself.".into()))
+        }
+        Err(models::MergeRefused::NotFound(id)) => Err(ApiError::NotFound(format!("Player #{id} not found."))),
+        Err(models::MergeRefused::PlayedTogether(ids)) => {
+            let list = ids.iter().map(|i| format!("#{i}")).collect::<Vec<_>>().join(", ");
+            Err(ApiError::BadRequest(format!(
+                "These players played in the same match ({list}), so they can't be the same person. Fix those matches first."
+            )))
+        }
+    }
+}
+
+
 // ---------------------------------------------------------------------------
 // Player details endpoint
 // ---------------------------------------------------------------------------
@@ -241,3 +334,93 @@ fn player_match_history(conn: &Connection, player_id: i64) -> rusqlite::Result<V
     Ok(out)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use crate::models::{self, MergeRefused, RenamePlayer};
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn id_of(conn: &rusqlite::Connection, name: &str) -> i64 {
+        models::find_player_by_name(conn, name).unwrap().unwrap().id
+    }
+
+    #[test]
+    fn rename_allows_case_change_and_refuses_clash() {
+        let (path, mut conn) = crate::db::open_temp("rename_player");
+        models::insert_session(&mut conn, "2026-12-01 18:00:00", None, &s(&["Jhon"]), &s(&["Ann"]), None).unwrap();
+        let jhon = id_of(&conn, "Jhon");
+        let ann = id_of(&conn, "Ann");
+        assert!(matches!(models::rename_player(&conn, jhon, " John ").unwrap(), RenamePlayer::Renamed(p) if p.name == "John"));
+        assert!(matches!(models::rename_player(&conn, jhon, "JOHN").unwrap(), RenamePlayer::Renamed(_)));
+        assert!(matches!(models::rename_player(&conn, jhon, "ann").unwrap(), RenamePlayer::NameTaken(p) if p.id == ann));
+        assert_eq!(models::rename_player(&conn, 999, "X").unwrap(), RenamePlayer::NotFound);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn merge_moves_everything_and_rerates() {
+        let (path, mut conn) = crate::db::open_temp("merge_player");
+        // Session 1: the typo "Jhon" plays; session 2: the real "John" plays.
+        let s1 = models::insert_session(&mut conn, "2026-12-01 18:00:00", None, &s(&["Jhon"]), &s(&["Ann"]), None).unwrap();
+        let s2 = models::insert_session(&mut conn, "2026-12-02 18:00:00", None, &s(&["John"]), &s(&["Ann"]), None).unwrap();
+        let tx = conn.transaction().unwrap();
+        models::insert_match(&tx, s1, &[], &[], Some(10), Some(2), Some(1)).unwrap();
+        models::insert_match(&tx, s2, &[], &[], Some(10), Some(4), Some(1)).unwrap();
+        crate::elo::recalculate_in(&tx).unwrap();
+        tx.commit().unwrap();
+        let (jhon, john) = (id_of(&conn, "Jhon"), id_of(&conn, "John"));
+        let key = crate::auth::create_key(&conn, "k", crate::auth::Role::User, Some(jhon)).unwrap().0;
+
+        let tx = conn.transaction().unwrap();
+        let merged = models::merge_players(&tx, jhon, john).unwrap().unwrap();
+        crate::elo::recalculate_in(&tx).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(merged.name, "John");
+
+        assert!(models::get_player(&conn, jhon).unwrap().is_none());
+        let count = |sql: &str, id: i64| -> i64 { conn.query_row(sql, [id], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM match_players WHERE player_id = ?1", john), 2);
+        assert_eq!(count("SELECT COUNT(*) FROM match_ratings WHERE player_id = ?1", john), 2);
+        assert_eq!(count("SELECT COUNT(*) FROM session_players WHERE player_id = ?1", john), 2);
+        assert_eq!(count("SELECT COUNT(*) FROM session_lineup WHERE player_id = ?1", john), 2);
+        assert_eq!(count("SELECT COUNT(*) FROM api_keys WHERE player_id = ?1", john), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM api_keys WHERE id = ?1 AND player_id IS NOT NULL", key.id), 1);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn merge_refuses_players_from_the_same_match() {
+        let (path, mut conn) = crate::db::open_temp("merge_refused");
+        let sid = models::insert_session(&mut conn, "2026-12-01 18:00:00", None, &s(&["A", "B"]), &s(&["C"]), None).unwrap();
+        let tx = conn.transaction().unwrap();
+        let mid = models::insert_match(&tx, sid, &[], &[], Some(10), Some(2), Some(1)).unwrap();
+        tx.commit().unwrap();
+        let (a, b) = (id_of(&conn, "A"), id_of(&conn, "B"));
+        assert_eq!(models::merge_players(&conn, a, b).unwrap(), Err(MergeRefused::PlayedTogether(vec![mid])));
+        assert_eq!(models::merge_players(&conn, a, a).unwrap(), Err(MergeRefused::SamePlayer));
+        assert_eq!(models::merge_players(&conn, a, 999).unwrap(), Err(MergeRefused::NotFound(999)));
+        assert!(models::get_player(&conn, a).unwrap().is_some());
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn merge_where_both_in_one_session_roster_keeps_target_place() {
+        let (path, mut conn) = crate::db::open_temp("merge_roster");
+        // Both in the roster, never in a match together.
+        let sid = models::insert_session(&mut conn, "2026-12-01 18:00:00", None, &s(&["A", "X"]), &s(&["B"]), None).unwrap();
+        let (a, b) = (id_of(&conn, "A"), id_of(&conn, "B"));
+        assert!(models::merge_players(&conn, a, b).unwrap().is_ok());
+        let teams: Vec<i64> = conn
+            .prepare("SELECT team FROM session_players WHERE session_id = ?1 AND player_id = ?2").unwrap()
+            .query_map([sid, b], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(teams, vec![2]);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+}

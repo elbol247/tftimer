@@ -3,7 +3,7 @@ use rusqlite::{params, types::Value, Result};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Player {
     pub id: i64,
     pub name: String,
@@ -100,6 +100,97 @@ pub fn find_player_by_name(conn: &rusqlite::Connection, name: &str) -> Result<Op
         }
     }
     Ok(None)
+}
+
+pub fn get_player(conn: &rusqlite::Connection, id: i64) -> Result<Option<Player>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row("SELECT id, name FROM players WHERE id = ?1", [id], |r| {
+        Ok(Player { id: r.get(0)?, name: r.get(1)? })
+    })
+    .optional()
+}
+
+/// Outcome of [`rename_player`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum RenamePlayer {
+    Renamed(Player),
+    NotFound,
+    /// Another player already has this name (case-insensitive).
+    NameTaken(Player),
+}
+
+/// Rename a player. The name is trimmed; a change of case only (or of the
+/// same player's own name) is allowed, a clash with another player is not.
+pub fn rename_player(conn: &rusqlite::Connection, id: i64, name: &str) -> Result<RenamePlayer> {
+    if get_player(conn, id)?.is_none() {
+        return Ok(RenamePlayer::NotFound);
+    }
+    if let Some(other) = find_player_by_name(conn, name)?
+        && other.id != id
+    {
+        return Ok(RenamePlayer::NameTaken(other));
+    }
+    let name = name.trim();
+    conn.execute("UPDATE players SET name = ?1 WHERE id = ?2", params![name, id])?;
+    Ok(RenamePlayer::Renamed(Player { id, name: name.to_string() }))
+}
+
+/// Why [`merge_players`] refused.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MergeRefused {
+    SamePlayer,
+    NotFound(i64),
+    /// Both players played in these matches, so one would be on the
+    /// match twice (or on both sides).
+    PlayedTogether(Vec<i64>),
+}
+
+/// Merge player `from` into player `into`: every match, session roster and
+/// lineup entry and API key link of `from` moves to `into`, then `from` is
+/// deleted. Opens no transaction and does not re-rate: run it inside
+/// `write_and_rerate`. Refuses when both played in the same match.
+pub fn merge_players(
+    conn: &rusqlite::Connection,
+    from: i64,
+    into: i64,
+) -> Result<std::result::Result<Player, MergeRefused>> {
+    if from == into {
+        return Ok(Err(MergeRefused::SamePlayer));
+    }
+    if get_player(conn, from)?.is_none() {
+        return Ok(Err(MergeRefused::NotFound(from)));
+    }
+    let Some(target) = get_player(conn, into)? else {
+        return Ok(Err(MergeRefused::NotFound(into)));
+    };
+    let shared: Vec<i64> = conn
+        .prepare(
+            "SELECT a.match_id FROM match_players a
+             JOIN match_players b ON b.match_id = a.match_id
+             WHERE a.player_id = ?1 AND b.player_id = ?2 ORDER BY a.match_id",
+        )?
+        .query_map(params![from, into], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    if !shared.is_empty() {
+        return Ok(Err(MergeRefused::PlayedTogether(shared)));
+    }
+    // Ratings are rebuilt by the caller's re-rate.
+    conn.execute("DELETE FROM match_ratings WHERE player_id = ?1", [from])?;
+    conn.execute("UPDATE match_players SET player_id = ?2 WHERE player_id = ?1", params![from, into])?;
+    // Where both are in a session's roster or lineup, `into` keeps its place.
+    for table in ["session_players", "session_lineup"] {
+        conn.execute(
+            &format!(
+                "DELETE FROM {table} WHERE player_id = ?1 AND session_id IN
+                 (SELECT session_id FROM {table} WHERE player_id = ?2)"
+            ),
+            params![from, into],
+        )?;
+        conn.execute(&format!("UPDATE {table} SET player_id = ?2 WHERE player_id = ?1"), params![from, into])?;
+    }
+    conn.execute("UPDATE api_keys SET player_id = ?2 WHERE player_id = ?1", params![from, into])?;
+    conn.execute("DELETE FROM players WHERE id = ?1", [from])?;
+    Ok(Ok(target))
 }
 
 pub fn list_players(conn: &rusqlite::Connection) -> Result<Vec<Player>> {

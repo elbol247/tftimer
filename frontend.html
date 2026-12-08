@@ -614,6 +614,9 @@
             <!-- Content will be injected here -->
         </div>
         
+        <!-- Admin: rename / merge (filled by renderPlayerDetail) -->
+        <div id="player-admin" class="admin-only" style="margin-bottom: 20px;"></div>
+
         <!-- Match History -->
         <h3 style="margin-bottom: 15px;">Match History</h3>
         <div id="player-match-list" class="match-list"></div>
@@ -1442,6 +1445,7 @@
             `;
             
             document.getElementById('player-stats-summary').innerHTML = statsSummary;
+            document.getElementById('player-admin').innerHTML = this.renderPlayerAdmin(data.player);
             
             // Render match history
             let matchesHtml = '';
@@ -1458,6 +1462,64 @@
             document.getElementById('player-match-list').innerHTML = matchesHtml;
         },
         
+        // Admin-only rename / merge box in the player modal.
+        renderPlayerAdmin(player) {
+            const others = (this.players || []).filter(p => p.id !== player.id)
+                .slice().sort((a, b) => a.name.localeCompare(b.name));
+            return `
+                <div style="padding: 15px; border: 1px solid #e0e0e0; border-radius: 6px;">
+                    <strong>Admin</strong>
+                    <form class="form-row" style="align-items: center; margin-top: 10px;" onsubmit="app.renamePlayer(event, ${player.id})">
+                        <label for="player-rename-input" style="margin: 0 8px 0 0;">Rename to</label>
+                        <input type="text" id="player-rename-input" value="${esc(player.name)}" maxlength="50" style="max-width: 200px;">
+                        <button type="submit" class="secondary">Rename</button>
+                    </form>
+                    <form class="form-row" style="align-items: center; margin-top: 10px;" onsubmit="app.mergePlayer(event, ${player.id})">
+                        <label for="player-merge-select" style="margin: 0 8px 0 0;">Merge into</label>
+                        <select id="player-merge-select" style="max-width: 200px;">
+                            <option value="">Choose player…</option>
+                            ${others.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}
+                        </select>
+                        <button type="submit" class="danger">Merge</button>
+                    </form>
+                    <div style="font-size: 12px; color: #888; margin-top: 6px;">
+                        Merge moves all of ${esc(player.name)}'s matches and sessions to the chosen player, deletes ${esc(player.name)} and recalculates Elo.
+                    </div>
+                </div>`;
+        },
+
+        async renamePlayer(e, playerId) {
+            e.preventDefault();
+            const name = document.getElementById('player-rename-input').value.trim();
+            if (!name) return;
+            this.clearMessage('player-error');
+            try {
+                await api(`/players/${playerId}`, jsonOpts('PATCH', { name }));
+                await this.refreshAll();
+                await this.showPlayerDetail(playerId);
+            } catch (err) {
+                this.showError('player-error', err.message);
+            }
+        },
+
+        async mergePlayer(e, playerId) {
+            e.preventDefault();
+            const into = parseInt(document.getElementById('player-merge-select').value);
+            if (!into) return;
+            const from = (this.players || []).find(p => p.id === playerId);
+            const target = (this.players || []).find(p => p.id === into);
+            if (!confirm(`Merge "${from ? from.name : playerId}" into "${target ? target.name : into}"? `
+                + `All matches and sessions move over, "${from ? from.name : playerId}" is deleted and Elo is recalculated. This cannot be undone.`)) return;
+            this.clearMessage('player-error');
+            try {
+                await api(`/players/${playerId}/merge`, jsonOpts('POST', { into }));
+                await this.refreshAll();
+                await this.showPlayerDetail(into);
+            } catch (err) {
+                this.showError('player-error', err.message);
+            }
+        },
+
         renderPlayerMatch(m) {
             const date = new Date(m.date + 'T00:00:00').toLocaleDateString();
             const teamColor = m.team === 1 ? '#1976d2' : '#d32f2f';

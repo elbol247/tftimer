@@ -12,6 +12,11 @@ All notable changes to tftimer are recorded here. The format follows
   before anything was played): `DELETE /sessions/{id}`, and a "Delete session"
   button in the session's Overview tab. Sessions with matches are refused, so
   Elo and stats are never affected.
+- Admins can rename a player, or merge two players into one (for example, a
+  typo that created a second player): `PATCH /players/{id}` and
+  `POST /players/{id}/merge`, plus an Admin box in the player details. A merge
+  moves all matches, sessions and key links, then recalculates Elo; players
+  who played in the same match can't be merged.
 
 ## [1.0.0] - 2026-12-07
 
