@@ -437,14 +437,44 @@ pub fn get_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Optio
     Ok(Some(Session { id, started_at, duration_s, team1, team2, lineup_team1, lineup_team2, match_count, tournament_id, tournament_name }))
 }
 
+#[cfg(test)]
 pub fn list_sessions(conn: &rusqlite::Connection) -> Result<Vec<Session>> {
-    let mut stmt = conn.prepare(
+    Ok(list_sessions_page(conn, &SessionFilter::default())?.0)
+}
+
+/// Which sessions [`list_sessions_page`] returns.
+#[derive(Debug, Default, Clone)]
+pub struct SessionFilter {
+    /// Only sessions this player took part in (roster, lineup or a match).
+    pub player_id: Option<i64>,
+    /// Page size; `None` = all.
+    pub limit: Option<i64>,
+    pub offset: i64,
+}
+
+/// Sessions newest first, filtered and paged, plus the total number that
+/// match the filter (ignoring limit/offset).
+pub fn list_sessions_page(conn: &rusqlite::Connection, f: &SessionFilter) -> Result<(Vec<Session>, i64)> {
+    let filter = if f.player_id.is_some() {
+        "WHERE s.id IN (
+             SELECT session_id FROM session_players WHERE player_id = ?1
+             UNION SELECT session_id FROM session_lineup WHERE player_id = ?1
+             UNION SELECT m.session_id FROM matches m JOIN match_players mp ON mp.match_id = m.id
+                   WHERE mp.player_id = ?1)"
+    } else {
+        "WHERE ?1 IS NULL"
+    };
+    let total: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM sessions s {filter}"), [f.player_id], |r| r.get(0))?;
+    let mut stmt = conn.prepare(&format!(
         "SELECT s.id, s.started_at, s.duration_s, s.tournament_id, c.name,
                 (SELECT COUNT(*) FROM matches m WHERE m.session_id = s.id)
          FROM sessions s LEFT JOIN competitions c ON c.id = s.tournament_id
-         ORDER BY s.id DESC",
-    )?;
-    let metas = stmt.query_map([], |row| {
+         {filter}
+         ORDER BY s.id DESC
+         LIMIT ?2 OFFSET ?3"
+    ))?;
+    // SQLite: a negative LIMIT means no limit.
+    let metas = stmt.query_map(params![f.player_id, f.limit.unwrap_or(-1), f.offset], |row| {
         let dur: Option<i64> = row.get(2).ok().flatten();
         Ok((
             row.get::<_, i64>(0)?,
@@ -462,7 +492,7 @@ pub fn list_sessions(conn: &rusqlite::Connection) -> Result<Vec<Session>> {
         let (lineup_team1, lineup_team2) = crate::lineup::get_lineup(conn, id).unwrap_or_default();
         out.push(Session { id, started_at, duration_s, team1, team2, lineup_team1, lineup_team2, match_count, tournament_id, tournament_name });
     }
-    Ok(out)
+    Ok((out, total))
 }
 
 pub fn get_matches_for_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Vec<Match>> {

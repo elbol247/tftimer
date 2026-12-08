@@ -272,18 +272,38 @@ pub async fn delete_session(
     }
 }
 
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct ListSessionsQuery {
+    /// Page size (1-500). Omit for all sessions.
+    pub limit: Option<i64>,
+    /// Sessions to skip (newest first). Default 0.
+    pub offset: Option<i64>,
+    /// Only sessions this player took part in.
+    pub player_id: Option<i64>,
+}
+
 #[utoipa::path(
     get,
     path = "/sessions",
+    params(ListSessionsQuery),
     responses(
-        (status = 200, description = "List of sessions", body = [SessionView]),
+        (status = 200, description = "Sessions, newest first. The `X-Total-Count` header holds the number matching the filter, ignoring limit/offset.", body = [SessionView]),
+        (status = 400, description = "Bad limit or offset", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-pub async fn list_sessions() -> Result<HttpResponse, ApiError> {
+pub async fn list_sessions(query: web::Query<ListSessionsQuery>) -> Result<HttpResponse, ApiError> {
+    let q = query.into_inner();
+    if q.limit.is_some_and(|l| !(1..=500).contains(&l)) {
+        return Err(ApiError::BadRequest("limit must be between 1 and 500.".into()));
+    }
+    if q.offset.is_some_and(|o| o < 0) {
+        return Err(ApiError::BadRequest("offset cannot be negative.".into()));
+    }
+    let filter = crate::models::SessionFilter { player_id: q.player_id, limit: q.limit, offset: q.offset.unwrap_or(0) };
     let conn = connect()?;
-    let sessions = models_list_sessions(&conn).ctx("Failed to list sessions")?;
-    Ok(HttpResponse::Ok().json(
+    let (sessions, total) = crate::models::list_sessions_page(&conn, &filter).ctx("Failed to list sessions")?;
+    Ok(HttpResponse::Ok().insert_header(("X-Total-Count", total.to_string())).json(
         sessions
             .iter()
             .map(session_view)
@@ -520,6 +540,26 @@ mod tests {
         assert_eq!(crate::models::get_session(&conn, sid).unwrap().unwrap().started_at, "2026-11-29 00:00:00");
         drop(conn);
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn list_sessions_page_filters_and_pages() {
+        use crate::models::{list_sessions_page, SessionFilter};
+        let (path, mut conn) = crate::db::open_temp("list_sessions_page");
+        for (i, (t1, t2)) in [(["A"], ["B"]), (["C"], ["D"]), (["A"], ["C"]), (["B"], ["D"])].iter().enumerate() {
+            insert_session(&mut conn, &format!("2026-12-0{} 18:00:00", i + 1), None, &s(t1), &s(t2), None).unwrap();
+        }
+        let ids = |f: SessionFilter| {
+            let (v, total) = list_sessions_page(&conn, &f).unwrap();
+            (v.iter().map(|x| x.id).collect::<Vec<_>>(), total)
+        };
+        assert_eq!(ids(SessionFilter::default()), (vec![4, 3, 2, 1], 4));
+        assert_eq!(ids(SessionFilter { limit: Some(2), offset: 1, ..Default::default() }), (vec![3, 2], 4));
+        let a = crate::models::find_player_by_name(&conn, "A").unwrap().unwrap().id;
+        assert_eq!(ids(SessionFilter { player_id: Some(a), ..Default::default() }), (vec![3, 1], 2));
+        assert_eq!(ids(SessionFilter { player_id: Some(a), limit: Some(1), offset: 0 }), (vec![3], 2));
+        drop(conn);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

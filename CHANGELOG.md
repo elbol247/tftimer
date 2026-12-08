@@ -26,6 +26,13 @@ All notable changes to tftimer are recorded here. The format follows
   match, with a hover readout of the match, result and Elo change.
 - Head-to-head in the player details: the record with (same team) and against
   (opposite team) every other player. API: `GET /players/{id}/head-to-head`.
+- The Sessions list shows 20 sessions at a time with a "Load more" button, and
+  can be filtered by player. API: `GET /sessions` accepts `limit`, `offset`
+  and `player_id`, and returns the total in the `X-Total-Count` header.
+
+### Changed
+- `GET /sessions` without parameters still returns every session, but the UI
+  no longer loads them all at once.
 
 ## [1.0.0] - 2026-12-07
 

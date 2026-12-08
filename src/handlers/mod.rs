@@ -422,9 +422,6 @@ fn match_view(m: &Match, team1_win_prob: Option<f64>) -> MatchView {
 // Handlers
 // ---------------------------------------------------------------------------
 // Thin re-exports so we don't clash with the `models` module paths above.
-fn models_list_sessions(c: &Connection) -> rusqlite::Result<Vec<Session>> {
-    crate::models::list_sessions(c)
-}
 fn get_session_model(c: &Connection, id: i64) -> rusqlite::Result<Option<Session>> {
     crate::models::get_session(c, id)
 }

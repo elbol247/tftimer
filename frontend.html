@@ -362,8 +362,18 @@
     <div id="sessions" class="hidden">
         <div class="card">
             <h2>Sessions</h2>
+            <div class="form-row" style="align-items: center;">
+                <label for="sessions-player-filter" style="margin: 0 8px 0 0;">Player</label>
+                <select id="sessions-player-filter" style="max-width: 220px;" onchange="app.sessionsPage = 1; app.loadSessions()">
+                    <option value="">All players</option>
+                </select>
+                <span id="sessions-count" style="color: #666; font-size: 13px; margin-left: 10px;"></span>
+            </div>
             <div id="sessions-error" class="error hidden"></div>
             <div id="sessions-list" class="session-list"></div>
+            <div style="text-align: center; margin-top: 15px;">
+                <button type="button" id="sessions-more" class="secondary hidden" onclick="app.sessionsPage++; app.loadSessions()">Load more</button>
+            </div>
         </div>
     </div>
 
@@ -642,8 +652,12 @@
     // the body is not JSON). On a non-2xx response throws an Error whose
     // message is the server's `error` field, else the body text, else
     // `HTTP <status>`.
+    // With opts.withTotal, resolves to { data, total } where total is the
+    // X-Total-Count response header (a number, or null when absent).
     async function api(url, opts) {
         opts = Object.assign({}, opts);
+        const withTotal = opts.withTotal;
+        delete opts.withTotal;
         const key = localStorage.getItem(KEY_STORAGE);
         if (key) opts.headers = Object.assign({}, opts.headers, { Authorization: `Bearer ${key}` });
         const res = await fetch(url, opts);
@@ -660,7 +674,12 @@
             const msg = (data && typeof data === 'object' && data.error) || text.trim() || `HTTP ${res.status}`;
             throw new Error(msg);
         }
-        return data !== null ? data : text;
+        const body = data !== null ? data : text;
+        if (withTotal) {
+            const t = res.headers.get('X-Total-Count');
+            return { data: body, total: t === null ? null : Number(t) };
+        }
+        return body;
     }
 
     const pad2 = n => String(n).padStart(2, '0');
@@ -977,18 +996,30 @@
             }
         },
         
+        // Sessions are shown SESSIONS_PAGE at a time; "Load more" grows the
+        // page count, and a reload keeps what is already shown.
+        sessionsPage: 1,
+
         async loadSessions() {
             const current = this.startRequest('sessions');
+            const SESSIONS_PAGE = 20;
+            const playerId = document.getElementById('sessions-player-filter').value;
+            const qs = new URLSearchParams({ limit: String(SESSIONS_PAGE * this.sessionsPage) });
+            if (playerId) qs.set('player_id', playerId);
             try {
-                const sessions = await api('/sessions');
+                const { data: sessions, total } = await api(`/sessions?${qs}`, { withTotal: true });
                 if (!current()) return;
                 this.sessions = sessions;
                 document.getElementById('sessions-error').classList.add('hidden');
 
                 const container = document.getElementById('sessions-list');
                 container.innerHTML = this.sessions.length === 0
-                    ? '<p>No sessions yet. Create one to get started!</p>'
+                    ? (playerId ? '<p>No sessions with this player.</p>' : '<p>No sessions yet. Create one to get started!</p>')
                     : this.sessions.map(s => this.renderSessionCard(s)).join('');
+                const count = total == null ? this.sessions.length : total;
+                document.getElementById('sessions-count').textContent =
+                    `Showing ${this.sessions.length} of ${count} session${count === 1 ? '' : 's'}`;
+                document.getElementById('sessions-more').classList.toggle('hidden', this.sessions.length >= count);
 
                 // Reload players after sessions to keep the list up-to-date
                 // (also when the list is empty, so stale chips go away).
@@ -1012,6 +1043,7 @@
                 }
                 
                 container.innerHTML = this.renderPlayers(players);
+                this.populateSessionsPlayerFilter(this.players);
                 
                 // Populate team player filter dropdown
                 this.populateTeamPlayerFilter(players);
@@ -1022,6 +1054,16 @@
             }
         },
         
+        populateSessionsPlayerFilter(players) {
+            const sel = document.getElementById('sessions-player-filter');
+            const keep = sel.value;
+            sel.innerHTML = '<option value="">All players</option>' + players.slice()
+                .sort((a, b) => a.name.localeCompare(b.name))
+                .map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+            // A merged/deleted player falls back to "All players".
+            sel.value = players.some(p => String(p.id) === keep) ? keep : '';
+        },
+
         populateTeamPlayerFilter(players) {
             const dropdown = document.getElementById('team-player-filter');
             if (!dropdown) return;
