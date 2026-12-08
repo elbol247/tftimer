@@ -7,6 +7,8 @@ All notable changes to tftimer are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-08
+
 ### Added
 - Admins can delete a session (a "Delete session" button in the session's
   Overview tab, or `DELETE /sessions/{id}`), for example one abandoned before
@@ -51,5 +53,6 @@ First stable release.
 Earlier versions (0.1.1 – 0.7.0) predate this changelog; see the
 `release/*` tags and the git history.
 
-[Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.0.0...HEAD
+[Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.1.0...HEAD
+[1.1.0]: https://github.com/elbol247/tftimer/compare/release/1.0.0...release/1.1.0
 [1.0.0]: https://github.com/elbol247/tftimer/releases/tag/release/1.0.0
