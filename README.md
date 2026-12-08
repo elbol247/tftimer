@@ -22,73 +22,54 @@ src/elo.rs         Elo rating computation (global + on-demand competition replay
 src/competitions.rs           Seasons & tournaments: model, membership, Scope
 src/competition_handlers.rs   HTTP handlers for /competitions and session tagging
 frontend.html      Single-page UI (served at /)
-data/stable/       The always-on "stable" instance's DB + frozen frontend
-data/dev/          The development instance's DB (separate from stable)
-run-stable.sh      Start the stable instance (port 8081)
+data/dev/          The development instance's DB
 run-dev.sh         Start the dev instance (port 8082)
+Dockerfile, docker-compose.yml   Production deployment (home server)
+CHANGELOG.md       What changed in each release
 ```
 
-## Two instances, one checkout
-The app is under active development, but a **stable** version must always be
-running. Both instances run from this same source tree, isolated entirely by
-environment variables:
+## Production and dev
+**Production** runs in Docker on a home server (`Dockerfile`,
+`docker-compose.yml`; data in the `tftimer-data` volume), built from a
+`release/{version}` tag. **Dev** runs from this checkout:
 
-| | Stable (always on) | Dev |
-|---|---|---|
-| Script | `./run-stable.sh` | `./run-dev.sh` |
-| Port | 8081 | 8082 |
-| Binary | frozen `target/release/tftimer` | `cargo run` (rebuilds on change) |
-| Database | `data/stable/tftimer.db` | `data/dev/tftimer.db` |
-| Frontend | frozen `data/stable/frontend.html` | root `./frontend.html` (live edits) |
+```bash
+./run-dev.sh             # Git Bash; serves your live frontend.html edits on :8082
+```
+Open <http://127.0.0.1:8082>. It uses its own database, `data/dev/tftimer.db`.
 
 Because the server reads `frontend.html` from disk on **every request** and
 opens the database on **every request**, an instance's "world" is entirely
 determined by the working directory plus the env vars it was launched with.
-Keeping the two instances on separate DB files (and a frozen frontend copy for
-stable) means development can never disturb the running stable server.
 
-### Start the stable instance
-```bash
-./run-stable.sh          # Git Bash; logs to data/stable/server.log
-```
-Or directly:
-```bash
-TFTIMER_PORT=8081 \
-TFTIMER_DB=data/stable/tftimer.db \
-TFTIMER_FRONTEND=data/stable/frontend.html \
-./target/release/tftimer
-```
-Open <http://127.0.0.1:8081>
+(Until v1.0.0 a "stable" instance also ran locally via `run-stable.sh` on port
+8081 with `data/stable/`; that setup is retired.)
 
-### Start the dev instance
-```bash
-./run-dev.sh             # Git Bash; serves your live frontend.html edits on :8082
-```
-Open <http://127.0.0.1:8082>
-
-### Promoting dev → stable
-When the dev build is verified good:
-1. `cargo build --release`            — rebuild the frozen binary
-2. `cp frontend.html data/stable/`    — freeze the new frontend
-3. restart `run-stable.sh`
+### Releasing
+1. Bump the version in `Cargo.toml`, cut the `[Unreleased]` section of
+   `CHANGELOG.md` into the new version, commit `v{version} - <summary>`.
+2. `git tag release/{version}` and `git push origin master release/{version}`.
+3. On the server: `git fetch --tags && git checkout release/{version} &&
+   docker compose up -d --build` (add `--profile tunnel` when using the
+   Cloudflare Tunnel). The container backs up the DB and runs migrations on
+   start.
 
 ## Configuration (environment variables)
 | Variable | Default | Purpose |
 |---|---|---|
 | `TFTIMER_HOST` | `127.0.0.1` | Bind host |
-| `TFTIMER_PORT` | `8082` | Bind port (stable sets 8081 explicitly) |
-| `TFTIMER_DB` | `data/dev/tftimer.db` | SQLite DB path (set per-instance by the scripts) |
-| `TFTIMER_FRONTEND` | `frontend.html` | Frontend HTML path (set for stable to its frozen copy) |
+| `TFTIMER_PORT` | `8082` | Bind port (the Docker image uses 8080) |
+| `TFTIMER_DB` | `data/dev/tftimer.db` | SQLite DB path (Docker: `/data/tftimer.db`) |
+| `TFTIMER_FRONTEND` | `frontend.html` | Frontend HTML path (Docker: `/app/frontend.html`) |
 
 ## Database
-- SQLite file, **gitignored** (`*.db`). The live data is `data/stable/tftimer.db`.
-- The schema self-migrates on open (`src/db.rs`): `init_schema` plus guarded
-  migrations.
-- Startup (`db::migrate`) also writes a timestamped snapshot `data/stable/tftimer.db.bak.*`
-  (auto-backup). **Never** edit the schema or run manual SQL against the stable
-  DB without a backup — see `AGENTS.md` / `.agents/skills/tftimer-db-backup`.
-- With `TFTIMER_DB` unset the server uses `data/dev/tftimer.db`; the live
-  stable data lives in `data/stable/tftimer.db`.
+- SQLite file, **gitignored** (`*.db`). Production data lives in the server's
+  Docker volume; dev uses `data/dev/tftimer.db` (the default when
+  `TFTIMER_DB` is unset).
+- The schema self-migrates at startup (`db::migrate` in `src/db.rs`):
+  `init_schema` plus guarded migrations, after a timestamped snapshot
+  `<db>.bak.<timestamp>` (auto-backup; never pruned automatically).
+  `TFTIMER_DISABLE_BACKUP=1` turns the snapshot off (dev does).
 
 ## API
 JSON API under `/sessions`, `/players`, `/stats`, `/elo/*`, `/competitions`, etc.
@@ -122,7 +103,7 @@ Interactive docs:
 
 ## Build
 ```bash
-cargo build --release     # frozen binary at target/release/tftimer
+cargo build --release     # optimized binary at target/release/tftimer
 cargo build               # debug binary at target/debug/tftimer
 ```
 
@@ -131,4 +112,4 @@ cargo build               # debug binary at target/debug/tftimer
 cargo test
 ```
 > Tests seed throwaway databases in the OS temp dir via `db::open_temp`; they
-> never touch `data/stable`, `data/dev` or a root `tftimer.db`.
+> never touch `data/dev`, `data/stable` or a root `tftimer.db`.

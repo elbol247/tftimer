@@ -10,37 +10,36 @@ single-page `frontend.html` UI plus a JSON API. Persistence is a single local
 SQLite file (rusqlite, bundled). No external services.
 
 ## Stable vs Dev (read this before running anything)
-The app is under active development but a **STABLE** instance must always stay
-running. Both run from this one checkout, separated purely by environment
-variables:
-
-- **STABLE (always on):** `./run-stable.sh` → port **8081**, frozen
-  `target/release/tftimer`, `DB=data/stable/tftimer.db`,
-  `FRONTEND=data/stable/frontend.html` (a FROZEN copy).
-- **DEV:** `./run-dev.sh` → port **8082**, `cargo run`,
+- **STABLE (production):** runs ONLY on the user's home server, in Docker
+  (`Dockerfile` + `docker-compose.yml`, data in the `tftimer-data` volume,
+  optionally behind a Cloudflare Tunnel). It is built on the server from a
+  `release/{version}` tag pulled from GitHub. You have no access to it and
+  never try to reach it: deploying and restarting it is always the user's job.
+  The user's server notes are in the gitignored `DEPLOY.md`.
+- **DEV:** `./run-dev.sh` → port **8082** on this machine, `cargo run`,
   `DB=data/dev/tftimer.db`, `FRONTEND=./frontend.html` (live edits).
-
-NEVER run dev against the stable DB. The two scripts already isolate them via
-`TFTIMER_DB`. Do not point both instances at the same port or the same DB file.
+- **Retired local stable:** until v1.0.0 stable ran on this machine
+  (`./run-stable.sh`, port 8081, `data/stable/`). `data/stable/` is now an
+  archive of that instance (its DB was copied to the server at cut-over). Do
+  not run `run-stable.sh` and do not touch `data/stable/` (see Database rules).
 
 ## Critical invariants / gotchas
 - DB path is **cwd-relative**. The server reads `frontend.html` from disk on
   EVERY request (`src/main.rs`) and opens the SQLite connection on EVERY request
   (`handlers::connect`). An instance's behavior = cwd + the env vars it was
   launched with. Editing `frontend.html` only affects servers that point at it
-  (dev); the stable copy is `data/stable/frontend.html`.
+  (dev); the Docker image bakes in its own copy at build time.
 - `db::migrate` (backup, `init_schema`, migrations, lineup backfill) runs ONCE
   at startup from `main`, before the port is bound; a failure exits non-zero.
   Each request still opens its own connection via `db::open`, which only sets
   `busy_timeout` and `foreign_keys`. Schema changes therefore apply at
   startup, not live — be careful when editing `src/db.rs`.
-- DB is gitignored (`*.db`); live data is `data/stable/tftimer.db`. With
+- DB is gitignored (`*.db`); live data is on the home server. With
   `TFTIMER_DB` unset, the server falls back to `data/dev/tftimer.db`
   (`db::db_path`). A root `tftimer.db`, if present, is a leftover and
   is not used by anything.
-- With `TFTIMER_PORT` unset the server binds **8082** (dev's port), so a bare
-  run can't collide with stable. Stable gets 8081 only because
-  `run-stable.sh` sets it explicitly; keep it that way.
+- With `TFTIMER_PORT` unset the server binds **8082** (dev's port). The
+  Docker image sets 8080 itself (`Dockerfile`); keep the default at 8082.
 - `db::migrate` runs with foreign keys explicitly OFF (`open_for_migration`;
   the bundled SQLite is compiled with `SQLITE_DEFAULT_FOREIGN_KEYS=1`, so
   every new connection starts with them ON — do not remove that pragma); `db::open` turns on
@@ -61,111 +60,52 @@ NEVER run dev against the stable DB. The two scripts already isolate them via
 
 ## Database rules
 - **DEV DB (`data/dev/tftimer.db`):** You can do whatever you want—no backup needed.
-- **STABLE DB (`data/stable/tftimer.db`):** Never read, modify, or touch in any way. The stable instance handles backups automatically via `db::migrate` (one `tftimer.db.bak.<timestamp>` per process start).
-- **Stable backups (`data/stable/*.db.bak.*`):** Leave them alone. They are never pruned automatically, by design; the user cleans them up manually. Do not add automatic pruning or delete them.
+- **Production DB (home server):** out of reach; never try to access it.
+  Schema changes reach it only through `db::migrate` at container start,
+  after its automatic backup, so migrations must be safe to run unattended.
+- **Archived local stable (`data/stable/`, incl. `tftimer.db` and its
+  `*.db.bak.*` backups):** never read, modify or delete anything there; the
+  user cleans it up manually. Do not add automatic pruning of backups anywhere.
 
 ## Pre-Action Checklist
 
-Before running any command, follow this checklist to avoid affecting the stable instance:
-
-### Build/Rebuild Commands
-| Command | Safe? | Notes |
-|---------|-------|-------|
-| `cargo build` | ✅ Yes | Safe to run, creates dev binary |
-| `cargo build --release` | ❌ No | **Requires explicit user permission** |
+| Action | Safe? | Notes |
+|--------|-------|-------|
+| `cargo build`, `cargo build --release` | ✅ Yes | Nothing runs from `target/release` any more |
 | `cargo test` | ✅ Yes | Each test uses its own temp DB (`db::open_temp`); no real DB is touched |
-| `cargo run` | ✅ Yes | Defaults to port 8082 + dev DB; prefer `./run-dev.sh` (also disables backups) |
-
-### Server Operations
-| Action | Safe? | Notes |
-|--------|-------|-------|
-| Start dev server | ✅ Yes | `./run-dev.sh` on port 8082 |
-| Stop dev server | ✅ Yes | You can stop the dev server |
-| Restart dev server | ✅ Yes | Restart dev as needed |
-| **Stop stable server** | ❌ No | **User must do this** |
-| **Restart stable server** | ❌ No | **User must do this** |
-| **Start stable server** | ❌ No | **User must do this** |
-
-### Database Operations
-| Action | Safe? | Notes |
-|--------|-------|-------|
-| Query/modify DEV DB | ✅ Yes | Do whatever you want |
-| **Query STABLE DB** | ❌ No | **Never read stable DB** |
-| **Modify STABLE DB** | ❌ No | **Never modify stable DB** |
-| **Inspect stable DB** | ❌ No | **Never inspect stable DB** |
-
-### File Operations
-| Action | Safe? | Notes |
-|--------|-------|-------|
-| Edit `frontend.html` | ✅ Yes | Root file is dev source of truth |
-| **Edit `data/stable/frontend.html`** | ❌ No | It's a frozen copy |
-| **Modify `data/stable/`** | ❌ No | **Never modify stable data** |
-| **Build to `target/release/`** | ❌ No | **Requires explicit permission** |
-
-## How to Ask for Permission
-
-If you need to perform a restricted action, ask clearly:
-
-```
-> I need to build the release version for this change to take effect.
-> 
-> Should I proceed with `cargo build --release`?
-> 
-> (This will affect the stable instance when it restarts)
-```
-
-## Common Scenarios
-
-### Scenario 1: Code change that needs release build
-**You:** "I've made changes that require a release build. Should I proceed with `cargo build --release`?"
-
-**User:** "Yes, build it."
-
-**You:** Builds the release and informs user when complete.
-
-### Scenario 2: Dev server needs restart
-**You:** "I need to restart the dev server to apply these changes. Is now a good time?"
-
-**User:** "Yes, go ahead."
-
-**You:** Restarts the dev server.
-
-### Scenario 3: Need to inspect what's in stable
-**You:** "I'd like to check what's in the stable DB to understand this issue. Should I inspect `data/stable/tftimer.db`?"
-
-**User:** "No, don't access the stable DB. Let's try... [alternative approach]"
-
-## Important Rules Summary
-
-1. **NEVER stop or restart stable** - User must do this
-2. **NEVER touch the stable DB** - Not even to read it
-3. **NEVER build release without permission** - It will affect the running stable instance
-4. **DEV is yours to play with** - Build, restart, modify dev DB as needed
-5. **When in doubt, ask** - Better to confirm than break stable
+| `cargo run` / `./run-dev.sh` | ✅ Yes | Port 8082 + dev DB; prefer `./run-dev.sh` (also disables backups) |
+| Start / stop / restart dev | ✅ Yes | Stopping the task can leave `target/debug/tftimer.exe` on 8082: kill it by port |
+| Query / modify the dev DB | ✅ Yes | Do whatever you want |
+| Edit root `frontend.html` | ✅ Yes | Single source of truth for the UI |
+| Run `./run-stable.sh`, touch `data/stable/` | ❌ No | Retired archive |
+| Deploy, restart or inspect production | ❌ No | **User only**, on the home server |
+| `git push` (incl. release tags) | ❓ Ask | Push only when the user asks; a pushed tag is what the server deploys |
 
 ## Common tasks
-- Run stable: `./run-stable.sh` (port 8081). **User must do this** - never start/stop stable yourself.
 - Run dev: `./run-dev.sh` (port 8082). You can restart dev as needed.
-- Build frozen binary: `cargo build --release`. **Requires explicit permission** - ask first.
 - Create an admin API key: `tftimer create-admin-key "<name>"` (uses the
   same `TFTIMER_DB`; prints the key once, then exits without starting the server).
 - Tests: `cargo test`. Tests seed throwaway SQLite files in the OS temp dir
   via `db::open_temp`; never point a test at a real DB.
+- Check the Docker build when the `Dockerfile`, dependencies or startup change:
+  `docker build .` (if Docker is available here); the server builds the same way.
 - Regression check for Elo/query changes: run old and new binaries side by
   side on COPIES of the dev DB (other ports, e.g. 8083/8084,
   `TFTIMER_DISABLE_BACKUP=1`) and diff the API responses.
-- Promote dev→stable:
-  1. Increment version in `Cargo.toml` (e.g., `0.1.0` → `0.2.0`), and let
-     `cargo build` update `Cargo.lock` so it goes into the same commit.
-     In `CHANGELOG.md`, rename `[Unreleased]` to `[{version}] - YYYY-MM-DD`,
-     add a fresh empty `[Unreleased]` above it, and update the compare links
-     at the bottom.
-  2. Commit changes once: `git commit -am "v{version} - <summary>"`.
-  3. Tag that commit: `git tag release/{version}` (lightweight tag, like the
+- Release (promote dev → stable):
+  1. Increment version in `Cargo.toml` (e.g. `1.1.0` → `1.2.0`; semver: new
+     features bump minor, fixes bump patch), and let `cargo build` update
+     `Cargo.lock` so it goes into the same commit. In `CHANGELOG.md`, rename
+     `[Unreleased]` to `[{version}] - YYYY-MM-DD`, add a fresh empty
+     `[Unreleased]` above it, and update the compare links at the bottom.
+  2. Commit once: `git commit -am "v{version} - <summary>"`.
+  3. Tag that commit: `git tag release/{version}` (lightweight, like the
      existing ones).
-  4. Ask user to build: `cargo build --release`.
-  5. Ask user to copy frontend: `cp frontend.html data/stable/`.
-  6. Ask user to restart stable instance.
+  4. With the user's OK, push: `git push origin master release/{version}`.
+  5. The user deploys on the home server: `git fetch --tags`,
+     `git checkout release/{version}`, `docker compose up -d --build` (add
+     `--profile tunnel` if they use the tunnel). Point out anything that
+     needs attention on the server, e.g. schema migrations or new env vars.
 
 ## Changelog
 - Every user-visible change (feature, fix, behavior or API change) gets a
@@ -182,19 +122,17 @@ If you need to perform a restricted action, ask clearly:
 - Release tags are `release/{version}`, one per promoted version.
 
 ## Do NOT
-- Bind both instances to 8081, or point both at the same `TFTIMER_DB`.
-- Edit `data/stable/frontend.html` expecting the dev UI to change — it is the frozen stable copy. Edit root `frontend.html`; copy it into `data/stable` on promote.
-- Run schema/migration changes or manual SQL against the STABLE DB.
-- **Stop or restart the stable server** - User must do this.
-- **Build `target/release/tftimer` without explicit permission** - This affects the running stable instance.
-- **Read, modify, or touch `data/stable/tftimer.db` in any way** - The stable DB is off-limits.
-- **Modify `data/stable/` files without explicit permission** - These are frozen copies.
-- Promote to stable without incrementing version and tagging the commit as `release/{version}`.
-- Delete or prune stable backups (`data/stable/*.db.bak.*`).
-- Change the server's default port (8082) to 8081.
+- Try to reach, deploy to, or restart the production instance on the home server.
+- Run `run-stable.sh`, or read, modify or delete anything in `data/stable/`.
+- Point dev at any DB other than `data/dev/tftimer.db` (or a copy of it).
+- Release without incrementing the version, cutting the changelog and
+  tagging the commit `release/{version}`.
+- Add automatic pruning of DB backups.
+- Change the server's default port (8082).
 
 ## Important Rules (TL;DR)
 
-1. **Stable is user territory** - Never stop, restart, or touch stable server/DB
+1. **Production is user territory** - it lives on the home server; never touch it
 2. **Dev is your sandbox** - Build, test, and modify dev as needed
-3. **When in doubt, ASK** - Better to wait for permission than break stable
+3. **Releases reach production only as pushed `release/*` tags** - push only when asked
+4. **When in doubt, ASK**
