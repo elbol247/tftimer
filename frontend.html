@@ -2864,9 +2864,9 @@
         startStartedEdit(sessionId) {
             const s = this.currentSession;
             if (!s || s.id !== sessionId) return;
-            const value = s.started_at.slice(0, 16).replace(' ', 'T');
+            const value = s.started_at.slice(0, 19).replace(' ', 'T');
             document.getElementById('session-started').innerHTML = `📅 Started:
-                <input type="datetime-local" id="session-started-input" value="${esc(value)}" style="width: auto;">
+                <input type="datetime-local" step="1" id="session-started-input" value="${esc(value)}" style="width: auto;">
                 <button type="button" class="primary" onclick="app.saveStartedAt(${sessionId})">Save</button>
                 <button type="button" class="secondary" onclick="app.showSessionDetail(${sessionId})">Cancel</button>`;
         },
