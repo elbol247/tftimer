@@ -7,6 +7,12 @@ All notable changes to tftimer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Admins can delete a session that has no matches (for example, one abandoned
+  before anything was played): `DELETE /sessions/{id}`, and a "Delete session"
+  button in the session's Overview tab. Sessions with matches are refused, so
+  Elo and stats are never affected.
+
 ## [1.0.0] - 2026-12-07
 
 First stable release.
@@ -23,7 +29,7 @@ First stable release.
 - Per-player Elo change for the whole session in the session overview.
 - Dockerfile and docker compose for home-server deployment.
 
-Earlier versions (0.1.1 – 0.7.0) predate this changelog; see the
+Earlier versions (0.1.1 â€“ 0.7.0) predate this changelog; see the
 `release/*` tags and the git history.
 
 [Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.0.0...HEAD

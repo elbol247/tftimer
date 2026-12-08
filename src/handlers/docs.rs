@@ -4,7 +4,7 @@ use super::*;
 #[derive(OpenApi)]
 #[openapi(
     paths(
-        create_session, update_session, list_sessions, get_session,
+        create_session, update_session, delete_session, list_sessions, get_session,
         create_match, list_players, player_stats, global_stats, team_stats_handler,
         get_session_ratings, get_player,
         elo_ratings_handler, elo_match_ratings_handler, elo_predict_handler,

@@ -88,6 +88,7 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
             .route("/sessions", web::get().to(handlers::list_sessions))
             .route("/sessions/{id}", web::get().to(handlers::get_session))
             .route("/sessions/{id}", web::patch().to(handlers::update_session))
+            .route("/sessions/{id}", web::delete().to(handlers::delete_session))
             .route(
                 "/sessions/{id}/matches",
                 web::post().to(handlers::create_match),

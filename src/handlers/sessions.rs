@@ -170,6 +170,37 @@ pub async fn update_session(
 }
 
 #[utoipa::path(
+    delete,
+    path = "/sessions/{id}",
+    security(("api_key" = [])),
+    params(("id" = i64, Path, description = "Session id")),
+    responses(
+        (status = 200, description = "Deleted", body = serde_json::Value),
+        (status = 400, description = "Session has matches (delete them first)", body = ErrorResponse),
+        (status = 401, description = "Missing or invalid API key", body = ErrorResponse),
+        (status = 403, description = "Admin key required", body = ErrorResponse),
+        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+/// Admin only. Deletes a session that has no matches (e.g. one abandoned
+/// before anything was played); a session with matches is refused, so Elo
+/// is never affected.
+pub async fn delete_session(user: AuthUser, path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
+    let id = path.into_inner();
+    let mut conn = connect()?;
+    match crate::models::delete_empty_session(&mut conn, id).ctx("Failed to delete session")? {
+        crate::models::DeleteSession::Deleted => Ok(HttpResponse::Ok().json(serde_json::json!({ "success": true }))),
+        crate::models::DeleteSession::NotFound => Err(ApiError::NotFound(format!("Session #{id} does not exist."))),
+        crate::models::DeleteSession::HasMatches(n) => Err(ApiError::BadRequest(format!(
+            "Session #{id} has {n} match{} recorded. Delete the matches first.",
+            if n == 1 { "" } else { "es" }
+        ))),
+    }
+}
+
+#[utoipa::path(
     get,
     path = "/sessions",
     responses(
@@ -311,6 +342,62 @@ mod tests {
         let resp = create_session(user, web::Json(body)).await.respond_to(&req);
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn delete_empty_session_removes_session_roster_and_lineup() {
+        use crate::models::{delete_empty_session, DeleteSession};
+        let (path, mut conn) = crate::db::open_temp("delete_empty_session");
+        let sid = insert_session(&mut conn, "2026-12-01 18:00:00", None, &s(&["A", "B"]), &s(&["C", "D"]), None).unwrap();
+        assert_eq!(delete_empty_session(&mut conn, sid).unwrap(), DeleteSession::Deleted);
+        assert!(!crate::db::session_exists(&conn, sid).unwrap());
+        for table in ["session_players", "session_lineup"] {
+            let n: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table} WHERE session_id = ?1"), [sid], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{table} rows left behind");
+        }
+        // Players themselves are kept.
+        let players: i64 = conn.query_row("SELECT COUNT(*) FROM players", [], |r| r.get(0)).unwrap();
+        assert_eq!(players, 4);
+        assert_eq!(delete_empty_session(&mut conn, sid).unwrap(), DeleteSession::NotFound);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn delete_session_with_matches_is_refused() {
+        use crate::models::{delete_empty_session, insert_match, DeleteSession};
+        let (path, mut conn) = crate::db::open_temp("delete_session_with_matches");
+        let sid = insert_session(&mut conn, "2026-12-01 18:00:00", None, &s(&["A"]), &s(&["B"]), None).unwrap();
+        let tx = conn.transaction().unwrap();
+        insert_match(&tx, sid, &[], &[], Some(10), Some(3), Some(1)).unwrap();
+        crate::elo::recalculate_in(&tx).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(delete_empty_session(&mut conn, sid).unwrap(), DeleteSession::HasMatches(1));
+        assert!(crate::db::session_exists(&conn, sid).unwrap());
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn delete_session_requires_admin() {
+        let (_guard, tmp) = crate::db::test_env_db("delete_session_admin");
+        let sid = {
+            let mut conn = crate::db::open(tmp.to_str().unwrap()).unwrap();
+            insert_session(&mut conn, "2026-12-01 18:00:00", None, &s(&["A"]), &s(&["B"]), None).unwrap()
+        };
+        let req = actix_web::test::TestRequest::default().to_http_request();
+        let user = AuthUser { id: 1, name: "u".into(), role: crate::auth::Role::User };
+        let resp = delete_session(user, web::Path::from(sid)).await.respond_to(&req);
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        let admin = AuthUser { id: 2, name: "a".into(), role: crate::auth::Role::Admin };
+        let resp = delete_session(admin.clone(), web::Path::from(sid)).await.respond_to(&req);
+        assert_eq!(resp.status(), StatusCode::OK);
+        let resp = delete_session(admin, web::Path::from(sid)).await.respond_to(&req);
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]

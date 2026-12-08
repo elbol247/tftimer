@@ -262,6 +262,42 @@ pub fn set_session_creator(conn: &rusqlite::Connection, session_id: i64, key_id:
     Ok(())
 }
 
+/// Outcome of [`delete_empty_session`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum DeleteSession {
+    Deleted,
+    NotFound,
+    /// The session has this many matches; it was left untouched.
+    HasMatches(i64),
+}
+
+/// Delete a session that has no matches, with its roster and lineup, in one
+/// transaction. Sessions with matches are refused so Elo is never affected.
+pub fn delete_empty_session(conn: &mut rusqlite::Connection, session_id: i64) -> Result<DeleteSession> {
+    use rusqlite::OptionalExtension;
+    let tx = conn.transaction()?;
+    let matches: Option<i64> = tx
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM matches WHERE session_id = s.id) FROM sessions s WHERE s.id = ?1",
+            [session_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let outcome = match matches {
+        None => DeleteSession::NotFound,
+        Some(n) if n > 0 => DeleteSession::HasMatches(n),
+        Some(_) => {
+            // Explicit deletes rather than relying on ON DELETE CASCADE.
+            tx.execute("DELETE FROM session_lineup WHERE session_id = ?1", [session_id])?;
+            tx.execute("DELETE FROM session_players WHERE session_id = ?1", [session_id])?;
+            tx.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
+            DeleteSession::Deleted
+        }
+    };
+    tx.commit()?;
+    Ok(outcome)
+}
+
 pub fn get_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Option<Session>> {
     let meta = conn
         .query_row(
