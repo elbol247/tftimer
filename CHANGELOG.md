@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to tftimer are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/). Each release is tagged
+`release/{version}`.
+
+## [Unreleased]
+
+## [1.0.0] - 2026-12-07
+
+First stable release.
+
+### Added
+- Per-user API keys (admin and user roles); all writes require
+  `Authorization: Bearer <key>`. Keys are stored hashed; the first admin key
+  comes from `tftimer create-admin-key "<name>"`.
+- Ownership checks: users can edit or delete only the matches they entered;
+  admins can change anything. Matches and sessions record who entered them.
+- Admin tab: key management (create, reissue, revoke) and a review list of
+  recent entries.
+- Sign-in with an API key in the UI; controls follow the signed-in role.
+- Per-player Elo change for the whole session in the session overview.
+- Dockerfile and docker compose for home-server deployment.
+
+Earlier versions (0.1.1 – 0.7.0) predate this changelog; see the
+`release/*` tags and the git history.
+
+[Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.0.0...HEAD
+[1.0.0]: https://github.com/elbol247/tftimer/releases/tag/release/1.0.0

@@ -157,12 +157,21 @@ If you need to perform a restricted action, ask clearly:
 - Promote dev→stable:
   1. Increment version in `Cargo.toml` (e.g., `0.1.0` → `0.2.0`), and let
      `cargo build` update `Cargo.lock` so it goes into the same commit.
+     In `CHANGELOG.md`, rename `[Unreleased]` to `[{version}] - YYYY-MM-DD`,
+     add a fresh empty `[Unreleased]` above it, and update the compare links
+     at the bottom.
   2. Commit changes once: `git commit -am "v{version} - <summary>"`.
   3. Tag that commit: `git tag release/{version}` (lightweight tag, like the
      existing ones).
   4. Ask user to build: `cargo build --release`.
   5. Ask user to copy frontend: `cp frontend.html data/stable/`.
   6. Ask user to restart stable instance.
+
+## Changelog
+- Every user-visible change (feature, fix, behavior or API change) gets a
+  line under `## [Unreleased]` in `CHANGELOG.md` in the same commit, under
+  Added / Changed / Fixed / Removed. Write it for the user, not as a commit
+  message. Internal refactors, tests and docs-only changes don't need one.
 
 ## Git
 - Remote: `origin` = https://github.com/elbol247/tftimer (private GitHub
