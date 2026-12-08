@@ -22,6 +22,8 @@ All notable changes to tftimer are recorded here. The format follows
   "Started" in the session overview, or `PUT /sessions/{id}/started_at`), by
   an admin or whoever created the session. It decides which season the session
   counts towards; global Elo doesn't change.
+- An "Elo over time" chart in the player details: the rating after every
+  match, with a hover readout of the match, result and Elo change.
 
 ## [1.0.0] - 2026-12-07
 

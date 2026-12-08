@@ -614,6 +614,9 @@
             <!-- Content will be injected here -->
         </div>
         
+        <!-- Elo over time (filled by renderPlayerDetail) -->
+        <div id="player-elo-chart" style="margin-bottom: 20px;"></div>
+
         <!-- Admin: rename / merge (filled by renderPlayerDetail) -->
         <div id="player-admin" class="admin-only" style="margin-bottom: 20px;"></div>
 
@@ -1448,6 +1451,7 @@
             
             document.getElementById('player-stats-summary').innerHTML = statsSummary;
             document.getElementById('player-admin').innerHTML = this.renderPlayerAdmin(data.player);
+            this.renderEloChart(document.getElementById('player-elo-chart'), data.matches || []);
             
             // Render match history
             let matchesHtml = '';
@@ -1464,6 +1468,93 @@
             document.getElementById('player-match-list').innerHTML = matchesHtml;
         },
         
+        // Elo after every rated match, oldest first, as an SVG line with a
+        // crosshair tooltip. The match history below is the table view.
+        renderEloChart(container, matches) {
+            // Elo is computed in match-id order, so plot in that order.
+            const pts = matches.filter(m => m.rating_after != null && m.rating_before != null)
+                .slice().sort((a, b) => a.match_id - b.match_id);
+            if (pts.length < 2) { container.innerHTML = ''; return; }
+            const W = 640, H = 220, L = 44, R = 56, T = 12, B = 28;
+            const vals = pts.map(m => m.rating_after).concat([pts[0].rating_before]);
+            let lo = Math.min(...vals), hi = Math.max(...vals);
+            const pad = Math.max(5, (hi - lo) * 0.1);
+            lo -= pad; hi += pad;
+            // Round gridline steps: 5, 10, 20, 25, 50, 100...
+            const raw = (hi - lo) / 4;
+            const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+            const step = [1, 2, 2.5, 5, 10].map(f => f * mag).find(s => s >= raw);
+            lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+            // Point 0 is the rating before the first match; point i is after match i.
+            const series = [pts[0].rating_before, ...pts.map(m => m.rating_after)];
+            const x = i => L + (W - L - R) * i / (series.length - 1);
+            const y = v => T + (H - T - B) * (hi - v) / (hi - lo);
+            const grid = [];
+            for (let v = lo; v <= hi + 1e-9; v += step) {
+                grid.push(`<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#e6e6e6" stroke-width="1"/>
+                    <text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="#666">${Math.round(v)}</text>`);
+            }
+            // A few date labels along the bottom (first, last, and in between).
+            const n = series.length - 1;
+            const ticks = [...new Set([1, Math.round(n / 3), Math.round(2 * n / 3), n])].filter(i => i >= 1);
+            const dateLabels = ticks.map(i => `<text x="${x(i)}" y="${H - 8}" text-anchor="middle" font-size="11" fill="#666">${esc(pts[i - 1].date)}</text>`);
+            const path = series.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
+            const last = series[n];
+            container.innerHTML = `
+                <h3 style="margin: 0 0 8px;">Elo over time</h3>
+                <div style="position: relative;">
+                    <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Elo rating after each match, from ${fixed(series[0], 0)} to ${fixed(last, 0)} over ${n} matches" style="display: block; touch-action: pan-y;">
+                        ${grid.join('')}
+                        ${dateLabels.join('')}
+                        <path d="${path}" fill="none" stroke="#1976d2" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+                        <circle cx="${x(n)}" cy="${y(last)}" r="4" fill="#1976d2" stroke="#fff" stroke-width="2"/>
+                        <text x="${x(n) + 8}" y="${y(last) + 4}" font-size="12" font-weight="600" fill="#333">${fixed(last, 0)}</text>
+                        <g class="elo-hover" visibility="hidden">
+                            <line class="elo-cross" y1="${T}" y2="${H - B}" stroke="#999" stroke-width="1"/>
+                            <circle class="elo-dot" r="4" fill="#1976d2" stroke="#fff" stroke-width="2"/>
+                        </g>
+                        <rect class="elo-hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/>
+                    </svg>
+                    <div class="elo-tip" style="position: absolute; pointer-events: none; display: none; background: #fff; border: 1px solid #ddd; border-radius: 4px; padding: 6px 8px; font-size: 12px; box-shadow: 0 2px 6px rgba(0,0,0,0.12); white-space: nowrap;"></div>
+                </div>`;
+            const svg = container.querySelector('svg');
+            const hover = svg.querySelector('.elo-hover');
+            const tip = container.querySelector('.elo-tip');
+            const hide = () => { hover.setAttribute('visibility', 'hidden'); tip.style.display = 'none'; };
+            const show = evt => {
+                const box = svg.getBoundingClientRect();
+                const sx = (evt.clientX - box.left) * W / box.width;
+                const i = Math.max(1, Math.min(n, Math.round((sx - L) / (W - L - R) * n)));
+                const m = pts[i - 1];
+                hover.setAttribute('visibility', 'visible');
+                hover.querySelector('.elo-cross').setAttribute('x1', x(i));
+                hover.querySelector('.elo-cross').setAttribute('x2', x(i));
+                hover.querySelector('.elo-dot').setAttribute('cx', x(i));
+                hover.querySelector('.elo-dot').setAttribute('cy', y(series[i]));
+                const delta = m.rating_after - m.rating_before;
+                const result = m.winner == null ? 'Draw' : (m.winner === m.team ? 'Win' : 'Loss');
+                const score = m.score_for != null && m.score_against != null ? ` ${m.score_for}–${m.score_against}` : '';
+                tip.replaceChildren();
+                [`${m.date} · Match #${m.match_id}`,
+                 `${result}${score} vs ${m.opponent_team_name}`,
+                 `Elo ${fixed(m.rating_after, 1)} (${delta >= 0 ? '+' : ''}${fixed(delta, 1)})`].forEach((t, k) => {
+                    const d = document.createElement('div');
+                    d.textContent = t;
+                    if (k === 2) d.style.fontWeight = '600';
+                    tip.appendChild(d);
+                });
+                tip.style.display = 'block';
+                const px = x(i) * box.width / W;
+                const left = px + 12 + tip.offsetWidth > box.width ? px - 12 - tip.offsetWidth : px + 12;
+                tip.style.left = `${Math.max(0, left)}px`;
+                tip.style.top = `${Math.max(0, y(series[i]) * box.height / H - tip.offsetHeight - 8)}px`;
+            };
+            const hit = svg.querySelector('.elo-hit');
+            hit.addEventListener('pointermove', show);
+            hit.addEventListener('pointerdown', show);
+            hit.addEventListener('pointerleave', hide);
+        },
+
         // Admin-only rename / merge box in the player modal.
         renderPlayerAdmin(player) {
             const others = (this.players || []).filter(p => p.id !== player.id)
