@@ -8,10 +8,11 @@ All notable changes to tftimer are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
-- Admins can delete a session that has no matches (for example, one abandoned
-  before anything was played): `DELETE /sessions/{id}`, and a "Delete session"
-  button in the session's Overview tab. Sessions with matches are refused, so
-  Elo and stats are never affected.
+- Admins can delete a session (a "Delete session" button in the session's
+  Overview tab, or `DELETE /sessions/{id}`), for example one abandoned before
+  anything was played. A session with matches needs an extra confirmation
+  (typing its number; `?with_matches=true` in the API): its matches are deleted
+  too and Elo is recalculated.
 - Admins can rename a player, or merge two players into one (for example, a
   typo that created a second player): `PATCH /players/{id}` and
   `POST /players/{id}/merge`, plus an Admin box in the player details. A merge

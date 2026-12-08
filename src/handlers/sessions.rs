@@ -222,32 +222,51 @@ pub async fn set_session_started_at(
     Ok(HttpResponse::Ok().json(session_view(&sess)))
 }
 
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct DeleteSessionQuery {
+    /// Also delete the session's matches (Elo is recalculated). Without it, a
+    /// session with matches is refused.
+    #[serde(default)]
+    pub with_matches: bool,
+}
+
 #[utoipa::path(
     delete,
     path = "/sessions/{id}",
     security(("api_key" = [])),
-    params(("id" = i64, Path, description = "Session id")),
+    params(("id" = i64, Path, description = "Session id"), DeleteSessionQuery),
     responses(
-        (status = 200, description = "Deleted", body = serde_json::Value),
-        (status = 400, description = "Session has matches (delete them first)", body = ErrorResponse),
+        (status = 200, description = "Deleted; `deleted_matches` says how many matches went with it", body = serde_json::Value),
+        (status = 400, description = "Session has matches and with_matches was not set", body = ErrorResponse),
         (status = 401, description = "Missing or invalid API key", body = ErrorResponse),
         (status = 403, description = "Admin key required", body = ErrorResponse),
         (status = 404, description = "Not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-/// Admin only. Deletes a session that has no matches (e.g. one abandoned
-/// before anything was played); a session with matches is refused, so Elo
-/// is never affected.
-pub async fn delete_session(user: AuthUser, path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
+/// Admin only. Deletes a session with its roster and lineup. A session with
+/// matches needs `?with_matches=true`; its matches are then deleted too and
+/// Elo is recalculated, all in one transaction.
+pub async fn delete_session(
+    user: AuthUser,
+    path: web::Path<i64>,
+    query: web::Query<DeleteSessionQuery>,
+) -> Result<HttpResponse, ApiError> {
+    use crate::models::DeleteSession;
     user.require_admin()?;
     let id = path.into_inner();
     let mut conn = connect()?;
-    match crate::models::delete_empty_session(&mut conn, id).ctx("Failed to delete session")? {
-        crate::models::DeleteSession::Deleted => Ok(HttpResponse::Ok().json(serde_json::json!({ "success": true }))),
-        crate::models::DeleteSession::NotFound => Err(ApiError::NotFound(format!("Session #{id} does not exist."))),
-        crate::models::DeleteSession::HasMatches(n) => Err(ApiError::BadRequest(format!(
-            "Session #{id} has {n} match{} recorded. Delete the matches first.",
+    let outcome = super::matches::write_and_rerate(&mut conn, |tx| {
+        crate::models::delete_session(tx, id, query.with_matches)
+    })
+    .ctx("Failed to delete session")?;
+    match outcome {
+        DeleteSession::Deleted(n) => {
+            Ok(HttpResponse::Ok().json(serde_json::json!({ "success": true, "deleted_matches": n })))
+        }
+        DeleteSession::NotFound => Err(ApiError::NotFound(format!("Session #{id} does not exist."))),
+        DeleteSession::HasMatches(n) => Err(ApiError::BadRequest(format!(
+            "Session #{id} has {n} match{} recorded. Confirm deleting them too (with_matches=true).",
             if n == 1 { "" } else { "es" }
         ))),
     }
@@ -399,10 +418,10 @@ mod tests {
 
     #[test]
     fn delete_empty_session_removes_session_roster_and_lineup() {
-        use crate::models::{delete_empty_session, DeleteSession};
+        use crate::models::{delete_session, DeleteSession};
         let (path, mut conn) = crate::db::open_temp("delete_empty_session");
         let sid = insert_session(&mut conn, "2026-12-01 18:00:00", None, &s(&["A", "B"]), &s(&["C", "D"]), None).unwrap();
-        assert_eq!(delete_empty_session(&mut conn, sid).unwrap(), DeleteSession::Deleted);
+        assert_eq!(delete_session(&conn, sid, false).unwrap(), DeleteSession::Deleted(0));
         assert!(!crate::db::session_exists(&conn, sid).unwrap());
         for table in ["session_players", "session_lineup"] {
             let n: i64 = conn
@@ -413,22 +432,44 @@ mod tests {
         // Players themselves are kept.
         let players: i64 = conn.query_row("SELECT COUNT(*) FROM players", [], |r| r.get(0)).unwrap();
         assert_eq!(players, 4);
-        assert_eq!(delete_empty_session(&mut conn, sid).unwrap(), DeleteSession::NotFound);
+        assert_eq!(delete_session(&conn, sid, false).unwrap(), DeleteSession::NotFound);
         drop(conn);
         let _ = std::fs::remove_file(path);
     }
 
     #[test]
-    fn delete_session_with_matches_is_refused() {
-        use crate::models::{delete_empty_session, insert_match, DeleteSession};
+    fn delete_session_with_matches_needs_opt_in_and_rerates() {
+        use crate::models::{delete_session, insert_match, DeleteSession};
         let (path, mut conn) = crate::db::open_temp("delete_session_with_matches");
         let sid = insert_session(&mut conn, "2026-12-01 18:00:00", None, &s(&["A"]), &s(&["B"]), None).unwrap();
         let tx = conn.transaction().unwrap();
         insert_match(&tx, sid, &[], &[], Some(10), Some(3), Some(1)).unwrap();
         crate::elo::recalculate_in(&tx).unwrap();
         tx.commit().unwrap();
-        assert_eq!(delete_empty_session(&mut conn, sid).unwrap(), DeleteSession::HasMatches(1));
+        assert_eq!(delete_session(&conn, sid, false).unwrap(), DeleteSession::HasMatches(1));
         assert!(crate::db::session_exists(&conn, sid).unwrap());
+
+        // A second session whose ratings must change once the first is gone.
+        let sid2 = insert_session(&mut conn, "2026-12-02 18:00:00", None, &s(&["A"]), &s(&["B"]), None).unwrap();
+        let tx = conn.transaction().unwrap();
+        let m2 = insert_match(&tx, sid2, &[], &[], Some(10), Some(3), Some(1)).unwrap();
+        crate::elo::recalculate_in(&tx).unwrap();
+        tx.commit().unwrap();
+        let rating_a = |conn: &Connection| -> f64 {
+            conn.query_row(
+                "SELECT r.rating FROM match_ratings r JOIN players p ON p.id = r.player_id WHERE r.match_id = ?1 AND p.name = 'A'",
+                [m2], |r| r.get(0)).unwrap()
+        };
+        let before = rating_a(&conn);
+
+        let tx = conn.transaction().unwrap();
+        assert_eq!(delete_session(&tx, sid, true).unwrap(), DeleteSession::Deleted(1));
+        crate::elo::recalculate_in(&tx).unwrap();
+        tx.commit().unwrap();
+        assert!(!crate::db::session_exists(&conn, sid).unwrap());
+        let left: i64 = conn.query_row("SELECT COUNT(*) FROM matches WHERE session_id = ?1", [sid], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+        assert!(rating_a(&conn) < before, "A's second win now starts from 1000, so it ends lower");
         drop(conn);
         let _ = std::fs::remove_file(path);
     }
@@ -442,13 +483,14 @@ mod tests {
         };
         let req = actix_web::test::TestRequest::default().to_http_request();
         let user = AuthUser { id: 1, name: "u".into(), role: crate::auth::Role::User };
-        let resp = delete_session(user, web::Path::from(sid)).await.respond_to(&req);
+        let q = || web::Query(DeleteSessionQuery { with_matches: false });
+        let resp = delete_session(user, web::Path::from(sid), q()).await.respond_to(&req);
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
         let admin = AuthUser { id: 2, name: "a".into(), role: crate::auth::Role::Admin };
-        let resp = delete_session(admin.clone(), web::Path::from(sid)).await.respond_to(&req);
+        let resp = delete_session(admin.clone(), web::Path::from(sid), q()).await.respond_to(&req);
         assert_eq!(resp.status(), StatusCode::OK);
-        let resp = delete_session(admin, web::Path::from(sid)).await.respond_to(&req);
+        let resp = delete_session(admin, web::Path::from(sid), q()).await.respond_to(&req);
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         let _ = std::fs::remove_file(&tmp);
     }

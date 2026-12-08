@@ -1248,12 +1248,11 @@
                 <div style="padding: 10px; background: #fff3cd; border-radius: 6px; border: 1px solid #ffeeba; color: #856404;">
                     <strong>💡 Tip:</strong> Click the "Matches" tab above to view individual matches.
                 </div>
-                ${matchesCount === 0 ? `
                 <div class="admin-only" style="margin-top: 15px; padding-top: 15px; border-top: 1px solid #eee;">
                     <div id="delete-session-error" class="error hidden" style="margin-bottom: 10px;"></div>
-                    <button type="button" class="danger" onclick="app.deleteSession(${id})">🗑️ Delete session</button>
-                    <span style="color: #666; font-size: 12px; margin-left: 8px;">Only sessions without matches can be deleted.</span>
-                </div>` : ''}
+                    <button type="button" class="danger" onclick="app.deleteSession(${id}, ${matchesCount})">🗑️ Delete session</button>
+                    ${matchesCount > 0 ? `<span style="color: #666; font-size: 12px; margin-left: 8px;">Also deletes its ${matchesCount} match${matchesCount === 1 ? '' : 'es'} and recalculates Elo.</span>` : ''}
+                </div>
             `;
             
             // Matches tab content
@@ -2708,11 +2707,23 @@
             }
         },
 
-        async deleteSession(sessionId) {
-            if (!confirm(`Delete session #${sessionId}? It has no matches, so no stats or Elo change. This cannot be undone.`)) return;
+        async deleteSession(sessionId, matchCount) {
+            if (matchCount > 0) {
+                // Deleting played matches rewrites everyone's Elo: make it deliberate.
+                const typed = prompt(`Session #${sessionId} has ${matchCount} match${matchCount === 1 ? '' : 'es'}. `
+                    + `Deleting it deletes them too, and Elo and stats are recalculated. This cannot be undone.\n\n`
+                    + `Type the session number (${sessionId}) to confirm:`);
+                if (typed === null) return;
+                if (typed.trim() !== String(sessionId)) {
+                    this.showError('delete-session-error', 'Session number did not match; nothing was deleted.');
+                    return;
+                }
+            } else if (!confirm(`Delete session #${sessionId}? It has no matches, so no stats or Elo change. This cannot be undone.`)) {
+                return;
+            }
             document.getElementById('delete-session-error')?.classList.add('hidden');
             try {
-                await api(`/sessions/${sessionId}`, { method: 'DELETE' });
+                await api(`/sessions/${sessionId}${matchCount > 0 ? '?with_matches=true' : ''}`, { method: 'DELETE' });
                 this.closeSessionModal();
                 await this.refreshAll();
             } catch (err) {

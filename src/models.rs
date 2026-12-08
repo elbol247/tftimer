@@ -366,40 +366,44 @@ pub fn set_session_started_at(conn: &rusqlite::Connection, session_id: i64, star
     Ok(())
 }
 
-/// Outcome of [`delete_empty_session`].
+/// Outcome of [`delete_session`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum DeleteSession {
-    Deleted,
+    /// Deleted, together with this many matches.
+    Deleted(i64),
     NotFound,
-    /// The session has this many matches; it was left untouched.
+    /// The session has this many matches and `with_matches` was false; it
+    /// was left untouched.
     HasMatches(i64),
 }
 
-/// Delete a session that has no matches, with its roster and lineup, in one
-/// transaction. Sessions with matches are refused so Elo is never affected.
-pub fn delete_empty_session(conn: &mut rusqlite::Connection, session_id: i64) -> Result<DeleteSession> {
+/// Delete a session with its roster and lineup. A session with matches is
+/// refused unless `with_matches`, in which case its matches (and their
+/// players and ratings) go too. Opens no transaction and does not re-rate:
+/// run it inside `write_and_rerate`.
+pub fn delete_session(conn: &rusqlite::Connection, session_id: i64, with_matches: bool) -> Result<DeleteSession> {
     use rusqlite::OptionalExtension;
-    let tx = conn.transaction()?;
-    let matches: Option<i64> = tx
+    let matches: Option<i64> = conn
         .query_row(
             "SELECT (SELECT COUNT(*) FROM matches WHERE session_id = s.id) FROM sessions s WHERE s.id = ?1",
             [session_id],
             |r| r.get(0),
         )
         .optional()?;
-    let outcome = match matches {
-        None => DeleteSession::NotFound,
-        Some(n) if n > 0 => DeleteSession::HasMatches(n),
-        Some(_) => {
-            // Explicit deletes rather than relying on ON DELETE CASCADE.
-            tx.execute("DELETE FROM session_lineup WHERE session_id = ?1", [session_id])?;
-            tx.execute("DELETE FROM session_players WHERE session_id = ?1", [session_id])?;
-            tx.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
-            DeleteSession::Deleted
-        }
+    let n = match matches {
+        None => return Ok(DeleteSession::NotFound),
+        Some(n) if n > 0 && !with_matches => return Ok(DeleteSession::HasMatches(n)),
+        Some(n) => n,
     };
-    tx.commit()?;
-    Ok(outcome)
+    // Explicit deletes rather than relying on ON DELETE CASCADE.
+    let in_session = "SELECT id FROM matches WHERE session_id = ?1";
+    conn.execute(&format!("DELETE FROM match_ratings WHERE match_id IN ({in_session})"), [session_id])?;
+    conn.execute(&format!("DELETE FROM match_players WHERE match_id IN ({in_session})"), [session_id])?;
+    conn.execute("DELETE FROM matches WHERE session_id = ?1", [session_id])?;
+    conn.execute("DELETE FROM session_lineup WHERE session_id = ?1", [session_id])?;
+    conn.execute("DELETE FROM session_players WHERE session_id = ?1", [session_id])?;
+    conn.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
+    Ok(DeleteSession::Deleted(n))
 }
 
 pub fn get_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Option<Session>> {
