@@ -24,6 +24,8 @@ All notable changes to tftimer are recorded here. The format follows
   counts towards; global Elo doesn't change.
 - An "Elo over time" chart in the player details: the rating after every
   match, with a hover readout of the match, result and Elo change.
+- Head-to-head in the player details: the record with (same team) and against
+  (opposite team) every other player. API: `GET /players/{id}/head-to-head`.
 
 ## [1.0.0] - 2026-12-07
 

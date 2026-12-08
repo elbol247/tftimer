@@ -1445,3 +1445,64 @@ mod draw_count_tests {
         let _ = std::fs::remove_file(path);
     }
 }
+
+/// Wins, losses and draws (`winner` NULL) over a set of matches.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Record {
+    pub matches: i64,
+    pub wins: i64,
+    pub losses: i64,
+    pub draws: i64,
+}
+
+/// One other player's record with and against a given player.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct HeadToHead {
+    pub player: Player,
+    /// Matches where both were on the same team.
+    pub with: Record,
+    /// Matches where they were on opposite teams.
+    pub against: Record,
+}
+
+/// Every player who shared a match with `player_id`, with the results from
+/// `player_id`'s point of view, most matches together first.
+pub fn head_to_head(conn: &rusqlite::Connection, player_id: i64) -> Result<Vec<HeadToHead>> {
+    let mut stmt = conn.prepare(
+        "SELECT o.player_id, p.name, o.team = me.team AS together,
+                COUNT(*),
+                SUM(m.winner = me.team),
+                SUM(m.winner IS NOT NULL AND m.winner <> me.team),
+                SUM(m.winner IS NULL)
+         FROM match_players me
+         JOIN match_players o ON o.match_id = me.match_id AND o.player_id <> me.player_id
+         JOIN matches m ON m.id = me.match_id
+         JOIN players p ON p.id = o.player_id
+         WHERE me.player_id = ?1
+         GROUP BY o.player_id, together",
+    )?;
+    let rows = stmt.query_map([player_id], |r| {
+        Ok((
+            Player { id: r.get(0)?, name: r.get(1)? },
+            r.get::<_, bool>(2)?,
+            Record { matches: r.get(3)?, wins: r.get(4)?, losses: r.get(5)?, draws: r.get(6)? },
+        ))
+    })?;
+    let mut by_player: std::collections::BTreeMap<i64, HeadToHead> = Default::default();
+    for row in rows {
+        let (player, together, record) = row?;
+        let e = by_player.entry(player.id).or_insert_with(|| HeadToHead {
+            player,
+            with: Record::default(),
+            against: Record::default(),
+        });
+        if together { e.with = record } else { e.against = record }
+    }
+    let mut out: Vec<HeadToHead> = by_player.into_values().collect();
+    out.sort_by(|a, b| {
+        (b.with.matches + b.against.matches)
+            .cmp(&(a.with.matches + a.against.matches))
+            .then_with(|| a.player.name.cmp(&b.player.name))
+    });
+    Ok(out)
+}

@@ -109,6 +109,7 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
             .route("/players/{id}", web::get().to(handlers::get_player))
             .route("/players/{id}", web::patch().to(handlers::rename_player))
             .route("/players/{id}/merge", web::post().to(handlers::merge_player))
+            .route("/players/{id}/head-to-head", web::get().to(handlers::head_to_head))
             .route("/elo/ratings", web::get().to(handlers::elo_ratings_handler))
             .route("/elo/ratings/{match_id}", web::get().to(handlers::elo_match_ratings_handler))
             .route("/elo/predict", web::post().to(handlers::elo_predict_handler))

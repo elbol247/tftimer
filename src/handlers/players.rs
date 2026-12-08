@@ -15,6 +15,26 @@ pub async fn list_players() -> Result<HttpResponse, ApiError> {
 }
 
 
+#[utoipa::path(
+    get,
+    path = "/players/{id}/head-to-head",
+    params(("id" = i64, Path, description = "Player id")),
+    responses(
+        (status = 200, description = "Record with and against every player who shared a match, from this player's side", body = [models::HeadToHead]),
+        (status = 404, description = "Player not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+pub async fn head_to_head(path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
+    let id = path.into_inner();
+    let conn = connect()?;
+    if models::get_player(&conn, id).ctx("Failed to look up player")?.is_none() {
+        return Err(ApiError::NotFound(format!("Player #{id} not found.")));
+    }
+    let rows = models::head_to_head(&conn, id).ctx("Failed to load head-to-head")?;
+    Ok(HttpResponse::Ok().json(rows))
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct RenamePlayer {
     /// New name (1-50 characters, trimmed).
@@ -389,6 +409,30 @@ mod tests {
         assert_eq!(count("SELECT COUNT(*) FROM session_lineup WHERE player_id = ?1", john), 2);
         assert_eq!(count("SELECT COUNT(*) FROM api_keys WHERE player_id = ?1", john), 1);
         assert_eq!(count("SELECT COUNT(*) FROM api_keys WHERE id = ?1 AND player_id IS NOT NULL", key.id), 1);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn head_to_head_splits_with_and_against() {
+        let (path, mut conn) = crate::db::open_temp("head_to_head");
+        let sid = models::insert_session(&mut conn, "2026-12-01 18:00:00", None, &s(&["A", "B"]), &s(&["C", "D"]), None).unwrap();
+        let tx = conn.transaction().unwrap();
+        models::insert_match(&tx, sid, &[], &[], Some(10), Some(5), Some(1)).unwrap(); // AB beat CD
+        models::insert_match(&tx, sid, &[], &[], Some(10), Some(10), None).unwrap(); // draw
+        models::insert_match(&tx, sid, &s(&["A", "C"]), &s(&["B", "D"]), Some(3), Some(10), Some(2)).unwrap(); // AC lose
+        tx.commit().unwrap();
+        let rows = models::head_to_head(&conn, id_of(&conn, "A")).unwrap();
+        let get = |n: &str| rows.iter().find(|r| r.player.name == n).unwrap();
+        let rec = |m, w, l, d| models::Record { matches: m, wins: w, losses: l, draws: d };
+        assert_eq!(get("B").with, rec(2, 1, 0, 1));
+        assert_eq!(get("B").against, rec(1, 0, 1, 0));
+        assert_eq!(get("C").with, rec(1, 0, 1, 0));
+        assert_eq!(get("C").against, rec(2, 1, 0, 1));
+        assert_eq!(get("D").with, rec(0, 0, 0, 0));
+        assert_eq!(get("D").against, rec(3, 1, 1, 1));
+        // All three shared 3 matches with A: ties go by name.
+        assert_eq!(rows.iter().map(|r| r.player.name.as_str()).collect::<Vec<_>>(), ["B", "C", "D"]);
         drop(conn);
         let _ = std::fs::remove_file(path);
     }
