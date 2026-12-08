@@ -185,19 +185,20 @@ pub struct SetStartedAt {
         (status = 200, description = "Session with its new start time", body = SessionView),
         (status = 400, description = "Invalid or future timestamp", body = ErrorResponse),
         (status = 401, description = "Missing or invalid API key", body = ErrorResponse),
-        (status = 403, description = "Only an admin or the session's creator", body = ErrorResponse),
+        (status = 403, description = "Admin key required", body = ErrorResponse),
         (status = 404, description = "Not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
-/// Change when a session started (admin or the key that created it). The
-/// start decides which season the session counts towards; global Elo
-/// follows match order, so it doesn't change.
+/// Admin only. Change when a session started. The start decides which
+/// season the session counts towards (seasons are admin-controlled, like
+/// tournament tagging); global Elo follows match order, so it doesn't change.
 pub async fn set_session_started_at(
     user: AuthUser,
     path: web::Path<i64>,
     data: web::Json<SetStartedAt>,
 ) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
     let id = path.into_inner();
     let raw = data.into_inner().started_at;
     let started = crate::competitions::normalize_timestamp(&raw).ok_or_else(|| {
@@ -207,13 +208,8 @@ pub async fn set_session_started_at(
         return Err(ApiError::BadRequest("A session can't start in the future.".into()));
     }
     let conn = connect()?;
-    let owner = crate::models::session_created_by(&conn, id)
-        .ctx("Failed to look up session")?
-        .ok_or_else(|| ApiError::NotFound(format!("Session #{id} does not exist.")))?;
-    if !user.can_modify(owner) {
-        return Err(ApiError::Forbidden(
-            "Only an admin or whoever created the session can change its start time.".into(),
-        ));
+    if !crate::db::session_exists(&conn, id).ctx("Failed to look up session")? {
+        return Err(ApiError::NotFound(format!("Session #{id} does not exist.")));
     }
     crate::models::set_session_started_at(&conn, id, &started).ctx("Failed to update session")?;
     let sess = crate::models::get_session(&conn, id)
@@ -516,7 +512,7 @@ mod tests {
     }
 
     #[actix_web::test]
-    async fn set_started_at_checks_owner_format_and_future() {
+    async fn set_started_at_is_admin_only_and_checks_format_and_future() {
         let (_guard, tmp) = crate::db::test_env_db("set_started_at");
         let sid = {
             let mut conn = crate::db::open(tmp.to_str().unwrap()).unwrap();
@@ -531,10 +527,10 @@ mod tests {
             set_session_started_at(user, web::Path::from(sid), web::Json(SetStartedAt { started_at: ts.into() }))
         };
         use crate::auth::Role;
-        assert_eq!(call(8, Role::User, "2026-11-30 17:00:00").await.respond_to(&req).status(), StatusCode::FORBIDDEN);
-        assert_eq!(call(7, Role::User, "yesterday").await.respond_to(&req).status(), StatusCode::BAD_REQUEST);
-        assert_eq!(call(7, Role::User, "2999-01-01").await.respond_to(&req).status(), StatusCode::BAD_REQUEST);
-        assert_eq!(call(7, Role::User, "2026-11-30 17:00:00").await.respond_to(&req).status(), StatusCode::OK);
+        // Not even the session's creator (key 7) may move it between seasons.
+        assert_eq!(call(7, Role::User, "2026-11-30 17:00:00").await.respond_to(&req).status(), StatusCode::FORBIDDEN);
+        assert_eq!(call(1, Role::Admin, "yesterday").await.respond_to(&req).status(), StatusCode::BAD_REQUEST);
+        assert_eq!(call(1, Role::Admin, "2999-01-01").await.respond_to(&req).status(), StatusCode::BAD_REQUEST);
         assert_eq!(call(1, Role::Admin, "2026-11-29").await.respond_to(&req).status(), StatusCode::OK);
         let conn = crate::db::open(tmp.to_str().unwrap()).unwrap();
         assert_eq!(crate::models::get_session(&conn, sid).unwrap().unwrap().started_at, "2026-11-29 00:00:00");

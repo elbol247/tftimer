@@ -1282,7 +1282,7 @@
                 <div id="session-overview-error" class="error hidden"></div>
                 <div class="session-meta">
                     <span id="session-started">📅 Started: ${started}
-                        <button type="button" class="link-btn needs-key" title="Change start time" aria-label="Change start time"
+                        <button type="button" class="link-btn admin-only" title="Change start time" aria-label="Change start time"
                             onclick="app.startStartedEdit(${id})">✏️</button></span>
                     <span>⏱️ Duration: ${duration}</span>${avgMatchHtml}
                 </div>
@@ -2855,8 +2855,7 @@
                 .join('');
         },
 
-        // Inline editor for the session start time (admin or creator; the
-        // server enforces it).
+        // Inline editor for the session start time (admin only).
         startStartedEdit(sessionId) {
             const s = this.currentSession;
             if (!s || s.id !== sessionId) return;
