@@ -28,10 +28,9 @@ All notable changes to tftimer are recorded here. The format follows
 - The Sessions list shows 20 sessions at a time with a "Load more" button, and
   can be filtered by player. API: `GET /sessions` accepts `limit`, `offset`
   and `player_id`, and returns the total in the `X-Total-Count` header.
-
-### Changed
-- `GET /sessions` without parameters still returns every session, but the UI
-  no longer loads them all at once.
+- Export every match as CSV or JSON (links in the Sessions view, or
+  `GET /export/matches?format=csv|json`): session, start time, tournament,
+  teams, score, winner and who entered it.
 
 ## [1.0.0] - 2026-12-07
 

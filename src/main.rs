@@ -125,6 +125,7 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
             .route("/openapi.json", web::get().to(handlers::openapi_json))
             .route("/swagger-ui", web::get().to(handlers::swagger_ui))
             .route("/daily", web::get().to(handlers::daily_summary))
+            .route("/export/matches", web::get().to(handlers::export_matches))
             .route("/competitions", web::get().to(competition_handlers::list_competitions))
             .route("/competitions", web::post().to(competition_handlers::create_competition))
             .route("/competitions/{id}", web::patch().to(competition_handlers::update_competition))

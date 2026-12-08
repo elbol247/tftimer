@@ -368,6 +368,11 @@
                     <option value="">All players</option>
                 </select>
                 <span id="sessions-count" style="color: #666; font-size: 13px; margin-left: 10px;"></span>
+                <span style="margin-left: auto; font-size: 13px; color: #666;">
+                    ⬇️ Export all matches:
+                    <a href="/export/matches?format=csv" download>CSV</a> ·
+                    <a href="/export/matches?format=json" download>JSON</a>
+                </span>
             </div>
             <div id="sessions-error" class="error hidden"></div>
             <div id="sessions-list" class="session-list"></div>
