@@ -69,6 +69,7 @@ pub fn migrate(path: &str) -> Result<()> {
     migrate_add_session_players_team(&conn)?;
     migrate_add_session_tournament(&conn)?;
     migrate_add_attribution(&conn)?;
+    migrate_add_player_position(&conn)?;
     if !had_lineup_table {
         crate::lineup::backfill(&conn)?;
     }
@@ -129,6 +130,12 @@ fn init_schema(conn: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS players (
             id   INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL UNIQUE
+        );
+
+        -- Team balancer: tunable weights (name -> value), seeded lazily.
+        CREATE TABLE IF NOT EXISTS balancer_weights (
+            name  TEXT PRIMARY KEY,
+            value REAL NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS sessions (
@@ -300,6 +307,25 @@ fn migrate_add_session_tournament(conn: &Connection) -> Result<()> {
     )
 }
 
+/// Add `players.position` (nullable; unset players are NULL). Additive
+/// `ALTER TABLE ... ADD COLUMN`, safe to run before foreign keys are on.
+fn migrate_add_player_position(conn: &Connection) -> Result<()> {
+    let has_column: bool = conn
+        .query_row(
+            "SELECT 1 FROM pragma_table_info('players') WHERE name = 'position'",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+    if has_column {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "ALTER TABLE players ADD COLUMN position TEXT
+             CHECK (position IN ('attack','defence','both','both_attack','both_defence'));",
+    )
+}
+
 /// Migrate a legacy schema where `sessions.duration_s` was NOT NULL.
 /// SQLite cannot alter a column's nullability in place, so rebuild the
 /// table when needed. No-op for already-migrated databases.
@@ -388,6 +414,84 @@ mod fk_tests {
         let conn = open_for_migration(path.to_str().unwrap()).unwrap();
         let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
         assert_eq!(fk, 0);
+        drop(conn);
+        let _ = fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::*;
+
+    fn temp_path(name: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("tftimer_test_pos_{name}_{}.db", std::process::id()));
+        let _ = fs::remove_file(&p);
+        p
+    }
+
+    fn has_position(conn: &Connection) -> bool {
+        conn.query_row(
+            "SELECT 1 FROM pragma_table_info('players') WHERE name = 'position'",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false)
+    }
+
+    #[test]
+    fn migrate_adds_player_position_and_weights_table() {
+        let path = temp_path("add");
+        {
+            // pre-1.2.0 players table: (id, name) only
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE players (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);
+                 INSERT INTO players (name) VALUES ('Old');",
+            )
+            .unwrap();
+        }
+        migrate(path.to_str().unwrap()).unwrap();
+        let conn = open(path.to_str().unwrap()).unwrap();
+        assert!(has_position(&conn));
+        let pos: Option<String> = conn
+            .query_row("SELECT position FROM players WHERE name = 'Old'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pos, None);
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM balancer_weights", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        drop(conn);
+        let _ = fs::remove_file(&path);
+        for e in fs::read_dir(std::env::temp_dir()).unwrap().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with(&format!("tftimer_test_pos_add_{}.db.bak", std::process::id())) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+
+    #[test]
+    fn migrate_twice_is_a_no_op() {
+        let (path, conn) = open_temp("pos_twice");
+        conn.execute("INSERT INTO players (name, position) VALUES ('A', 'attack')", []).unwrap();
+        drop(conn);
+        migrate(path.to_str().unwrap()).unwrap();
+        let conn = open(path.to_str().unwrap()).unwrap();
+        let pos: String = conn
+            .query_row("SELECT position FROM players WHERE name = 'A'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pos, "attack");
+        drop(conn);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn position_check_rejects_unknown_value() {
+        let (path, conn) = open_temp("pos_check");
+        conn.execute("INSERT INTO players (name) VALUES ('A')", []).unwrap();
+        assert!(conn.execute("UPDATE players SET position = 'goalie'", []).is_err());
+        for ok in ["attack", "defence", "both", "both_attack", "both_defence"] {
+            conn.execute("UPDATE players SET position = ?1", [ok]).unwrap();
+        }
         drop(conn);
         let _ = fs::remove_file(&path);
     }
