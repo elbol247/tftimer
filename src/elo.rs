@@ -304,7 +304,7 @@ pub fn split_team_change(team_ratings: &[f64], opp_avg: f64, team_total: f64) ->
 }
 
 /// Standard Elo expected score of a team rated `a` against a team rated `b`.
-fn expected_score(a: f64, b: f64) -> f64 {
+pub(crate) fn expected_score(a: f64, b: f64) -> f64 {
     1.0 / (1.0 + 10.0f64.powf((b - a) / 400.0))
 }
 

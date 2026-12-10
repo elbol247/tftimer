@@ -1,5 +1,8 @@
 mod api_error;
 mod auth;
+// Wired to `POST /teams/balance` by the next task; until then only tests use it.
+#[allow(dead_code)]
+mod balance;
 mod db;
 mod competitions;
 mod competition_handlers;
