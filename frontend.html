@@ -2967,7 +2967,8 @@
                 return;
             }
             const level = document.getElementById('teams-guest-level').value;
-            const rating = level === 'exact' ? Number(document.getElementById('teams-guest-exact').value) : Number(level);
+            const raw = level === 'exact' ? document.getElementById('teams-guest-exact').value : level;
+            const rating = raw.trim() === '' ? NaN : Number(raw);
             if (!Number.isFinite(rating)) { this.showError('teams-error', 'The guest\'s Elo must be a number.'); return; }
             t.guests.push({ name, rating, position: document.getElementById('teams-guest-position').value });
             document.getElementById('teams-guest-name').value = '';

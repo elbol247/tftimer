@@ -157,8 +157,8 @@ fn build_problem(conn: &Connection, req: &BalanceRequest) -> Result<Problem, Api
             return Err(bad(format!("Player #{} does not exist.", p.id)));
         };
         let adjust = p.rating_adjust.unwrap_or(0.0);
-        if !adjust.is_finite() {
-            return Err(bad("rating_adjust must be a number."));
+        if !adjust.is_finite() || !(-1000.0..=1000.0).contains(&adjust) {
+            return Err(bad("rating_adjust must be a number between -1000 and 1000."));
         }
         taken.insert(name.to_lowercase());
         people.push(Person {
@@ -175,8 +175,8 @@ fn build_problem(conn: &Connection, req: &BalanceRequest) -> Result<Problem, Api
         if name.is_empty() || name.chars().count() > 50 {
             return Err(bad("A guest's name must be 1 to 50 characters."));
         }
-        if !g.rating.is_finite() {
-            return Err(bad(format!("{name}'s rating must be a number.")));
+        if !g.rating.is_finite() || !(0.0..=4000.0).contains(&g.rating) {
+            return Err(bad(format!("{name}'s rating must be a number between 0 and 4000.")));
         }
         if !taken.insert(name.to_lowercase()) {
             return Err(bad(format!("{name} is listed more than once (or clashes with a player's name).")));
@@ -733,6 +733,94 @@ mod tests {
         assert_eq!(s, 200);
         let (_, v) = send(&app, Method::POST, "/teams/balance", None, body).await;
         assert_eq!(v["options"].as_array().unwrap().len(), 1);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn out_of_range_ratings_are_400() {
+        let (_g, path) = db::test_env_db("teams_rating_range");
+        let mut conn = db::open(path.to_str().unwrap()).unwrap();
+        seed(&mut conn, 1);
+        let app = test_app().await;
+        let post = |b: Value| send(&app, Method::POST, "/teams/balance", None, b);
+        for r in [json!(1e300), json!(4001), json!(-1)] {
+            let mut b = six(&conn);
+            b["guests"][0]["rating"] = r.clone();
+            let (s, v) = post(b).await;
+            assert_eq!(s, 400, "{r}: {v}");
+            assert!(v["error"].as_str().unwrap().contains("between 0 and 4000"), "{v}");
+        }
+        for a in [json!(1e300), json!(1001), json!(-1001)] {
+            let mut b = six(&conn);
+            b["players"][0]["rating_adjust"] = a.clone();
+            let (s, v) = post(b).await;
+            assert_eq!(s, 400, "{a}: {v}");
+            assert!(v["error"].as_str().unwrap().contains("-1000 and 1000"), "{v}");
+        }
+        let mut b = six(&conn);
+        b["guests"][0]["rating"] = json!(4000);
+        b["players"][0]["rating_adjust"] = json!(-1000);
+        assert_eq!(post(b).await.0, 200);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn current_pairs_are_kept_and_reported() {
+        let (_g, path) = db::test_env_db("teams_current");
+        let mut conn = db::open(path.to_str().unwrap()).unwrap();
+        seed(&mut conn, 1);
+        let (buko, cid) = (id_of(&conn, "Buko"), id_of(&conn, "Cid"));
+        let app = test_app().await;
+        let mut b = six(&conn);
+        b["current"] = json!({"pairs": [[{"player": buko}, {"player": cid}]]});
+        let (s, v) = send(&app, Method::POST, "/teams/balance", None, b).await;
+        assert_eq!(s, 200, "{v}");
+        for o in v["options"].as_array().unwrap() {
+            assert_eq!(o["kept_pairs"], 1, "{o}");
+            let kept: Vec<&Value> = o["teams"].as_array().unwrap().iter().filter(|t| t["kept"] == true).collect();
+            assert_eq!(kept.len(), 1, "{o}");
+            let refs: Vec<&Value> = kept[0]["members"].as_array().unwrap().iter().map(|m| &m["ref"]).collect();
+            assert!(refs.contains(&&json!({"player": buko})) && refs.contains(&&json!({"player": cid})), "{refs:?}");
+        }
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn bad_pair_record_is_reported_when_forced_together() {
+        let (_g, path) = db::test_env_db("teams_bad_record");
+        let mut conn = db::open(path.to_str().unwrap()).unwrap();
+        seed(&mut conn, 4); // Cid + Dan: 1 win, 4 losses together (20%)
+        let (cid, dan) = (id_of(&conn, "Cid"), id_of(&conn, "Dan"));
+        let app = test_app().await;
+        let mut b = six(&conn);
+        b["together"] = json!([[{"player": cid}, {"player": dan}]]);
+        let (s, v) = send(&app, Method::POST, "/teams/balance", None, b).await;
+        assert_eq!(s, 200, "{v}");
+        for o in v["options"].as_array().unwrap() {
+            let t = o["teams"].as_array().unwrap().iter().find(|t| {
+                let refs: Vec<&Value> = t["members"].as_array().unwrap().iter().map(|m| &m["ref"]).collect();
+                refs.contains(&&json!({"player": cid})) && refs.contains(&&json!({"player": dan}))
+            }).expect("cid and dan are together");
+            assert_eq!(t["record"], json!({"wins": 1, "losses": 4}), "{t}");
+            assert_eq!(t["bad_record"], true, "{t}");
+        }
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn unknown_weight_key_is_400() {
+        let (_g, path) = db::test_env_db("teams_weight_typo");
+        let conn = db::open(path.to_str().unwrap()).unwrap();
+        let (_, ak) = create_key(&conn, "A", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (s, _) = send(&app, Method::PUT, "/teams/weights", Some(&ak), json!({"bad_recrd": 3})).await;
+        assert_eq!(s, 400);
+        let (_, v) = send(&app, Method::GET, "/teams/weights", None, json!({})).await;
+        assert_eq!(v["weights"], v["defaults"]);
         drop(conn);
         let _ = std::fs::remove_file(path);
     }

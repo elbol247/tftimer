@@ -229,7 +229,9 @@ pub fn balance(p: &Problem) -> Result<Outcome, BalanceError> {
                 let pair = (a.min(b), a.max(b));
                 let together_ok =
                     forced[a].is_none_or(|x| x == b) && forced[b].is_none_or(|x| x == a);
-                if a != b && !apart[a][b] && together_ok && !kept_list.contains(&pair) {
+                // first wins: a person can be in at most one kept pair
+                let free = !kept_list.iter().any(|&(x, y)| x == a || y == a || x == b || y == b);
+                if a != b && !apart[a][b] && together_ok && free {
                     kept_list.push(pair);
                 }
             }
@@ -733,6 +735,29 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_current_pairs_keep_only_the_first_disjoint_ones() {
+        let mut p = problem(vec![
+            person(1, 1300.0, A),
+            person(2, 1100.0, D),
+            person(3, 1250.0, A),
+            person(4, 1150.0, D),
+            person(5, 1210.0, A),
+            person(6, 1190.0, D),
+        ]);
+        // 1-2 wins; 1-3 and 2-3 overlap it; 4-5 is disjoint and stays
+        p.current = Some(Current {
+            pairs: vec![(pr(1), pr(2)), (pr(1), pr(3)), (pr(2), pr(3)), (pr(4), pr(5))],
+            team7: None,
+        });
+        let out = balance(&p).unwrap();
+        for (_, s) in &out.options {
+            assert_eq!(s.kept_pairs, 2);
+            assert!(has_pair(s, 0, 1));
+            assert!(has_pair(s, 3, 4));
+        }
+    }
+
+    #[test]
     fn stale_current_pairs_are_ignored() {
         let mut p = problem(vec![
             person(1, 1300.0, A),
@@ -893,29 +918,39 @@ mod tests {
                 .map(Some)
                 .collect()
         };
+        // Valid current pairs, first wins: a person is in at most one kept pair.
+        let mut kept_list: Vec<(usize, usize)> = Vec::new();
+        if let Some(cur) = &p.current {
+            for (x, y) in &cur.pairs {
+                let (Some(a), Some(b)) = (idx(x), idx(y)) else {
+                    continue;
+                };
+                let rule = |l: &[(PersonRef, PersonRef)]| {
+                    l.iter().any(|(u, v)| {
+                        (idx(u), idx(v)) == (Some(a), Some(b))
+                            || (idx(u), idx(v)) == (Some(b), Some(a))
+                    })
+                };
+                let together_ok = p.together.iter().all(|(u, v)| {
+                    let (u, v) = (idx(u), idx(v));
+                    let touches = u == Some(a) || u == Some(b) || v == Some(a) || v == Some(b);
+                    !touches || (u, v) == (Some(a), Some(b)) || (u, v) == (Some(b), Some(a))
+                });
+                let free = kept_list.iter().all(|&(c, d)| c != a && d != a && c != b && d != b);
+                if a != b && !rule(&p.apart) && together_ok && free {
+                    kept_list.push((a.min(b), a.max(b)));
+                }
+            }
+        }
         let mut cands = Vec::new();
         for t7 in t7s {
             for m in all_matchings(p, t7) {
                 let mut kept = 0;
                 if let Some(cur) = &p.current {
-                    let mut seen = Vec::new();
-                    for (x, y) in &cur.pairs {
-                        let (Some(a), Some(b)) = (idx(x), idx(y)) else {
-                            continue;
-                        };
-                        let apart = p.apart.iter().any(|(u, v)| {
-                            (idx(u), idx(v)) == (Some(a), Some(b))
-                                || (idx(u), idx(v)) == (Some(b), Some(a))
-                        });
-                        let key = (a.min(b), a.max(b));
-                        if !apart
-                            && !seen.contains(&key)
-                            && m.iter().any(|&(c, d)| (c.min(d), c.max(d)) == key)
-                        {
-                            seen.push(key);
-                            kept += 1;
-                        }
-                    }
+                    kept += kept_list
+                        .iter()
+                        .filter(|&&key| m.iter().any(|&(c, d)| (c.min(d), c.max(d)) == key))
+                        .count();
                     if t7.is_some() && cur.team7.as_ref().and_then(idx) == t7 {
                         kept += 1;
                     }
@@ -1072,6 +1107,27 @@ mod tests {
         let out = balance(&p).unwrap();
         let took = t.elapsed();
         eprintln!("16 players: {took:?}");
+        assert!(!out.options.is_empty());
+        assert!(took.as_secs_f64() < 2.0, "{took:?}");
+    }
+
+    #[test]
+    #[ignore]
+    fn all_pairs_current_within_budget() {
+        // every player flexible, every possible pair "current": pruning must still fire
+        let people = pool(17, true);
+        let mut pairs = Vec::new();
+        for i in 1..=17i64 {
+            for j in i + 1..=17 {
+                pairs.push((pr(i), pr(j)));
+            }
+        }
+        let mut p = problem(people);
+        p.current = Some(Current { pairs, team7: None });
+        let t = Instant::now();
+        let out = balance(&p).unwrap();
+        let took = t.elapsed();
+        eprintln!("17 players, all-pairs current: {took:?}");
         assert!(!out.options.is_empty());
         assert!(took.as_secs_f64() < 2.0, "{took:?}");
     }

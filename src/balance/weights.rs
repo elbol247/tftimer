@@ -11,6 +11,7 @@ pub const MAX_WEIGHT: f64 = 50.0;
 
 /// Any subset of the weights; omitted ones are left as they are.
 #[derive(Clone, Copy, Debug, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct WeightsPatch {
     pub same_side_pure: Option<f64>,
     pub same_side_leaning: Option<f64>,
