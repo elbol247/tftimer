@@ -39,7 +39,7 @@ pub fn evenness(strengths: &[f64]) -> f64 {
 }
 
 /// A record together is clearly bad: at least 4 matches and under 25% wins.
-pub(super) fn is_bad_record(r: PairRecord) -> bool {
+pub fn is_bad_record(r: PairRecord) -> bool {
     let played = r.wins + r.losses;
     played >= 4 && (r.wins as f64) < 0.25 * played as f64
 }

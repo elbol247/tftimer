@@ -15,6 +15,7 @@ use super::*;
         crate::competition_handlers::delete_competition,
         crate::competition_handlers::set_session_tournament,
         set_session_lineup, set_session_started_at, version,
+        balance_teams, get_balance_weights, put_balance_weights, delete_balance_weights,
         auth_me, list_keys, create_key, reissue_key, revoke_key, review_recent, review_mark,
     ),
     components(schemas(
@@ -33,6 +34,9 @@ use super::*;
         crate::auth::AuthUser, crate::auth::ApiKeyRow, crate::auth::Role, EnteredBy,
         CreateKey, CreateKeyResponse, ReissueKeyResponse, RevokeKeyResponse,
         MarkReviewed, MarkReviewedResponse, crate::review::RecentEntry,
+        BalanceRequest, BalancePlayer, BalanceGuest, BalanceCurrent, BalanceResponse, BalanceOption, BalanceTeam,
+        BalanceMember, BalanceRecord, BalanceMatchup, BalanceScore, WeightsResponse,
+        crate::balance::Weights, crate::balance::weights::WeightsPatch, crate::balance::PersonRef,
     )),
     modifiers(&BearerAuth),
     info(

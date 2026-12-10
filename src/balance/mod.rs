@@ -4,6 +4,7 @@
 
 mod score;
 mod search;
+pub mod weights;
 
 use crate::position::Position;
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,7 @@ use std::collections::HashMap;
 use std::fmt;
 use utoipa::ToSchema;
 
-pub use score::pair_cost;
+pub use score::{is_bad_record, pair_cost};
 use search::{Graph, Leaf, MAX};
 
 /// A person in the pool: a registered player or a guest (by name).

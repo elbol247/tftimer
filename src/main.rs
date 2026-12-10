@@ -1,7 +1,5 @@
 mod api_error;
 mod auth;
-// Wired to `POST /teams/balance` by the next task; until then only tests use it.
-#[allow(dead_code)]
 mod balance;
 mod db;
 mod competitions;
@@ -115,6 +113,10 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
             .route("/players/{id}/position", web::put().to(handlers::set_player_position))
             .route("/players/{id}/merge", web::post().to(handlers::merge_player))
             .route("/players/{id}/head-to-head", web::get().to(handlers::head_to_head))
+            .route("/teams/balance", web::post().to(handlers::balance_teams))
+            .route("/teams/weights", web::get().to(handlers::get_balance_weights))
+            .route("/teams/weights", web::put().to(handlers::put_balance_weights))
+            .route("/teams/weights", web::delete().to(handlers::delete_balance_weights))
             .route("/elo/ratings", web::get().to(handlers::elo_ratings_handler))
             .route("/elo/ratings/{match_id}", web::get().to(handlers::elo_match_ratings_handler))
             .route("/elo/predict", web::post().to(handlers::elo_predict_handler))

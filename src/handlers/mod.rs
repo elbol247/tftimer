@@ -25,6 +25,7 @@ mod matches;
 mod players;
 mod sessions;
 mod stats;
+mod teams;
 
 pub use admin::*;
 pub use daily::*;
@@ -35,6 +36,7 @@ pub use matches::*;
 pub use players::*;
 pub use sessions::*;
 pub use stats::*;
+pub use teams::*;
 
 pub(crate) fn connect() -> Result<Connection, ApiError> {
     crate::db::open(&crate::db::db_path())

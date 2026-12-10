@@ -256,7 +256,7 @@ pub fn revoke_key(conn: &Connection, id: i64) -> Result<(), KeyError> {
 /// Public without a key: every read, plus the stateless Elo prediction.
 pub fn requires_key(method: &Method, path: &str) -> bool {
     !(matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
-        || (*method == Method::POST && path == "/elo/predict"))
+        || (*method == Method::POST && matches!(path, "/elo/predict" | "/teams/balance")))
 }
 
 /// Request extension: a key was presented but did not resolve.
@@ -451,12 +451,13 @@ mod tests {
         assert!(!requires_key(&Method::HEAD, "/sessions"));
         assert!(!requires_key(&Method::OPTIONS, "/sessions"));
         assert!(!requires_key(&Method::POST, "/elo/predict"));
+        assert!(!requires_key(&Method::POST, "/teams/balance"));
         for (m, p) in PROTECTED {
             assert!(requires_key(&m, p), "{m} {p}");
         }
     }
 
-    const PROTECTED: [(Method, &str); 12] = [
+    const PROTECTED: [(Method, &str); 14] = [
         (Method::POST, "/sessions"),
         (Method::PATCH, "/sessions/1"),
         (Method::PUT, "/sessions/1/lineup"),
@@ -466,6 +467,8 @@ mod tests {
         (Method::DELETE, "/sessions/1/matches/2"),
         (Method::POST, "/elo/recalculate"),
         (Method::PUT, "/players/1/position"),
+        (Method::PUT, "/teams/weights"),
+        (Method::DELETE, "/teams/weights"),
         (Method::POST, "/competitions"),
         (Method::PATCH, "/competitions/1"),
         (Method::DELETE, "/competitions/1"),

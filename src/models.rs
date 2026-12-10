@@ -197,6 +197,43 @@ pub fn merge_players(
     Ok(Ok(target))
 }
 
+/// Wins and losses of every pair of registered players that played as one
+/// side of exactly two, keyed by (smaller id, larger id). Matches without a
+/// winner (draws) and matches with other side sizes are ignored.
+pub fn pair_records(
+    conn: &rusqlite::Connection,
+) -> Result<std::collections::HashMap<(i64, i64), crate::balance::PairRecord>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.id, m.winner, mp.team, mp.player_id
+         FROM matches m JOIN match_players mp ON mp.match_id = m.id
+         WHERE m.winner IN (1, 2)",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    // (match, side) -> (won, players)
+    let mut sides: std::collections::HashMap<(i64, i64), (bool, Vec<i64>)> = Default::default();
+    for (match_id, winner, team, player) in rows {
+        sides.entry((match_id, team)).or_insert((winner == team, Vec::new())).1.push(player);
+    }
+    let mut out: std::collections::HashMap<(i64, i64), crate::balance::PairRecord> = Default::default();
+    for (won, players) in sides.into_values() {
+        if let [a, b] = players[..] {
+            let rec = out
+                .entry((a.min(b), a.max(b)))
+                .or_insert(crate::balance::PairRecord { wins: 0, losses: 0 });
+            if won {
+                rec.wins += 1;
+            } else {
+                rec.losses += 1;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Preferred positions of the players who have set one.
 pub fn player_positions(
     conn: &rusqlite::Connection,
