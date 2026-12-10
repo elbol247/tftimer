@@ -13,6 +13,10 @@ All notable changes to tftimer are recorded here. The format follows
   to them; admins can set anyone's. `PUT /players/{id}/position`; `GET /players`
   and `GET /players/{id}` include it.
 - Team balancer API: `POST /teams/balance` proposes balanced fixed 2-player teams from the players present and guests, weighing win chances, positions and pairs' records together; supports keep-together / keep-apart, an odd number of players (a team 7 with a borrowed partner) and re-balancing that keeps current pairs. No key needed. Admins can tune its weights (`GET`/`PUT`/`DELETE /teams/weights`).
+- A Teams view proposes balanced teams for the players present: add guests,
+  nudge ratings, keep pairs together or apart, re-balance after someone joins
+  or leaves, copy the teams as text. Admins can tune the balancer's weights in
+  the admin view.
 
 ## [1.1.0] - 2026-12-08
 
