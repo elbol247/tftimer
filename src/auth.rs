@@ -136,6 +136,14 @@ pub fn hash_key(key: &str) -> String {
     hex(&Sha256::digest(key.trim().as_bytes()))
 }
 
+/// The player an API key is linked to, if any.
+pub fn key_player_id(conn: &Connection, key_id: i64) -> rusqlite::Result<Option<i64>> {
+    Ok(conn
+        .query_row("SELECT player_id FROM api_keys WHERE id = ?1", [key_id], |r| r.get(0))
+        .optional()?
+        .flatten())
+}
+
 pub fn create_key(
     conn: &Connection,
     name: &str,
@@ -448,7 +456,7 @@ mod tests {
         }
     }
 
-    const PROTECTED: [(Method, &str); 11] = [
+    const PROTECTED: [(Method, &str); 12] = [
         (Method::POST, "/sessions"),
         (Method::PATCH, "/sessions/1"),
         (Method::PUT, "/sessions/1/lineup"),
@@ -457,6 +465,7 @@ mod tests {
         (Method::PUT, "/sessions/1/matches/2"),
         (Method::DELETE, "/sessions/1/matches/2"),
         (Method::POST, "/elo/recalculate"),
+        (Method::PUT, "/players/1/position"),
         (Method::POST, "/competitions"),
         (Method::PATCH, "/competitions/1"),
         (Method::DELETE, "/competitions/1"),

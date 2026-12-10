@@ -7,6 +7,12 @@ All notable changes to tftimer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Players have a preferred position (attacker, defender, both, or both with a
+  preference). A player sets their own on their player page with a key linked
+  to them; admins can set anyone's. `PUT /players/{id}/position`; `GET /players`
+  and `GET /players/{id}` include it.
+
 ## [1.1.0] - 2026-12-08
 
 ### Added

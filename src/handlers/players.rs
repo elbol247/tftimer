@@ -1,17 +1,72 @@
 use super::*;
+use crate::position::Position;
 
 #[utoipa::path(
     get,
     path = "/players",
     responses(
-        (status = 200, description = "List of players", body = [Player]),
+        (status = 200, description = "List of players", body = [PlayerListItem]),
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
 pub async fn list_players() -> Result<HttpResponse, ApiError> {
     let conn = connect()?;
     let players = models_list_players(&conn).ctx("Failed to list players")?;
-    Ok(HttpResponse::Ok().json(players.iter().map(player_view).collect::<Vec<Player>>()))
+    let positions = models::player_positions(&conn).ctx("Failed to load positions")?;
+    let items: Vec<PlayerListItem> = players
+        .iter()
+        .map(|p| PlayerListItem { id: p.id, name: p.name.clone(), position: positions.get(&p.id).copied() })
+        .collect();
+    Ok(HttpResponse::Ok().json(items))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PlayerListItem {
+    pub id: i64,
+    pub name: String,
+    /// Preferred position, if the player has set one.
+    pub position: Option<Position>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SetPosition {
+    /// The preferred position, or null to clear it.
+    pub position: Option<Position>,
+}
+
+#[utoipa::path(
+    put,
+    path = "/players/{id}/position",
+    security(("api_key" = [])),
+    params(("id" = i64, Path, description = "Player id")),
+    request_body = SetPosition,
+    responses(
+        (status = 200, description = "Position saved", body = PlayerListItem),
+        (status = 400, description = "Unknown position value", body = ErrorResponse),
+        (status = 401, description = "Missing or invalid API key", body = ErrorResponse),
+        (status = 403, description = "Not an admin key and not the key's own player", body = ErrorResponse),
+        (status = 404, description = "Player not found", body = ErrorResponse),
+    )
+)]
+/// Set or clear a player's preferred position. Admins may set anyone's; any
+/// other key only the player it is linked to.
+pub async fn set_player_position(
+    user: AuthUser,
+    path: web::Path<i64>,
+    data: web::Json<SetPosition>,
+) -> Result<HttpResponse, ApiError> {
+    let id = path.into_inner();
+    let conn = connect()?;
+    if !user.is_admin()
+        && crate::auth::key_player_id(&conn, user.id).ctx("Failed to look up key")? != Some(id)
+    {
+        return Err(ApiError::Forbidden("You can only set your own player's position.".into()));
+    }
+    let Some(player) = models::get_player(&conn, id).ctx("Failed to look up player")? else {
+        return Err(ApiError::NotFound(format!("Player #{id} not found.")));
+    };
+    models::set_player_position(&conn, id, data.position).ctx("Failed to save position")?;
+    Ok(HttpResponse::Ok().json(PlayerListItem { id, name: player.name, position: data.position }))
 }
 
 
@@ -135,6 +190,7 @@ pub async fn merge_player(
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PlayerDetailView {
     pub player: Player,
+    pub position: Option<Position>,
     pub total_sessions: i64,
     pub total_play_time: String,
     pub total_matches: i64,
@@ -215,8 +271,10 @@ pub async fn get_player(path: web::Path<i64>) -> Result<HttpResponse, ApiError> 
     let matches_with_ratings =
         player_match_history(&conn, player_id).ctx("Failed to load match history")?;
 
+    let position = models::player_positions(&conn).ctx("Failed to load position")?.get(&player.id).copied();
     Ok(HttpResponse::Ok().json(PlayerDetailView {
         player,
+        position,
         total_sessions,
         total_play_time,
         total_matches,
@@ -357,7 +415,171 @@ fn player_match_history(conn: &Connection, player_id: i64) -> rusqlite::Result<V
 
 #[cfg(test)]
 mod tests {
+    use crate::auth::{create_key, test_app, Role};
+    use crate::db;
     use crate::models::{self, MergeRefused, RenamePlayer};
+    use crate::position::Position;
+    use actix_web::http::Method;
+    use actix_web::{body::BoxBody, dev::ServiceResponse, test as awtest};
+    use serde_json::{json, Value};
+
+    async fn send(
+        app: &impl actix_web::dev::Service<
+            actix_http::Request,
+            Response = ServiceResponse<BoxBody>,
+            Error = actix_web::Error,
+        >,
+        method: Method,
+        path: &str,
+        key: Option<&str>,
+        body: Value,
+    ) -> (u16, Value) {
+        let mut req = awtest::TestRequest::default()
+            .method(method)
+            .uri(path)
+            .insert_header(("content-type", "application/json"))
+            .set_payload(body.to_string());
+        if let Some(k) = key {
+            req = req.insert_header(("authorization", format!("Bearer {k}")));
+        }
+        let resp = awtest::call_service(app, req.to_request()).await;
+        let status = resp.status().as_u16();
+        let bytes = actix_web::body::to_bytes(resp.into_body()).await.unwrap_or_default();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    /// Two players (Ann, Bob) via a session; returns (conn, ann_id, bob_id).
+    fn seed(path: &std::path::Path) -> (rusqlite::Connection, i64, i64) {
+        let mut conn = db::open(path.to_str().unwrap()).unwrap();
+        models::insert_session(&mut conn, "2026-12-01 18:00:00", None, &s(&["Ann"]), &s(&["Bob"]), None).unwrap();
+        let (a, b) = (id_of(&conn, "Ann"), id_of(&conn, "Bob"));
+        (conn, a, b)
+    }
+
+    fn position_in_list(list: &Value, id: i64) -> Value {
+        list.as_array().unwrap().iter().find(|p| p["id"] == id).unwrap()["position"].clone()
+    }
+
+    #[actix_web::test]
+    async fn admin_sets_any_players_position() {
+        let (_g, path) = db::test_env_db("pos_admin");
+        let (conn, ann, _) = seed(&path);
+        let (_, ak) = create_key(&conn, "A", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (s, v) = send(&app, Method::PUT, &format!("/players/{ann}/position"), Some(&ak), json!({"position": "both_attack"})).await;
+        assert_eq!(s, 200);
+        assert_eq!(v, json!({"id": ann, "name": "Ann", "position": "both_attack"}));
+        let (_, list) = send(&app, Method::GET, "/players", None, json!({})).await;
+        assert_eq!(position_in_list(&list, ann), "both_attack");
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn user_key_sets_only_its_linked_player() {
+        let (_g, path) = db::test_env_db("pos_user");
+        let (conn, ann, bob) = seed(&path);
+        let (_, uk) = create_key(&conn, "U", Role::User, Some(ann)).unwrap();
+        let app = test_app().await;
+        let (s, _) = send(&app, Method::PUT, &format!("/players/{ann}/position"), Some(&uk), json!({"position": "defence"})).await;
+        assert_eq!(s, 200);
+        let (s, v) = send(&app, Method::PUT, &format!("/players/{bob}/position"), Some(&uk), json!({"position": "defence"})).await;
+        assert_eq!(s, 403);
+        assert_eq!(v["error"], "You can only set your own player's position.");
+        let (_, list) = send(&app, Method::GET, "/players", None, json!({})).await;
+        assert_eq!(position_in_list(&list, ann), "defence");
+        assert_eq!(position_in_list(&list, bob), Value::Null);
+        let (_, me) = send(&app, Method::GET, "/auth/me", Some(&uk), json!({})).await;
+        assert_eq!(me["player_id"], ann);
+        assert_eq!(me["name"], "U");
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn user_key_without_player_gets_403() {
+        let (_g, path) = db::test_env_db("pos_unlinked");
+        let (conn, ann, _) = seed(&path);
+        let (_, uk) = create_key(&conn, "U", Role::User, None).unwrap();
+        let app = test_app().await;
+        let (s, _) = send(&app, Method::PUT, &format!("/players/{ann}/position"), Some(&uk), json!({"position": "attack"})).await;
+        assert_eq!(s, 403);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn position_requires_key() {
+        let (_g, path) = db::test_env_db("pos_nokey");
+        let (conn, ann, _) = seed(&path);
+        let app = test_app().await;
+        let (s, _) = send(&app, Method::PUT, &format!("/players/{ann}/position"), None, json!({"position": "attack"})).await;
+        assert_eq!(s, 401);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn unknown_position_value_is_400() {
+        let (_g, path) = db::test_env_db("pos_bad");
+        let (conn, ann, _) = seed(&path);
+        let (_, ak) = create_key(&conn, "A", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (s, _) = send(&app, Method::PUT, &format!("/players/{ann}/position"), Some(&ak), json!({"position": "goalie"})).await;
+        assert_eq!(s, 400);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn position_for_unknown_player_is_404() {
+        let (_g, path) = db::test_env_db("pos_404");
+        let (conn, _, _) = seed(&path);
+        let (_, ak) = create_key(&conn, "A", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (s, _) = send(&app, Method::PUT, "/players/9999/position", Some(&ak), json!({"position": "attack"})).await;
+        assert_eq!(s, 404);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn null_clears_position() {
+        let (_g, path) = db::test_env_db("pos_clear");
+        let (conn, ann, _) = seed(&path);
+        let (_, ak) = create_key(&conn, "A", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let uri = format!("/players/{ann}/position");
+        send(&app, Method::PUT, &uri, Some(&ak), json!({"position": "both"})).await;
+        let (_, d) = send(&app, Method::GET, &format!("/players/{ann}"), None, json!({})).await;
+        assert_eq!(d["position"], "both");
+        let (s, _) = send(&app, Method::PUT, &uri, Some(&ak), json!({"position": null})).await;
+        assert_eq!(s, 200);
+        let (_, d) = send(&app, Method::GET, &format!("/players/{ann}"), None, json!({})).await;
+        assert_eq!(d["position"], Value::Null);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn merge_keeps_target_position_else_takes_source() {
+        let (path, mut conn) = db::open_temp("merge_position");
+        models::insert_session(&mut conn, "2026-12-01 18:00:00", None, &s(&["Jhon"]), &s(&["Ann"]), None).unwrap();
+        models::insert_session(&mut conn, "2026-12-02 18:00:00", None, &s(&["John"]), &s(&["Bob"]), None).unwrap();
+        let (jhon, john, ann, bob) = (id_of(&conn, "Jhon"), id_of(&conn, "John"), id_of(&conn, "Ann"), id_of(&conn, "Bob"));
+        // Target has none: takes the source's.
+        models::set_player_position(&conn, jhon, Some(Position::Attack)).unwrap();
+        models::merge_players(&conn, jhon, john).unwrap().unwrap();
+        assert_eq!(models::player_positions(&conn).unwrap().get(&john), Some(&Position::Attack));
+        // Target has one: keeps it.
+        models::set_player_position(&conn, ann, Some(Position::Defence)).unwrap();
+        models::set_player_position(&conn, bob, Some(Position::Both)).unwrap();
+        models::merge_players(&conn, ann, bob).unwrap().unwrap();
+        assert_eq!(models::player_positions(&conn).unwrap().get(&bob), Some(&Position::Both));
+        assert!(!models::set_player_position(&conn, 9999, None).unwrap());
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

@@ -625,6 +625,7 @@
         <div id="player-error" class="error hidden" style="margin-bottom: 15px;"></div>
 
         <!-- Player Stats Summary -->
+        <div id="player-position"></div>
         <div id="player-stats-summary" style="margin-bottom: 20px; padding: 15px; background: #f8f9fa; border-radius: 6px;">
             <!-- Content will be injected here -->
         </div>
@@ -773,7 +774,7 @@
 
     const app = {
         currentView: 'create',
-        me: null,                   // null (anonymous) or {id, name, role}
+        me: null,                   // null (anonymous) or {id, name, role, player_id}
         sessions: [],
         currentSessionMatches: [],  // Store matches for current session modal
         competitions: [],           // Seasons and tournaments, newest first
@@ -1476,6 +1477,7 @@
                 document.getElementById('player-elo-chart').innerHTML = '';
                 document.getElementById('player-h2h').innerHTML = '';
                 document.getElementById('player-admin').innerHTML = '';
+                document.getElementById('player-position').innerHTML = '';
                 this.showError('player-error', 'Failed to load player details: ' + err.message);
                 this.openModal('player-modal');
             }
@@ -1507,6 +1509,7 @@
             `;
             
             document.getElementById('player-stats-summary').innerHTML = statsSummary;
+            document.getElementById('player-position').innerHTML = this.renderPlayerPosition(data.player, data.position);
             document.getElementById('player-admin').innerHTML = this.renderPlayerAdmin(data.player);
             this.renderEloChart(document.getElementById('player-elo-chart'), data.matches || []);
             
@@ -1639,6 +1642,34 @@
                 </table>
                 </div>
                 <div style="font-size: 12px; color: #888; margin-top: 4px;">Wins–losses(–draws); % of decided matches.</div>`;
+        },
+
+        POSITION_LABELS: {
+            attack: 'Attacker', defence: 'Defender', both: 'Both',
+            both_attack: 'Both, prefers attack', both_defence: 'Both, prefers defence',
+        },
+
+        // Preferred position; editable by admins and by the key's own player.
+        renderPlayerPosition(player, position) {
+            const label = this.POSITION_LABELS[position] || 'Not set';
+            const canEdit = this.me && (this.me.role === 'admin' || this.me.player_id === player.id);
+            const select = canEdit ? `
+                <select id="player-position-select" aria-label="Preferred position" onchange="app.setPlayerPosition(${player.id}, this.value)" style="max-width: 200px; margin-left: 8px;">
+                    <option value=""${position ? '' : ' selected'}>Not set</option>
+                    ${Object.entries(this.POSITION_LABELS).map(([v, l]) =>
+                        `<option value="${v}"${v === position ? ' selected' : ''}>${esc(l)}</option>`).join('')}
+                </select>` : '';
+            return `<div style="margin: 0 0 12px; font-size: 14px;"><strong>Position:</strong> ${esc(label)}${select}</div>`;
+        },
+
+        async setPlayerPosition(playerId, value) {
+            this.clearMessage('player-error');
+            try {
+                await api(`/players/${playerId}/position`, jsonOpts('PUT', { position: value || null }));
+                await this.showPlayerDetail(playerId);
+            } catch (err) {
+                this.showError('player-error', err.message);
+            }
         },
 
         // Admin-only rename / merge box in the player modal.

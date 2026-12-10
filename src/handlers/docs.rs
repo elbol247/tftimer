@@ -6,7 +6,7 @@ use super::*;
     paths(
         create_session, update_session, delete_session, list_sessions, get_session,
         create_match, list_players, player_stats, global_stats, team_stats_handler,
-        get_session_ratings, get_player, rename_player, merge_player, head_to_head, export_matches,
+        get_session_ratings, get_player, rename_player, merge_player, set_player_position, head_to_head, export_matches,
         elo_ratings_handler, elo_match_ratings_handler, elo_predict_handler,
         recalculate_ratings, delete_match, update_match,
         crate::competition_handlers::list_competitions,
@@ -18,7 +18,7 @@ use super::*;
         auth_me, list_keys, create_key, reissue_key, revoke_key, review_recent, review_mark,
     ),
     components(schemas(
-        RenamePlayer, MergePlayer, crate::models::HeadToHead, crate::models::Record, ExportedMatch, CreateSession, UpdateSession, CreateMatch, UpdateMatch, MatchScore, Player,
+        RenamePlayer, MergePlayer, SetPosition, PlayerListItem, crate::position::Position, AuthMe, crate::models::HeadToHead, crate::models::Record, ExportedMatch, CreateSession, UpdateSession, CreateMatch, UpdateMatch, MatchScore, Player,
         SessionView, MatchView, SessionDetail, CreateSessionResponse,
         UpdateSessionResponse, CreateMatchResponse, PlayerStatRow,
         PlayerStatsResponse, GlobalStatsResponse, ErrorResponse,

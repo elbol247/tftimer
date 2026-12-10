@@ -189,8 +189,39 @@ pub fn merge_players(
         conn.execute(&format!("UPDATE {table} SET player_id = ?2 WHERE player_id = ?1"), params![from, into])?;
     }
     conn.execute("UPDATE api_keys SET player_id = ?2 WHERE player_id = ?1", params![from, into])?;
+    conn.execute(
+        "UPDATE players SET position = COALESCE(position, (SELECT position FROM players WHERE id = ?1)) WHERE id = ?2",
+        params![from, into],
+    )?;
     conn.execute("DELETE FROM players WHERE id = ?1", [from])?;
     Ok(Ok(target))
+}
+
+/// Preferred positions of the players who have set one.
+pub fn player_positions(
+    conn: &rusqlite::Connection,
+) -> Result<std::collections::HashMap<i64, crate::position::Position>> {
+    let mut stmt = conn.prepare("SELECT id, position FROM players WHERE position IS NOT NULL")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    Ok(rows
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|(id, s)| crate::position::Position::parse(&s).map(|p| (id, p)))
+        .collect())
+}
+
+/// Set (or clear, with `None`) a player's preferred position. `false` when
+/// there is no such player.
+pub fn set_player_position(
+    conn: &rusqlite::Connection,
+    id: i64,
+    pos: Option<crate::position::Position>,
+) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE players SET position = ?2 WHERE id = ?1",
+        params![id, pos.map(|p| p.as_str())],
+    )?;
+    Ok(n > 0)
 }
 
 pub fn list_players(conn: &rusqlite::Connection) -> Result<Vec<Player>> {

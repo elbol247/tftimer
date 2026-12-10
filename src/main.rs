@@ -8,6 +8,7 @@ mod elo;
 mod handlers;
 mod lineup;
 mod models;
+mod position;
 mod review;
 
 use actix_web::{middleware, web, App, HttpResponse, HttpServer};
@@ -108,6 +109,7 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
             .route("/stats/teams", web::get().to(handlers::team_stats_handler))
             .route("/players/{id}", web::get().to(handlers::get_player))
             .route("/players/{id}", web::patch().to(handlers::rename_player))
+            .route("/players/{id}/position", web::put().to(handlers::set_player_position))
             .route("/players/{id}/merge", web::post().to(handlers::merge_player))
             .route("/players/{id}/head-to-head", web::get().to(handlers::head_to_head))
             .route("/elo/ratings", web::get().to(handlers::elo_ratings_handler))

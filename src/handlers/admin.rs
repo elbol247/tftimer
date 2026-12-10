@@ -51,12 +51,22 @@ pub struct MarkReviewedResponse {
     path = "/auth/me",
     security(("api_key" = [])),
     responses(
-        (status = 200, description = "The key's identity", body = AuthUser),
+        (status = 200, description = "The key's identity, with the player it is linked to (if any)", body = AuthMe),
         (status = 401, description = "Missing or invalid API key", body = ErrorResponse),
     )
 )]
-pub async fn auth_me(user: AuthUser) -> HttpResponse {
-    HttpResponse::Ok().json(user)
+pub async fn auth_me(user: AuthUser) -> Result<HttpResponse, ApiError> {
+    let conn = connect()?;
+    let player_id = crate::auth::key_player_id(&conn, user.id).ctx("Failed to look up key")?;
+    Ok(HttpResponse::Ok().json(AuthMe { user, player_id }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AuthMe {
+    #[serde(flatten)]
+    pub user: AuthUser,
+    /// The player this key is linked to, if any.
+    pub player_id: Option<i64>,
 }
 
 #[utoipa::path(
