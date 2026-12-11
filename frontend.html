@@ -265,20 +265,22 @@
         .ev-team b { color: #c62828; font-size: 18px; }
         .ev-team .teams-muted { float: right; }
         .ev-pl { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
-        .ev-fx { display: grid; grid-template-columns: 2.4em minmax(0, 1fr) auto minmax(0, 1fr); gap: 4px 8px; align-items: center; padding: 8px 6px; border-bottom: 1px solid #eee; }
+        .ev-fx { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 4px 8px; align-items: center; padding: 8px 6px; border-bottom: 1px solid #eee; }
         .ev-fx.now { background: #fff6d6; box-shadow: inset 4px 0 0 #e8b400; }
         .ev-fx.dropped .ev-t, .ev-fx.dropped .ev-n { text-decoration: line-through; color: #999; }
-        .ev-n { font-weight: 800; font-size: 20px; color: #c62828; text-align: right; }
+        .ev-n { font-weight: 800; font-size: 20px; color: #c62828; min-width: 1.6em; }
+        .ev-tl { display: block; white-space: nowrap; }
+        .ev-nm { display: block; white-space: nowrap; }
         .ev-t { font-weight: 600; overflow-wrap: anywhere; }
-        .ev-t small { display: block; font-weight: 400; color: #666; }
+        .ev-t small { display: block; font-weight: 400; color: #666; overflow-wrap: normal; }
         .ev-t.r { text-align: right; }
         .ev-t.lost { color: #888; font-weight: 500; }
-        .ev-t.won::after { content: " ✓"; color: #28a745; }
-        .ev-t.r.won::after { content: ""; }
-        .ev-t.r.won::before { content: "✓ "; color: #28a745; }
+        .ev-t.won .ev-tl::after { content: " ✓"; color: #28a745; }
+        .ev-t.r.won .ev-tl::after { content: ""; }
+        .ev-t.r.won .ev-tl::before { content: "✓ "; color: #28a745; }
         .ev-sq { width: 48px; height: 38px; padding: 0; text-align: center; font-size: 18px; font-weight: 700; border: 2px solid #333; border-radius: 4px; box-sizing: border-box; -moz-appearance: textfield; }
         .ev-sq::-webkit-outer-spin-button, .ev-sq::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-        .ev-meta { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; color: #666; }
+        .ev-meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 13px; color: #666; }
         .ev-tag { display: inline-block; font-weight: 700; font-size: 12px; padding: 1px 8px; border-radius: 10px; background: #e8b400; color: #1a1400; }
         .ev-ok { color: #28a745; font-weight: 600; }
         .ev-bad { color: #dc3545; font-weight: 600; }
@@ -2997,7 +2999,7 @@
                 const id = side === 'a' ? f.team_a : f.team_b;
                 const played = side === 'a' ? f.players_a : f.players_b;
                 const names = f.result && played.length ? played : this.evTeamNames(v, id);
-                return `Team ${this.evTeamNumber(v, id)}<small>${esc(names.join(' + '))}</small>`;
+                return `<span class="ev-tl">Team ${this.evTeamNumber(v, id)}</span><small>${names.map((n, i) => `<span class="ev-nm">${i ? '+ ' : ''}${esc(n)}</span>`).join('')}</small>`;
             };
             const fixtureHtml = f => {
                 const dropped = f.status === 'dropped';
@@ -3035,11 +3037,10 @@
                     }
                 }
                 return `<div class="ev-fx${f === now ? ' now' : ''}${dropped ? ' dropped' : ''}">
-                    <div class="ev-n">${f.seq}</div>
                     <div class="ev-t r${cls('a')}">${name(f, 'a')}</div>
                     <div style="white-space: nowrap;">${sq('a')} : ${sq('b')}</div>
                     <div class="ev-t${cls('b')}">${name(f, 'b')}</div>
-                    <div class="ev-meta">${meta}</div>
+                    <div class="ev-meta"><span class="ev-n">${f.seq}</span>${meta}</div>
                 </div>`;
             };
 
@@ -3057,7 +3058,7 @@
             const stand = `<tr><th>Place</th><th>Team</th><th>Played</th><th>Won</th>${draws ? '<th>Drawn</th>' : ''}<th>Lost</th><th>Goals</th><th>+/−</th></tr>` +
                 v.standings.map((s, k) => {
                     const gd = s.goals_for - s.goals_against;
-                    return `<tr class="${k === 0 && s.played ? 'lead' : ''}"><td class="pl1">${done.length ? k + 1 : ''}</td><td class="tm">Team ${this.evTeamNumber(v, s.team)}<small>${esc(this.evTeamNames(v, s.team).join(' + '))}</small></td><td>${s.played}</td><td>${s.won}</td>${draws ? `<td>${s.drawn}</td>` : ''}<td>${s.lost}</td><td>${s.goals_for}:${s.goals_against}</td><td>${gd > 0 ? '+' + gd : gd}</td></tr>`;
+                    return `<tr class="${k === 0 && s.played ? 'lead' : ''}"><td class="pl1">${done.length ? k + 1 : ''}</td><td class="tm">Team ${this.evTeamNumber(v, s.team)}<small>${this.evTeamNames(v, s.team).map((n, i) => `<span class="ev-nm">${i ? '+ ' : ''}${esc(n)}</span>`).join('')}</small></td><td>${s.played}</td><td>${s.won}</td>${draws ? `<td>${s.drawn}</td>` : ''}<td>${s.lost}</td><td>${s.goals_for}:${s.goals_against}</td><td>${gd > 0 ? '+' + gd : gd}</td></tr>`;
                 }).join('');
 
             const progress = open.length ? `${done.length} of ${live.length} played · ~${v.minutes_left} min left` : `All ${live.length} played`;
@@ -3131,7 +3132,7 @@
             ev.timers[fid] = setTimeout(() => {
                 delete ev.timers[fid];
                 const f = ev.view.fixtures.find(q => q.id === fid);
-                if (f && f.result && f.result[0] === x && f.result[1] === y) { delete ev.drafts[fid]; this.evRender(); return; }
+                if (f && f.result && f.result[0] === x && f.result[1] === y) { delete ev.drafts[fid]; delete ev.rows[fid]; this.evRender(); return; }
                 this.evRun(fid, 'Saving…', async () => {
                     const view = await api(`/events/${ev.id}/fixtures/${fid}/score`, jsonOpts('PUT', { a: x, b: y }));
                     const d = ev.drafts[fid];
@@ -3156,6 +3157,8 @@
                 return;
             }
             delete ev.drafts[fid];
+            clearTimeout(ev.timers[fid]);
+            delete ev.timers[fid];
             this.evRun(fid, 'Deleting…', () => api(`/events/${ev.id}/fixtures/${fid}`, { method: 'DELETE' }));
         },
 
