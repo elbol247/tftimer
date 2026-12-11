@@ -13,7 +13,7 @@ SQLite file (rusqlite, bundled). No external services.
 - **STABLE (production):** runs ONLY on the user's home server, in Docker
   (`Dockerfile` + `docker-compose.yml`, data in the `tftimer-data` volume,
   optionally behind a Cloudflare Tunnel). It is built on the server from a
-  `release/{version}` tag pulled from GitHub. You have no access to it and
+  `release/{version}` tag it pulls from GitHub by itself (`deploy/`). You have no access to it and
   never try to reach it: deploying and restarting it is always the user's job.
   The user's server notes are in the gitignored `DEPLOY.md`.
 - **DEV:** `./run-dev.sh` → port **8082** on this machine, `cargo run`,
@@ -79,7 +79,7 @@ SQLite file (rusqlite, bundled). No external services.
 | Edit root `frontend.html` | ✅ Yes | Single source of truth for the UI |
 | Run `./run-stable.sh`, touch `data/stable/` | ❌ No | Retired archive |
 | Deploy, restart or inspect production | ❌ No | **User only**, on the home server |
-| `git push` (incl. release tags) | ❓ Ask | Push only when the user asks; a pushed tag is what the server deploys |
+| `git push` (incl. release tags) | ❓ Ask | Push only when the user asks; a pushed `release/*` tag goes live on the server automatically within minutes |
 
 ## Common tasks
 - Run dev: `./run-dev.sh` (port 8082). You can restart dev as needed.
@@ -102,10 +102,12 @@ SQLite file (rusqlite, bundled). No external services.
   3. Tag that commit: `git tag release/{version}` (lightweight, like the
      existing ones).
   4. With the user's OK, push: `git push origin master release/{version}`.
-  5. The user deploys on the home server: `git fetch --tags`,
-     `git checkout release/{version}`, `docker compose up -d --build` (add
-     `--profile tunnel` if they use the tunnel). Point out anything that
-     needs attention on the server, e.g. schema migrations or new env vars.
+  5. The home server deploys the newest `release/x.y.z` tag by itself within
+     ~5 minutes (`deploy/auto-update.sh`, run by a systemd timer; builds,
+     waits for healthy, rolls back on failure). Point out anything that
+     needs attention on the server, e.g. schema migrations or new env vars;
+     a release that needs a manual step before it starts (new required env
+     var) must be coordinated with the user BEFORE pushing the tag.
 
 ## Changelog
 - Every user-visible change (feature, fix, behavior or API change) gets a

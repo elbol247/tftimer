@@ -1,0 +1,10 @@
+# Checks for a new tftimer release every 5 minutes.
+[Unit]
+Description=Check for a new tftimer release
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

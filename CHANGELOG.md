@@ -17,6 +17,9 @@ All notable changes to tftimer are recorded here. The format follows
   nudge ratings, keep pairs together or apart, re-balance after someone joins
   or leaves, copy the teams as text. Admins can tune the balancer's weights in
   the admin view.
+- Self-hosting: `deploy/auto-update.sh` plus a systemd timer let the server
+  deploy each new `release/x.y.z` tag by itself (build, health check, roll
+  back on failure). Tunnel users set `COMPOSE_PROFILES=tunnel` in `.env`.
 
 ## [1.1.0] - 2026-12-08
 
