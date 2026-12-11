@@ -7,6 +7,11 @@ All notable changes to tftimer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Self-hosting: the auto-updater builds each release with freshly pulled base
+  images (Debian security fixes, current Rust), falling back to the cached
+  ones if the pull fails.
+
 ## [1.2.0] - 2026-12-11
 
 ### Added
