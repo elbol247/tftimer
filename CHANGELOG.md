@@ -7,20 +7,31 @@ All notable changes to tftimer are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-11
+
 ### Added
-- Events view: run an event from the app: match order, scores, results grid and standings.
-- Events view: swap players, add or drop teams, run the play-off, close or reopen the event, create an event key, print the sheet and copy the results.
-- Events: set up a one-evening tournament with fixed teams and a match order (`/events`).
-- Events: enter scores in any order; each match is saved as a session in the event's tournament and counts for Elo.
-- Events: swap a player, add a team, push a late team's matches towards the end, or drop a leaving team's remaining matches.
-- Events: play-off for the top 2 or 4 after the round robin, best of 1, 3 or 5, with an optional 3rd-place match.
-- Events: close an event to lock its results (admins can reopen); event matches can only be changed from the event page.
-- Events: optional event key for a shared device; it can only enter that event's scores and stops working when the event is closed.
+- Events: run a one-evening tournament with fixed teams from the new Events
+  view (or straight from a Teams proposal). The app plans the match order;
+  enter scores in any order, each match is saved as a session in the event's
+  tournament and counts for Elo, with a results grid and standings.
+- Events: change things during the evening: swap a player, add a team, push a
+  late team's matches towards the end, or drop a leaving team's remaining
+  matches. Then a play-off for the top 2 or 4, best of 1, 3 or 5 (the final
+  can be longer), with an optional 3rd-place match.
+- Events: close an event to lock its results (admins can reopen); its matches
+  can only be changed from the event page. An optional event key lets a
+  shared device enter that event's scores and stops working when the event
+  is closed. Print the sheet or copy the results as text. API under `/events`.
 - Players have a preferred position (attacker, defender, both, or both with a
   preference). A player sets their own on their player page with a key linked
   to them; admins can set anyone's. `PUT /players/{id}/position`; `GET /players`
   and `GET /players/{id}` include it.
-- Team balancer API: `POST /teams/balance` proposes balanced fixed 2-player teams from the players present and guests, weighing win chances, positions and pairs' records together; supports keep-together / keep-apart, an odd number of players (a team 7 with a borrowed partner) and re-balancing that keeps current pairs. No key needed. Admins can tune its weights (`GET`/`PUT`/`DELETE /teams/weights`).
+- Team balancer API: `POST /teams/balance` proposes balanced fixed 2-player
+  teams from the players present and guests, weighing win chances, positions
+  and pairs' records together; supports keep-together / keep-apart, an odd
+  number of players (a team 7 with a borrowed partner) and re-balancing that
+  keeps current pairs. No key needed. Admins can tune its weights
+  (`GET`/`PUT`/`DELETE /teams/weights`).
 - A Teams view proposes balanced teams for the players present: add guests,
   nudge ratings, keep pairs together or apart, re-balance after someone joins
   or leaves, copy the teams as text. Admins can tune the balancer's weights in
@@ -78,6 +89,7 @@ First stable release.
 Earlier versions (0.1.1 – 0.7.0) predate this changelog; see the
 `release/*` tags and the git history.
 
-[Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.1.0...HEAD
+[Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.2.0...HEAD
+[1.2.0]: https://github.com/elbol247/tftimer/compare/release/1.1.0...release/1.2.0
 [1.1.0]: https://github.com/elbol247/tftimer/compare/release/1.0.0...release/1.1.0
 [1.0.0]: https://github.com/elbol247/tftimer/releases/tag/release/1.0.0
