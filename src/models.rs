@@ -1,5 +1,5 @@
 use crate::db;
-use rusqlite::{params, types::Value, Result};
+use rusqlite::{params, types::Value, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -143,6 +143,8 @@ pub enum MergeRefused {
     /// Both players played in these matches, so one would be on the
     /// match twice (or on both sides).
     PlayedTogether(Vec<i64>),
+    /// Both are members of teams in this event (competition id).
+    InSameEvent(i64),
 }
 
 /// Merge player `from` into player `into`: every match, session roster and
@@ -174,7 +176,22 @@ pub fn merge_players(
     if !shared.is_empty() {
         return Ok(Err(MergeRefused::PlayedTogether(shared)));
     }
+    let same_event: Option<i64> = conn
+        .query_row(
+            "SELECT t1.competition_id FROM event_team_members m1
+             JOIN event_teams t1 ON t1.id = m1.team_id
+             JOIN event_teams t2 ON t2.competition_id = t1.competition_id
+             JOIN event_team_members m2 ON m2.team_id = t2.id
+             WHERE m1.player_id = ?1 AND m2.player_id = ?2 ORDER BY t1.competition_id LIMIT 1",
+            params![from, into],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(event) = same_event {
+        return Ok(Err(MergeRefused::InSameEvent(event)));
+    }
     // Ratings are rebuilt by the caller's re-rate.
+    conn.execute("UPDATE event_team_members SET player_id = ?2 WHERE player_id = ?1", params![from, into])?;
     conn.execute("DELETE FROM match_ratings WHERE player_id = ?1", [from])?;
     conn.execute("UPDATE match_players SET player_id = ?2 WHERE player_id = ?1", params![from, into])?;
     // Where both are in a session's roster or lineup, `into` keeps its place.

@@ -173,6 +173,9 @@ pub async fn merge_player(
             Err(ApiError::BadRequest("Cannot merge a player into itself.".into()))
         }
         Err(models::MergeRefused::NotFound(id)) => Err(ApiError::NotFound(format!("Player #{id} not found."))),
+        Err(models::MergeRefused::InSameEvent(event)) => Err(ApiError::BadRequest(format!(
+            "Both players are in event #{event}, so they can't be the same person. Change the event's teams first."
+        ))),
         Err(models::MergeRefused::PlayedTogether(ids)) => {
             let list = ids.iter().map(|i| format!("#{i}")).collect::<Vec<_>>().join(", ");
             Err(ApiError::BadRequest(format!(
@@ -671,6 +674,35 @@ mod tests {
         assert_eq!(models::merge_players(&conn, a, a).unwrap(), Err(MergeRefused::SamePlayer));
         assert_eq!(models::merge_players(&conn, a, 999).unwrap(), Err(MergeRefused::NotFound(999)));
         assert!(models::get_player(&conn, a).unwrap().is_some());
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn merge_repoints_event_team_members() {
+        let (path, mut conn) = crate::db::open_temp("merge_event_member");
+        let teams = vec![["Jhon".to_string(), "Bob".to_string()], ["Cy".to_string(), "Dan".to_string()]];
+        let ev = crate::events::store::create_event(&mut conn, "E", &teams, "2026-12-10 18:00:00").unwrap();
+        models::get_or_create_player(&conn, "John").unwrap();
+        let (jhon, john) = (id_of(&conn, "Jhon"), id_of(&conn, "John"));
+        assert!(models::merge_players(&conn, jhon, john).unwrap().is_ok());
+        let v = crate::events::store::load_event(&conn, ev, "x").unwrap().unwrap();
+        assert_eq!(v.teams[0].members[0].id, john);
+        assert_eq!(v.teams[0].members[0].name, "John");
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn merge_refuses_two_members_of_one_event() {
+        let (path, mut conn) = crate::db::open_temp("merge_event_refused");
+        let teams = vec![["Ann".to_string(), "Bob".to_string()], ["Cy".to_string(), "Dan".to_string()]];
+        let ev = crate::events::store::create_event(&mut conn, "E", &teams, "2026-12-10 18:00:00").unwrap();
+        let (ann, cy) = (id_of(&conn, "Ann"), id_of(&conn, "Cy"));
+        assert_eq!(models::merge_players(&conn, ann, cy).unwrap(), Err(MergeRefused::InSameEvent(ev)));
+        assert!(models::get_player(&conn, ann).unwrap().is_some());
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM event_team_members WHERE player_id = ?1", [ann], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
         drop(conn);
         let _ = std::fs::remove_file(path);
     }
