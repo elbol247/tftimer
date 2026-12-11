@@ -1,0 +1,585 @@
+//! Event storage: creating an event with its teams and round-robin fixtures,
+//! and reading it back as the view model the page renders.
+
+use super::order::{pairings, plan};
+use super::playoff::{final_and_third, tie_state, wins_needed, TieState};
+use super::standings::{table, RrResult, StandingRow};
+use super::Side;
+use crate::competitions::{self, CompetitionError, Kind};
+use crate::models;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+
+const MIN_TEAMS: usize = 2;
+const MAX_TEAMS: usize = 12;
+/// Assumed length of one game when no history says otherwise.
+const DEFAULT_GAME_SECS: f64 = 600.0;
+/// How many recent single-match sessions the average game length uses.
+const RECENT_SESSIONS: i64 = 50;
+
+#[derive(Debug)]
+pub enum EventError {
+    NotFound(String),
+    Invalid(String),
+    Conflict(String),
+    Db(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for EventError {
+    fn from(e: rusqlite::Error) -> Self {
+        EventError::Db(e)
+    }
+}
+
+impl From<CompetitionError> for EventError {
+    fn from(e: CompetitionError) -> Self {
+        match e {
+            CompetitionError::Invalid(m) => EventError::Invalid(m),
+            CompetitionError::NotFound => EventError::NotFound("Event does not exist.".into()),
+            CompetitionError::Db(e) => EventError::Db(e),
+        }
+    }
+}
+
+impl std::fmt::Display for EventError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EventError::NotFound(m) | EventError::Invalid(m) | EventError::Conflict(m) => write!(f, "{m}"),
+            EventError::Db(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<EventError> for crate::api_error::ApiError {
+    fn from(e: EventError) -> Self {
+        use crate::api_error::ApiError;
+        match e {
+            EventError::NotFound(m) => ApiError::NotFound(m),
+            EventError::Invalid(m) => ApiError::BadRequest(m),
+            EventError::Conflict(m) => ApiError::Conflict(m),
+            EventError::Db(e) => ApiError::Internal(format!("Database error: {e}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlayoffSettings {
+    pub size: i64,
+    pub best_of: i64,
+    pub final_best_of: i64,
+    pub third_place: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MemberView {
+    pub id: i64,
+    pub name: String,
+    /// Current global Elo, the same number `GET /players` shows.
+    pub rating: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TeamView {
+    pub id: i64,
+    pub number: i64,
+    pub status: String,
+    pub late: bool,
+    pub members: Vec<MemberView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GameView {
+    pub match_id: i64,
+    pub a: i64,
+    pub b: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FixtureView {
+    pub id: i64,
+    pub stage: String,
+    pub seq: i64,
+    pub team_a: Option<i64>,
+    pub team_b: Option<i64>,
+    pub best_of: i64,
+    pub status: String,
+    pub session_id: Option<i64>,
+    pub started_at: Option<String>,
+    pub games: Vec<GameView>,
+    /// The one game's score for `rr`, games won for a decided tie.
+    pub result: Option<[i64; 2]>,
+    /// Winning team id.
+    pub winner: Option<i64>,
+    pub players_a: Vec<String>,
+    pub players_b: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EventView {
+    pub id: i64,
+    pub name: String,
+    pub starts_at: String,
+    pub closed_at: Option<String>,
+    pub reopened_by: Option<String>,
+    pub reopened_at: Option<String>,
+    pub playoff: Option<PlayoffSettings>,
+    pub teams: Vec<TeamView>,
+    pub fixtures: Vec<FixtureView>,
+    pub standings: Vec<StandingRow>,
+    pub winner: Option<i64>,
+    pub minutes_left: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EventSummary {
+    pub id: i64,
+    pub name: String,
+    pub starts_at: String,
+    pub closed_at: Option<String>,
+    pub teams: usize,
+    pub played: usize,
+    pub total: usize,
+}
+
+/// Trim and validate the teams: 2..=12 teams of exactly two valid names, no
+/// player twice (compared the way `get_or_create_player` matches names).
+fn validate_teams(teams: &[[String; 2]]) -> Result<Vec<[String; 2]>, EventError> {
+    if !(MIN_TEAMS..=MAX_TEAMS).contains(&teams.len()) {
+        return Err(EventError::Invalid(format!("An event needs {MIN_TEAMS} to {MAX_TEAMS} teams")));
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(teams.len());
+    for team in teams {
+        let mut names = [String::new(), String::new()];
+        for (slot, name) in team.iter().enumerate() {
+            crate::handlers::validate_player_name(name).map_err(|e| EventError::Invalid(e.message().to_string()))?;
+            let name = name.trim();
+            if !seen.insert(name.to_lowercase()) {
+                return Err(EventError::Invalid(format!("Player '{name}' is in more than one team")));
+            }
+            names[slot] = name.to_string();
+        }
+        out.push(names);
+    }
+    Ok(out)
+}
+
+/// Insert the teams (numbered 1..n), their members and the round-robin
+/// fixtures in the planned order. Runs inside the caller's transaction.
+fn insert_teams_and_fixtures(conn: &Connection, event_id: i64, teams: &[[String; 2]]) -> Result<(), EventError> {
+    let mut team_ids = Vec::with_capacity(teams.len());
+    for (i, team) in teams.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO event_teams (competition_id, number) VALUES (?1, ?2)",
+            params![event_id, i as i64 + 1],
+        )?;
+        let team_id = conn.last_insert_rowid();
+        for (slot, name) in team.iter().enumerate() {
+            let player = models::get_or_create_player(conn, name)?;
+            conn.execute(
+                "INSERT INTO event_team_members (team_id, slot, player_id) VALUES (?1, ?2, ?3)",
+                params![team_id, slot as i64 + 1, player.id],
+            )?;
+        }
+        team_ids.push(team_id);
+    }
+    let order = plan(&[], &pairings(&team_ids), &[]);
+    for (i, (a, b)) in order.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO event_fixtures (competition_id, stage, seq, team_a, team_b) VALUES (?1, 'rr', ?2, ?3, ?4)",
+            params![event_id, i as i64 + 1, a, b],
+        )?;
+    }
+    Ok(())
+}
+
+/// Create the tournament, the event, its teams and round-robin fixtures in one
+/// transaction. Returns the event id (the competition id).
+pub fn create_event(conn: &mut Connection, name: &str, teams: &[[String; 2]], now: &str) -> Result<i64, EventError> {
+    let teams = validate_teams(teams)?;
+    let tx = conn.transaction()?;
+    let id = competitions::create(&tx, Kind::Tournament, name, now)?;
+    tx.execute("INSERT INTO events (competition_id) VALUES (?1)", [id])?;
+    insert_teams_and_fixtures(&tx, id, &teams)?;
+    tx.commit()?;
+    Ok(id)
+}
+
+/// Replace all teams and fixtures of an event. Conflict once any fixture has a
+/// session.
+pub fn replace_teams(conn: &mut Connection, id: i64, teams: &[[String; 2]]) -> Result<(), EventError> {
+    let teams = validate_teams(teams)?;
+    let tx = conn.transaction()?;
+    let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE competition_id = ?1)", [id], |r| r.get(0))?;
+    if !exists {
+        return Err(EventError::NotFound(format!("Event #{id} does not exist.")));
+    }
+    let started: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM event_fixtures WHERE competition_id = ?1 AND session_id IS NOT NULL)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if started {
+        return Err(EventError::Conflict("Teams cannot change once a match has started".into()));
+    }
+    tx.execute("DELETE FROM event_fixtures WHERE competition_id = ?1", [id])?;
+    tx.execute(
+        "DELETE FROM event_team_members WHERE team_id IN (SELECT id FROM event_teams WHERE competition_id = ?1)",
+        [id],
+    )?;
+    tx.execute("DELETE FROM event_teams WHERE competition_id = ?1", [id])?;
+    insert_teams_and_fixtures(&tx, id, &teams)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn current_ratings(conn: &Connection) -> Result<HashMap<i64, f64>, EventError> {
+    Ok(crate::elo::get_elo_ratings(conn)?.into_iter().map(|r| (r.player.id, r.rating)).collect())
+}
+
+pub fn load_event(conn: &Connection, id: i64, _now: &str) -> Result<Option<EventView>, EventError> {
+    let ratings = current_ratings(conn)?;
+    load_with(conn, id, &ratings)
+}
+
+/// Newest first, open events before closed ones.
+pub fn list_events(conn: &Connection, _now: &str) -> Result<Vec<EventSummary>, EventError> {
+    let mut stmt = conn.prepare(
+        "SELECT c.id FROM competitions c JOIN events e ON e.competition_id = c.id
+         WHERE c.kind = 'tournament'
+         ORDER BY (e.closed_at IS NOT NULL), c.starts_at DESC, c.id DESC",
+    )?;
+    let ids = stmt.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    let no_ratings = HashMap::new();
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let Some(v) = load_with(conn, id, &no_ratings)? else { continue };
+        let live = || v.fixtures.iter().filter(|f| f.status != "dropped");
+        out.push(EventSummary {
+            id: v.id,
+            name: v.name.clone(),
+            starts_at: v.starts_at.clone(),
+            closed_at: v.closed_at.clone(),
+            teams: v.teams.len(),
+            played: live().filter(|f| f.result.is_some()).count(),
+            total: live().count(),
+        });
+    }
+    Ok(out)
+}
+
+struct Head {
+    name: String,
+    starts_at: String,
+    playoff_size: Option<i64>,
+    best_of: Option<i64>,
+    final_best_of: Option<i64>,
+    third_place: Option<i64>,
+    closed_at: Option<String>,
+    reopened_by: Option<String>,
+    reopened_at: Option<String>,
+}
+
+fn load_teams(conn: &Connection, id: i64, ratings: &HashMap<i64, f64>) -> Result<Vec<TeamView>, EventError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, number, status, late FROM event_teams WHERE competition_id = ?1 ORDER BY number",
+    )?;
+    let mut teams = stmt
+        .query_map([id], |r| {
+            Ok(TeamView { id: r.get(0)?, number: r.get(1)?, status: r.get(2)?, late: r.get::<_, i64>(3)? != 0, members: vec![] })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    let mut stmt = conn.prepare(
+        "SELECT m.team_id, p.id, p.name FROM event_team_members m
+         JOIN event_teams t ON t.id = m.team_id JOIN players p ON p.id = m.player_id
+         WHERE t.competition_id = ?1 ORDER BY m.team_id, m.slot",
+    )?;
+    let rows = stmt
+        .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (team_id, player_id, name) in rows {
+        if let Some(t) = teams.iter_mut().find(|t| t.id == team_id) {
+            let rating = ratings.get(&player_id).copied().unwrap_or(crate::elo::INITIAL_RATING);
+            t.members.push(MemberView { id: player_id, name, rating });
+        }
+    }
+    Ok(teams)
+}
+
+fn load_fixtures(conn: &Connection, id: i64) -> Result<Vec<FixtureView>, EventError> {
+    let mut stmt = conn.prepare(
+        "SELECT f.id, f.stage, f.seq, f.team_a, f.team_b, f.best_of, f.status, f.session_id, s.started_at
+         FROM event_fixtures f LEFT JOIN sessions s ON s.id = f.session_id
+         WHERE f.competition_id = ?1 ORDER BY f.seq, f.id",
+    )?;
+    let mut fixtures = stmt
+        .query_map([id], |r| {
+            Ok(FixtureView {
+                id: r.get(0)?,
+                stage: r.get(1)?,
+                seq: r.get(2)?,
+                team_a: r.get(3)?,
+                team_b: r.get(4)?,
+                best_of: r.get(5)?,
+                status: r.get(6)?,
+                session_id: r.get(7)?,
+                started_at: r.get(8)?,
+                games: vec![],
+                result: None,
+                winner: None,
+                players_a: vec![],
+                players_b: vec![],
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    for f in &mut fixtures {
+        let Some(session_id) = f.session_id else { continue };
+        let mut stmt = conn.prepare(
+            "SELECT id, team1_score, team2_score FROM matches
+             WHERE session_id = ?1 AND team1_score IS NOT NULL AND team2_score IS NOT NULL ORDER BY id",
+        )?;
+        f.games = stmt
+            .query_map([session_id], |r| Ok(GameView { match_id: r.get(0)?, a: r.get(1)?, b: r.get(2)? }))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut stmt = conn.prepare(
+            "SELECT l.team, p.name FROM session_lineup l JOIN players p ON p.id = l.player_id
+             WHERE l.session_id = ?1 ORDER BY p.name",
+        )?;
+        let rows = stmt
+            .query_map([session_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (team, name) in rows {
+            if team == 1 { f.players_a.push(name) } else { f.players_b.push(name) }
+        }
+    }
+    Ok(fixtures)
+}
+
+/// Fill `result` and `winner` from the fixture's games.
+fn set_outcome(f: &mut FixtureView) {
+    if f.stage == "rr" {
+        if let Some(g) = f.games.first() {
+            f.result = Some([g.a, g.b]);
+            f.winner = match g.a.cmp(&g.b) {
+                std::cmp::Ordering::Greater => f.team_a,
+                std::cmp::Ordering::Less => f.team_b,
+                std::cmp::Ordering::Equal => None,
+            };
+        }
+        return;
+    }
+    let games: Vec<(i64, i64)> = f.games.iter().map(|g| (g.a, g.b)).collect();
+    if let TieState::Decided { winner, a, b } = tie_state(&games, f.best_of as u8) {
+        f.result = Some([a as i64, b as i64]);
+        f.winner = match winner {
+            Side::A => f.team_a,
+            Side::B => f.team_b,
+        };
+    }
+}
+
+/// Resolve the final's and third-place tie's sides from the decided semis.
+fn resolve_playoff_sides(fixtures: &mut [FixtureView]) {
+    let semi = |fixtures: &[FixtureView], n: usize| -> Option<(i64, i64)> {
+        let f = fixtures.iter().filter(|f| f.stage == "semi" && f.status != "dropped").nth(n)?;
+        let winner = f.winner?;
+        let loser = if Some(winner) == f.team_a { f.team_b? } else { f.team_a? };
+        Some((winner, loser))
+    };
+    let ((final_a, final_b), (third_a, third_b)) = final_and_third(semi(fixtures, 0), semi(fixtures, 1));
+    for f in fixtures.iter_mut() {
+        let (a, b) = match f.stage.as_str() {
+            "final" => (final_a, final_b),
+            "third" => (third_a, third_b),
+            _ => continue,
+        };
+        f.team_a = f.team_a.or(a);
+        f.team_b = f.team_b.or(b);
+    }
+}
+
+/// Average seconds per game from recent sessions holding exactly one match.
+fn average_game_secs(conn: &Connection) -> Result<f64, EventError> {
+    let avg: Option<f64> = conn.query_row(
+        "SELECT AVG(duration_s) FROM (
+             SELECT s.duration_s FROM sessions s
+             WHERE s.duration_s > 0 AND (SELECT COUNT(*) FROM matches m WHERE m.session_id = s.id) = 1
+             ORDER BY s.id DESC LIMIT ?1)",
+        [RECENT_SESSIONS],
+        |r| r.get(0),
+    )?;
+    Ok(avg.unwrap_or(DEFAULT_GAME_SECS))
+}
+
+fn minutes_left(conn: &Connection, fixtures: &[FixtureView]) -> Result<i64, EventError> {
+    let mut games_left = 0.0;
+    for f in fixtures.iter().filter(|f| f.status != "dropped" && f.result.is_none()) {
+        if f.stage == "rr" {
+            games_left += 1.0;
+        } else {
+            let best_of = f.best_of as u8;
+            let expected = (best_of as f64 + wins_needed(best_of) as f64) / 2.0;
+            games_left += (expected - f.games.len() as f64).max(1.0);
+        }
+    }
+    if games_left == 0.0 {
+        return Ok(0);
+    }
+    let secs = average_game_secs(conn)? * games_left;
+    Ok((secs / 300.0).ceil() as i64 * 5)
+}
+
+fn load_with(conn: &Connection, id: i64, ratings: &HashMap<i64, f64>) -> Result<Option<EventView>, EventError> {
+    let head = conn
+        .query_row(
+            "SELECT c.name, c.starts_at, e.playoff_size, e.best_of, e.final_best_of, e.third_place,
+                    e.closed_at, e.reopened_by, e.reopened_at
+             FROM competitions c JOIN events e ON e.competition_id = c.id
+             WHERE c.id = ?1 AND c.kind = 'tournament'",
+            [id],
+            |r| {
+                Ok(Head {
+                    name: r.get(0)?,
+                    starts_at: r.get(1)?,
+                    playoff_size: r.get(2)?,
+                    best_of: r.get(3)?,
+                    final_best_of: r.get(4)?,
+                    third_place: r.get(5)?,
+                    closed_at: r.get(6)?,
+                    reopened_by: r.get(7)?,
+                    reopened_at: r.get(8)?,
+                })
+            },
+        )
+        .optional()?;
+    let Some(head) = head else { return Ok(None) };
+
+    let teams = load_teams(conn, id, ratings)?;
+    let mut fixtures = load_fixtures(conn, id)?;
+    for f in fixtures.iter_mut() {
+        set_outcome(f);
+    }
+    resolve_playoff_sides(&mut fixtures);
+    for f in fixtures.iter_mut().filter(|f| f.stage == "final" || f.stage == "third") {
+        set_outcome(f);
+    }
+
+    let team_ids: Vec<i64> = teams.iter().map(|t| t.id).collect();
+    let results: Vec<RrResult> = fixtures
+        .iter()
+        .filter(|f| f.stage == "rr" && f.status != "dropped")
+        .filter_map(|f| {
+            let g = f.games.first()?;
+            Some(RrResult { team_a: f.team_a?, team_b: f.team_b?, a: g.a, b: g.b })
+        })
+        .collect();
+    let winner = fixtures.iter().find(|f| f.stage == "final" && f.status != "dropped").and_then(|f| f.winner);
+    let minutes_left = minutes_left(conn, &fixtures)?;
+
+    Ok(Some(EventView {
+        id,
+        name: head.name,
+        starts_at: head.starts_at,
+        closed_at: head.closed_at,
+        reopened_by: head.reopened_by,
+        reopened_at: head.reopened_at,
+        playoff: head.playoff_size.map(|size| PlayoffSettings {
+            size,
+            best_of: head.best_of.unwrap_or(1),
+            final_best_of: head.final_best_of.unwrap_or(1),
+            third_place: head.third_place.unwrap_or(0) != 0,
+        }),
+        standings: table(&team_ids, &results),
+        teams,
+        fixtures,
+        winner,
+        minutes_left,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::order::cost;
+
+    fn teams6() -> Vec<[String; 2]> {
+        ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"]
+            .chunks(2)
+            .map(|c| [c[0].to_string(), c[1].to_string()])
+            .collect()
+    }
+
+    fn done(path: std::path::PathBuf, conn: Connection) {
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn create_builds_teams_members_fixtures() {
+        let (path, mut conn) = crate::db::open_temp("ev_create");
+        let id = create_event(&mut conn, "Kapustnica", &teams6(), "2026-12-10 18:00:00").unwrap();
+        let (kind, name): (String, String) = conn
+            .query_row("SELECT kind, name FROM competitions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((kind.as_str(), name.as_str()), ("tournament", "Kapustnica"));
+        let n_teams: i64 = conn.query_row("SELECT COUNT(*) FROM event_teams WHERE competition_id = ?1", [id], |r| r.get(0)).unwrap();
+        assert_eq!(n_teams, 6);
+        let mut stmt = conn
+            .prepare("SELECT team_a, team_b FROM event_fixtures WHERE competition_id = ?1 AND stage = 'rr' ORDER BY seq")
+            .unwrap();
+        let seq: Vec<(i64, i64)> = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect();
+        drop(stmt);
+        assert_eq!(seq.len(), 15);
+        assert_eq!(cost(&seq), (0, 0));
+        let ann: i64 = conn.query_row("SELECT id FROM players WHERE name = 'A'", [], |r| r.get(0)).unwrap();
+        let member: i64 = conn
+            .query_row(
+                "SELECT player_id FROM event_team_members m JOIN event_teams t ON t.id = m.team_id WHERE t.number = 1 AND m.slot = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(member, ann);
+        done(path, conn);
+    }
+
+    #[test]
+    fn create_rejects_player_in_two_teams() {
+        let (path, mut conn) = crate::db::open_temp("ev_dupe");
+        let teams = vec![["Ann".to_string(), "Bob".to_string()], ["ann".to_string(), "Cy".to_string()]];
+        assert!(matches!(create_event(&mut conn, "X", &teams, "2026-12-10 18:00:00"), Err(EventError::Invalid(_))));
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM competitions", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        done(path, conn);
+    }
+
+    #[test]
+    fn create_rejects_one_team() {
+        let (path, mut conn) = crate::db::open_temp("ev_one");
+        let teams = vec![["Ann".to_string(), "Bob".to_string()]];
+        assert!(matches!(create_event(&mut conn, "X", &teams, "2026-12-10 18:00:00"), Err(EventError::Invalid(_))));
+        done(path, conn);
+    }
+
+    #[test]
+    fn view_round_trip() {
+        let (path, mut conn) = crate::db::open_temp("ev_view");
+        let id = create_event(&mut conn, "Kapustnica", &teams6(), "2026-12-10 18:00:00").unwrap();
+        let v = load_event(&conn, id, "2026-12-10 18:05:00").unwrap().unwrap();
+        assert_eq!(v.fixtures.len(), 15);
+        assert_eq!(v.teams.len(), 6);
+        assert_eq!(v.teams[0].members.len(), 2);
+        assert_eq!(v.teams[0].members[0].rating, crate::elo::INITIAL_RATING);
+        assert_eq!(v.standings.len(), 6);
+        assert!(v.standings.iter().all(|r| r.played == 0));
+        assert_eq!(v.minutes_left, 150);
+        assert!(load_event(&conn, id + 100, "x").unwrap().is_none());
+        let list = list_events(&conn, "x").unwrap();
+        assert_eq!((list[0].teams, list[0].played, list[0].total), (6, 0, 15));
+        done(path, conn);
+    }
+}

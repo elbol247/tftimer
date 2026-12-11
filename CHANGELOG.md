@@ -8,6 +8,7 @@ All notable changes to tftimer are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- Events: set up a one-evening tournament with fixed teams and a match order (`/events`).
 - Players have a preferred position (attacker, defender, both, or both with a
   preference). A player sets their own on their player page with a key linked
   to them; admins can set anyone's. `PUT /players/{id}/position`; `GET /players`

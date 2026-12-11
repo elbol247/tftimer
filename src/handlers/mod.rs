@@ -20,6 +20,7 @@ mod admin;
 mod daily;
 mod docs;
 mod elo;
+mod events;
 mod export;
 mod matches;
 mod players;
@@ -31,6 +32,7 @@ pub use admin::*;
 pub use daily::*;
 pub use docs::*;
 pub use elo::*;
+pub use events::*;
 pub use export::*;
 pub use matches::*;
 pub use players::*;
@@ -44,7 +46,7 @@ pub(crate) fn connect() -> Result<Connection, ApiError> {
 }
 
 /// Validate a player name: non-empty, <= 50 chars after trimming.
-fn validate_player_name(name: &str) -> Result<(), ApiError> {
+pub(crate) fn validate_player_name(name: &str) -> Result<(), ApiError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err(ApiError::BadRequest("Player name cannot be empty or whitespace-only".into()));

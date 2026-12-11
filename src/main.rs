@@ -138,6 +138,10 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
             .route("/competitions", web::post().to(competition_handlers::create_competition))
             .route("/competitions/{id}", web::patch().to(competition_handlers::update_competition))
             .route("/competitions/{id}", web::delete().to(competition_handlers::delete_competition))
+            .route("/events", web::get().to(handlers::list_events))
+            .route("/events", web::post().to(handlers::create_event))
+            .route("/events/{id}", web::get().to(handlers::get_event))
+            .route("/events/{id}/teams", web::put().to(handlers::put_event_teams))
             .route("/sessions/{id}/tournament", web::put().to(competition_handlers::set_session_tournament))
             .route("/sessions/{id}/lineup", web::put().to(handlers::set_session_lineup))
             .route("/sessions/{id}/started_at", web::put().to(handlers::set_session_started_at));
