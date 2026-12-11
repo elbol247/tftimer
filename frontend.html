@@ -1114,6 +1114,7 @@
         },
         
         show(view) {
+            if (this.ev) this.ev.key = null;
             document.querySelectorAll('.nav button').forEach(b => b.classList.remove('active'));
             document.querySelectorAll('.nav button').forEach(b => {
                 if (b.getAttribute('onclick').includes(view)) b.classList.add('active');
@@ -3026,7 +3027,6 @@
             const admin = this.evIsAdmin(), closed = !!v.closed_at;
             const rrOpen = canScore && !v.playoff;
             const po = v.fixtures.filter(f => f.stage !== 'rr' && f.status !== 'dropped').sort((a, b) => a.seq - b.seq);
-            const semis = po.filter(f => f.stage === 'semi');
             const rrDone = live.length > 0 && open.length === 0;
 
             const armBtn = (key, label, armed, onclick) => `<button type="button" class="${ev.armed === key ? 'danger' : 'secondary'}" onclick="${onclick}">${ev.armed === key ? armed : label}</button>`;
@@ -3045,13 +3045,9 @@
 
             // Once played, a team shows the players it was played with.
             const name = (f, side) => {
-                const id = side === 'a' ? f.team_a : f.team_b;
-                if (id == null) {
-                    const s = semis[side === 'a' ? 0 : 1];
-                    return `<span class="ev-wl">${f.stage === 'third' ? 'Loser' : 'Winner'} of match ${s ? s.seq : '?'}</span>`;
-                }
-                const played = side === 'a' ? f.players_a : f.players_b;
-                const names = f.result && played.length ? played : this.evTeamNames(v, id);
+                const sd = this.evSide(v, f, side);
+                if (sd.wait) return `<span class="ev-wl">${esc(sd.wait)}</span>`;
+                const id = sd.id, names = sd.names;
                 return `<span class="ev-tl">Team ${this.evTeamNumber(v, id)}</span><small>${names.map((n, i) => `<span class="ev-nm">${i ? '+\u00a0' : ''}${esc(n)}</span>`).join('')}</small>`;
             };
             const fixtureHtml = f => {
@@ -3076,20 +3072,20 @@
                         const a = this.evAvg(v, f.team_a), b = this.evAvg(v, f.team_b);
                         if (a != null && b != null) {
                             const p = 1 / (1 + 10 ** ((b - a) / 400)), pct = Math.round(Math.max(p, 1 - p) * 100);
-                            meta += pct === 50 ? '<span>even match</span>' : `<span><strong>Team ${this.evTeamNumber(v, p >= 0.5 ? f.team_a : f.team_b)}</strong> ${pct}%</span>`;
+                            meta += pct === 50 ? '<span class="no-print">even match</span>' : `<span class="no-print"><strong>Team ${this.evTeamNumber(v, p >= 0.5 ? f.team_a : f.team_b)}</strong> ${pct}%</span>`;
                         }
                     }
                     if (row && row.kind === 'wait') meta += `<span>${esc(row.text)}</span>`;
                     else {
                         if (row && row.kind === 'bad') meta += `<span class="ev-bad">${esc(row.text)}</span>`;
                         if (f.result) {
-                            meta += '<span class="ev-ok">Saved ✓</span>';
+                            meta += '<span class="ev-ok no-print">Saved ✓</span>';
                             if (rrOpen) meta += `<button type="button" class="${arm ? 'danger' : 'secondary'}" onclick="app.evDelete(${f.id})">${arm ? 'Really delete?' : 'Delete'}</button>`;
-                        } else if (f.session_id) meta += `<span>Started ${esc(this.evHhmm(f.started_at))}</span>`;
+                        } else if (f.session_id) meta += `<span class="no-print">Started ${esc(this.evHhmm(f.started_at))}</span>`;
                         else if (rrOpen) meta += `<button type="button" class="secondary" onclick="app.evStart(${f.id})">Start</button>`;
                     }
                 }
-                return `<div class="ev-fx${f === now ? ' now' : ''}${dropped ? ' dropped no-print' : ''}">
+                return `<div class="ev-fx${f === now ? ' now' : ''}${dropped ? ' dropped' : ''}">
                     <div class="ev-t r${cls('a')}">${name(f, 'a')}</div>
                     <div style="white-space: nowrap;">${sq('a')} : ${sq('b')}</div>
                     <div class="ev-t${cls('b')}">${name(f, 'b')}</div>
@@ -3098,7 +3094,7 @@
             };
 
             // A play-off tie: one score pair per game, opened one at a time.
-            const STAGES = { semi: 'Semi-final', third: '3rd place', final: 'Final' };
+            const STAGES = this.EV_STAGES;
             const tieHtml = f => {
                 const known = f.team_a != null && f.team_b != null;
                 const decided = !!f.result;
@@ -3116,11 +3112,11 @@
                 const games = Array.from({ length: f.best_of }, (_, i) => `<span class="ev-g"><span>G${i + 1}</span>${box(i + 1, 'a')}:${box(i + 1, 'b')}</span>`).join('');
                 let meta = `<span class="ev-n">${f.seq}</span><span class="ev-stage">${STAGES[f.stage]}</span><span>best of ${f.best_of}</span>`;
                 if (f.games.length) meta += `<span><strong>games ${wa}:${wb}</strong></span>`;
-                if (!known) meta += '<span>Waiting for the semi-finals</span>';
+                if (!known) meta += '<span class="no-print">Waiting for the semi-finals</span>';
                 if (row && row.kind === 'wait') meta += `<span>${esc(row.text)}</span>`;
                 else {
                     if (row && row.kind === 'bad') meta += `<span class="ev-bad">${esc(row.text)}</span>`;
-                    if (decided) meta += '<span class="ev-ok">Decided ✓</span>';
+                    if (decided) meta += '<span class="ev-ok no-print">Decided ✓</span>';
                     if (f.session_id && canScore) meta += `<button type="button" class="${arm ? 'danger' : 'secondary'}" onclick="app.evDelete(${f.id})">${arm ? 'Really delete?' : 'Delete'}</button>`;
                     else if (!f.session_id && known && canScore) meta += `<button type="button" class="secondary" onclick="app.evStart(${f.id})">Start</button>`;
                 }
@@ -3222,7 +3218,7 @@
                 const sum = p ? `Top ${p.size} · best of ${p.best_of} · final best of ${p.final_best_of}${p.third_place ? ' · 3rd-place match' : ''}` : '';
                 poHtml = `<div class="card">
                     <h3>Play-off</h3>
-                    <div class="teams-muted" style="margin-bottom: 6px;">${esc(sum)}. Enter the games in order; the next game opens once the one before is saved, and no more once the tie is decided.</div>
+                    <div class="teams-muted" style="margin-bottom: 6px;">${esc(sum)}.<span class="no-print"> Enter the games in order; the next game opens once the one before is saved, and no more once the tie is decided.</span></div>
                     ${winnerHtml}
                     ${po.map(tieHtml).join('')}
                 </div>`;
@@ -3236,7 +3232,7 @@
                     ${!canScore && !closed ? '<div class="teams-muted no-print">Read-only: sign in with an admin key or this event\'s key to enter scores.</div>' : ''}
                     <div class="ev-teams">${teamsHtml}</div>
                     ${admin && !closed && !started ? `<button type="button" class="secondary no-print" onclick="app.evOpenForm(null, ${v.id})">Edit teams</button>` : ''}
-                    <div class="ev-actions no-print">${buttons}</div>${actMsg}${panel}${manual}
+                    <div class="ev-actions no-print">${buttons}</div><div class="no-print">${actMsg}${panel}${manual}</div>
                 </div>
                 <div class="card">
                     <h3>Match order</h3>
@@ -3290,6 +3286,7 @@
         async evPanel(name) {
             const ev = this.ev, v = ev.view;
             ev.panel = ev.panel === name ? null : name;
+            ev.key = null;
             ev.manual = null;
             delete ev.rows.act;
             ev.pd = {};
@@ -3360,16 +3357,22 @@
         // ---- print and copy
         evPrint() { window.print(); },
 
+        EV_STAGES: { semi: 'Semi-final', third: '3rd place', final: 'Final' },
+        // One side of a fixture: the team and the players it was played with, or "Winner/Loser of match N" while unknown.
+        evSide(v, f, which) {
+            const id = which === 'a' ? f.team_a : f.team_b;
+            if (id == null) {
+                const semis = v.fixtures.filter(x => x.stage === 'semi' && x.status !== 'dropped').sort((a, b) => a.seq - b.seq);
+                const s = semis[which === 'a' ? 0 : 1];
+                return { wait: `${f.stage === 'third' ? 'Loser' : 'Winner'} of match ${s ? s.seq : '?'}` };
+            }
+            const played = which === 'a' ? f.players_a : f.players_b;
+            return { id, names: f.result && played.length ? played : this.evTeamNames(v, id) };
+        },
         evName(v, id) { return this.evTeamNames(v, id).join(' + '); },
         evResultsText(v) {
-            const semis = v.fixtures.filter(f => f.stage === 'semi' && f.status !== 'dropped').sort((a, b) => a.seq - b.seq);
-            const STAGES = { semi: 'Semi-final', third: '3rd place', final: 'Final' };
-            const side = (f, which) => {
-                const id = which === 'a' ? f.team_a : f.team_b;
-                if (id != null) return this.evName(v, id);
-                const s = semis[which === 'a' ? 0 : 1];
-                return `${f.stage === 'third' ? 'Loser' : 'Winner'} of match ${s ? s.seq : '?'}`;
-            };
+            const STAGES = this.EV_STAGES;
+            const side = (f, which) => { const sd = this.evSide(v, f, which); return sd.wait || sd.names.join(' + '); };
             const lines = [v.name, '', 'Results:'];
             let inPlayoff = false;
             v.fixtures.filter(f => f.status !== 'dropped').sort((a, b) => a.seq - b.seq).forEach(f => {
@@ -3377,12 +3380,12 @@
                 const gl = f.stage === 'rr' ? '' : f.games.map(g => `${g.a}:${g.b}`).join(', ');
                 lines.push(`${f.seq}. ${f.stage === 'rr' ? '' : STAGES[f.stage] + ': '}${side(f, 'a')} ${f.result ? f.result[0] + ':' + f.result[1] : '–:–'} ${side(f, 'b')}${gl ? ` (${gl})` : ''}`);
             });
-            if (v.winner != null) lines.push('', `Winner: ${this.evName(v, v.winner)}`);
             lines.push('', 'Round-robin standings:');
             v.standings.forEach((s, k) => {
                 const gd = s.goals_for - s.goals_against;
                 lines.push(`${k + 1}. ${this.evName(v, s.team)}: ${s.won} won, ${s.lost} lost${s.drawn ? `, ${s.drawn} drawn` : ''}, goals ${s.goals_for}:${s.goals_against} (${gd > 0 ? '+' + gd : gd})`);
             });
+            if (v.winner != null) lines.push('', `Winner: ${this.evName(v, v.winner)}`);
             return lines.join('\n');
         },
         evCopyResults() { this.evCopy('results', this.evResultsText(this.ev.view)); },
