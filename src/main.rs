@@ -6,6 +6,7 @@ mod competitions;
 mod competition_handlers;
 mod daily_summary;
 mod elo;
+mod events;
 mod handlers;
 mod lineup;
 mod models;
@@ -137,6 +138,22 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
             .route("/competitions", web::post().to(competition_handlers::create_competition))
             .route("/competitions/{id}", web::patch().to(competition_handlers::update_competition))
             .route("/competitions/{id}", web::delete().to(competition_handlers::delete_competition))
+            .route("/events", web::get().to(handlers::list_events))
+            .route("/events", web::post().to(handlers::create_event))
+            .route("/events/{id}", web::get().to(handlers::get_event))
+            .route("/events/{id}/teams", web::put().to(handlers::put_event_teams))
+            .route("/events/{id}/teams", web::post().to(handlers::add_team))
+            .route("/events/{id}/teams/{tid}/members", web::put().to(handlers::put_team_members))
+            .route("/events/{id}/teams/{tid}/later", web::post().to(handlers::team_later))
+            .route("/events/{id}/teams/{tid}/leave", web::post().to(handlers::team_leave))
+            .route("/events/{id}/fixtures/{fid}/start", web::post().to(handlers::start_fixture))
+            .route("/events/{id}/fixtures/{fid}/score", web::put().to(handlers::put_fixture_score))
+            .route("/events/{id}/fixtures/{fid}", web::delete().to(handlers::delete_fixture))
+            .route("/events/{id}/close", web::post().to(handlers::close_event))
+            .route("/events/{id}/reopen", web::post().to(handlers::reopen_event))
+            .route("/events/{id}/key", web::post().to(handlers::create_event_key))
+            .route("/events/{id}/playoff", web::post().to(handlers::create_playoff))
+            .route("/events/{id}/playoff", web::delete().to(handlers::cancel_playoff))
             .route("/sessions/{id}/tournament", web::put().to(competition_handlers::set_session_tournament))
             .route("/sessions/{id}/lineup", web::put().to(handlers::set_session_lineup))
             .route("/sessions/{id}/started_at", web::put().to(handlers::set_session_started_at));

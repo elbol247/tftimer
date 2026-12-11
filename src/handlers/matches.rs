@@ -30,6 +30,8 @@ pub async fn create_match(
         return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
     }
 
+    super::events::guard_event_session(&conn, session_id)?;
+
     // A side left out comes from the current lineup; refuse if that would
     // leave a team with nobody on it.
     let lineup = crate::lineup::get_lineup(&conn, session_id).ctx("Failed to load lineup")?;
@@ -67,11 +69,13 @@ pub async fn create_match(
 /// Run a match write and the full Elo recalculation in ONE transaction, so a
 /// match is never saved without its ratings (or vice versa), and a failure
 /// leaves the database exactly as it was.
-pub(super) fn write_and_rerate<T>(
+pub(crate) fn write_and_rerate<T>(
     conn: &mut Connection,
     write: impl FnOnce(&Connection) -> rusqlite::Result<T>,
 ) -> rusqlite::Result<T> {
-    let tx = conn.transaction()?;
+    // Immediate: take the write lock up front so concurrent writers wait on
+    // busy_timeout instead of failing with SQLITE_BUSY mid-transaction.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let out = write(&tx)?;
     crate::elo::recalculate_in(&tx)?;
     tx.commit()?;
@@ -176,6 +180,7 @@ pub async fn delete_match(
     let mut conn = connect()?;
 
     check_match_in_session(&conn, session_id, match_id)?;
+    super::events::guard_event_session(&conn, session_id)?;
     require_can_modify(&conn, &user, match_id)?;
 
     let deleted = write_and_rerate(&mut conn, |tx| crate::models::delete_match(tx, match_id))
@@ -217,6 +222,7 @@ pub async fn update_match(
     let mut conn = connect()?;
 
     check_match_in_session(&conn, session_id, match_id)?;
+    super::events::guard_event_session(&conn, session_id)?;
     require_can_modify(&conn, &user, match_id)?;
 
     let (t1s, t2s) = match &body.score {

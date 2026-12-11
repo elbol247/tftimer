@@ -41,7 +41,7 @@ fn parse_duration(arg: &str) -> Option<i64> {
 /// Used when a `PATCH /sessions/{id}` request omits the duration: the server
 /// (which owns the authoritative start timestamp and clock) derives the
 /// elapsed time instead of trusting the client.
-fn compute_elapsed_duration(conn: &Connection, session_id: i64) -> Result<i64, ApiError> {
+pub(crate) fn compute_elapsed_duration(conn: &Connection, session_id: i64) -> Result<i64, ApiError> {
     let session = get_session_model(conn, session_id)
         .ctx("Failed to load session")?
         .ok_or_else(|| ApiError::NotFound(format!("Session #{session_id} does not exist.")))?;
@@ -91,6 +91,7 @@ pub async fn create_session(user: AuthUser, data: web::Json<CreateSession>) -> R
         Some(tid) => {
             crate::competitions::check_tournament(&conn, tid, true)
                 .map_err(|e| crate::competition_handlers::competition_error(e, "tournament", tid))?;
+            super::events::guard_event_tournament(&conn, tid)?;
             crate::competitions::get(&conn, tid, &crate::competitions::now_string())
                 .ok()
                 .flatten()
@@ -149,6 +150,7 @@ pub async fn update_session(
     if !crate::db::session_exists(&conn, session_id).ctx("Failed to look up session")? {
         return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
     }
+    super::events::guard_event_session(&conn, session_id)?;
 
     // Explicit duration wins; if omitted/empty, fall back to now - started_at.
     let dur = match data
@@ -211,6 +213,7 @@ pub async fn set_session_started_at(
     if !crate::db::session_exists(&conn, id).ctx("Failed to look up session")? {
         return Err(ApiError::NotFound(format!("Session #{id} does not exist.")));
     }
+    super::events::guard_event_session(&conn, id)?;
     crate::models::set_session_started_at(&conn, id, &started).ctx("Failed to update session")?;
     let sess = crate::models::get_session(&conn, id)
         .ctx("Start time saved but session could not be reloaded")?
@@ -252,6 +255,7 @@ pub async fn delete_session(
     user.require_admin()?;
     let id = path.into_inner();
     let mut conn = connect()?;
+    super::events::guard_event_session(&conn, id)?;
     let outcome = super::matches::write_and_rerate(&mut conn, |tx| {
         crate::models::delete_session(tx, id, query.with_matches)
     })
@@ -365,6 +369,7 @@ pub async fn set_session_lineup(_user: AuthUser, path: web::Path<i64>, data: web
     if !crate::db::session_exists(&conn, session_id).ctx("Failed to look up session")? {
         return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
     }
+    super::events::guard_event_session(&conn, session_id)?;
     // No Elo impact: the lineup is only the default for future matches.
     conn.transaction()
         .and_then(|tx| {
@@ -426,7 +431,7 @@ mod tests {
             tournament_id: None,
         };
         let req = actix_web::test::TestRequest::default().to_http_request();
-        let user = AuthUser { id: 1, name: "t".into(), role: crate::auth::Role::User };
+        let user = AuthUser { id: 1, name: "t".into(), role: crate::auth::Role::User, event_id: None };
         let resp = create_session(user, web::Json(body)).await.respond_to(&req);
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -498,12 +503,12 @@ mod tests {
             insert_session(&mut conn, "2026-12-01 18:00:00", None, &s(&["A"]), &s(&["B"]), None).unwrap()
         };
         let req = actix_web::test::TestRequest::default().to_http_request();
-        let user = AuthUser { id: 1, name: "u".into(), role: crate::auth::Role::User };
+        let user = AuthUser { id: 1, name: "u".into(), role: crate::auth::Role::User, event_id: None };
         let q = || web::Query(DeleteSessionQuery { with_matches: false });
         let resp = delete_session(user, web::Path::from(sid), q()).await.respond_to(&req);
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
-        let admin = AuthUser { id: 2, name: "a".into(), role: crate::auth::Role::Admin };
+        let admin = AuthUser { id: 2, name: "a".into(), role: crate::auth::Role::Admin, event_id: None };
         let resp = delete_session(admin.clone(), web::Path::from(sid), q()).await.respond_to(&req);
         assert_eq!(resp.status(), StatusCode::OK);
         let resp = delete_session(admin, web::Path::from(sid), q()).await.respond_to(&req);
@@ -523,7 +528,7 @@ mod tests {
         };
         let req = actix_web::test::TestRequest::default().to_http_request();
         let call = |id: i64, role, ts: &str| {
-            let user = AuthUser { id, name: "u".into(), role };
+            let user = AuthUser { id, name: "u".into(), role, event_id: None };
             set_session_started_at(user, web::Path::from(sid), web::Json(SetStartedAt { started_at: ts.into() }))
         };
         use crate::auth::Role;

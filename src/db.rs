@@ -70,6 +70,8 @@ pub fn migrate(path: &str) -> Result<()> {
     migrate_add_session_tournament(&conn)?;
     migrate_add_attribution(&conn)?;
     migrate_add_player_position(&conn)?;
+    migrate_add_events(&conn)?;
+    migrate_add_api_key_event(&conn)?;
     if !had_lineup_table {
         crate::lineup::backfill(&conn)?;
     }
@@ -326,6 +328,71 @@ fn migrate_add_player_position(conn: &Connection) -> Result<()> {
     )
 }
 
+/// Add `api_keys.event_id` (nullable; NULL for ordinary keys): the event an
+/// event-scoped key belongs to. Additive `ALTER TABLE ... ADD COLUMN`.
+fn migrate_add_api_key_event(conn: &Connection) -> Result<()> {
+    let has_column: bool = conn
+        .query_row(
+            "SELECT 1 FROM pragma_table_info('api_keys') WHERE name = 'event_id'",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+    if has_column {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "ALTER TABLE api_keys ADD COLUMN event_id INTEGER;",
+    )
+}
+
+/// Event page tables (one-evening tournaments with fixed teams). Additive
+/// `CREATE TABLE IF NOT EXISTS`, safe to run before foreign keys are on.
+fn migrate_add_events(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS events (
+            competition_id INTEGER PRIMARY KEY REFERENCES competitions(id) ON DELETE CASCADE,
+            playoff_size   INTEGER,
+            best_of        INTEGER,
+            final_best_of  INTEGER,
+            third_place    INTEGER,
+            closed_at      TEXT,
+            reopened_by    TEXT,
+            reopened_at    TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS event_teams (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            competition_id INTEGER NOT NULL REFERENCES events(competition_id) ON DELETE CASCADE,
+            number         INTEGER NOT NULL,
+            status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','left')),
+            late           INTEGER NOT NULL DEFAULT 0,
+            UNIQUE (competition_id, number)
+        );
+
+        CREATE TABLE IF NOT EXISTS event_team_members (
+            team_id   INTEGER NOT NULL REFERENCES event_teams(id) ON DELETE CASCADE,
+            slot      INTEGER NOT NULL CHECK (slot IN (1,2)),
+            player_id INTEGER NOT NULL REFERENCES players(id),
+            PRIMARY KEY (team_id, slot)
+        );
+
+        CREATE TABLE IF NOT EXISTS event_fixtures (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            competition_id INTEGER NOT NULL REFERENCES events(competition_id) ON DELETE CASCADE,
+            stage          TEXT NOT NULL CHECK (stage IN ('rr','semi','third','final')),
+            seq            INTEGER NOT NULL,
+            team_a         INTEGER REFERENCES event_teams(id),
+            team_b         INTEGER REFERENCES event_teams(id),
+            best_of        INTEGER NOT NULL DEFAULT 1,
+            session_id     INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+            status         TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','dropped'))
+        );
+        "#,
+    )
+}
+
 /// Migrate a legacy schema where `sessions.duration_s` was NOT NULL.
 /// SQLite cannot alter a column's nullability in place, so rebuild the
 /// table when needed. No-op for already-migrated databases.
@@ -491,6 +558,28 @@ mod position_tests {
         assert!(conn.execute("UPDATE players SET position = 'goalie'", []).is_err());
         for ok in ["attack", "defence", "both", "both_attack", "both_defence"] {
             conn.execute("UPDATE players SET position = ?1", [ok]).unwrap();
+        }
+        drop(conn);
+        let _ = fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod events_tests {
+    use super::*;
+
+    #[test]
+    fn events_migration_is_idempotent() {
+        let path = std::env::temp_dir().join(format!("tftimer_test_events_mig_{}.db", std::process::id()));
+        let _ = fs::remove_file(&path);
+        migrate(path.to_str().unwrap()).unwrap();
+        migrate(path.to_str().unwrap()).unwrap();
+        let conn = open(path.to_str().unwrap()).unwrap();
+        for t in ["events", "event_teams", "event_team_members", "event_fixtures"] {
+            let n: i64 = conn
+                .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [t], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 1, "{t}");
         }
         drop(conn);
         let _ = fs::remove_file(&path);
