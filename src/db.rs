@@ -342,7 +342,7 @@ fn migrate_add_api_key_event(conn: &Connection) -> Result<()> {
         return Ok(());
     }
     conn.execute_batch(
-        "ALTER TABLE api_keys ADD COLUMN event_id INTEGER REFERENCES competitions(id) ON DELETE CASCADE;",
+        "ALTER TABLE api_keys ADD COLUMN event_id INTEGER;",
     )
 }
 

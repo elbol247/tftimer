@@ -200,8 +200,17 @@ pub fn update(conn: &Connection, id: i64, patch: &CompetitionPatch) -> Result<()
 }
 
 /// Delete a competition. Tagged sessions are untagged by `ON DELETE SET NULL`.
+/// Event keys scoped to it are revoked in the same transaction (their rows
+/// stay: sessions and matches reference them for attribution).
 pub fn delete(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
-    Ok(conn.execute("DELETE FROM competitions WHERE id = ?1", [id])? > 0)
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE api_keys SET revoked_at = ?1 WHERE event_id = ?2 AND revoked_at IS NULL",
+        rusqlite::params![now_string(), id],
+    )?;
+    let deleted = tx.execute("DELETE FROM competitions WHERE id = ?1", [id])? > 0;
+    tx.commit()?;
+    Ok(deleted)
 }
 
 /// Ids of the sessions belonging to a competition, ascending.

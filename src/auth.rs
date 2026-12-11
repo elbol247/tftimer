@@ -644,6 +644,7 @@ mod tests {
         assert!(event_key_allows(1, &post, "/events/1/fixtures/3/start"));
         assert!(event_key_allows(1, &put, "/events/1/fixtures/3/score"));
         assert!(event_key_allows(1, &del, "/events/1/fixtures/3"));
+        assert!(event_key_allows(1, &put, "/events/01/fixtures/3/score"));
         assert!(!event_key_allows(1, &put, "/events/12/fixtures/3/score"));
         assert!(!event_key_allows(12, &put, "/events/1/fixtures/3/score"));
         assert!(!event_key_allows(1, &put, "/events/01x/fixtures/3/score"));

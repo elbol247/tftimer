@@ -1560,6 +1560,9 @@ mod tests {
         let reqs: Vec<(Method, String, Value)> = vec![
             (Method::POST, "/sessions".into(), json!({"team1": ["Ann"], "team2": ["Bob"]})),
             (Method::POST, "/events".into(), setup()),
+            (Method::POST, "/keys".into(), json!({"name": "Sneaky", "role": "admin"})),
+            (Method::DELETE, format!("/competitions/{id}"), Value::Null),
+            (Method::POST, "/players/1/merge".into(), json!({"into": 2})),
             (Method::POST, format!("/events/{id}/close"), Value::Null),
             (Method::POST, format!("/events/{id}/reopen"), Value::Null),
             (Method::POST, format!("/events/{id}/key"), Value::Null),
@@ -1576,6 +1579,26 @@ mod tests {
             assert_eq!(status, 403, "{method} {path}");
         }
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions"), 0);
+    }
+
+    #[actix_web::test]
+    async fn deleting_event_revokes_its_key_and_keeps_the_row() {
+        let (_guard, tmp) = db::test_env_db("ev_key_delete");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (id, fx) = make_event(&app, &admin).await;
+        let key = event_key(&app, &admin, id).await;
+        let (status, _) = send(&app, Method::PUT, &format!("/events/{id}/fixtures/{}/score", fx[0]), Some(&key), json!({"a": 10, "b": 8})).await;
+        assert_eq!(status, 200);
+        let (status, _) = send(&app, Method::DELETE, &format!("/competitions/{id}"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+        assert_eq!(count(&conn, &format!("SELECT COUNT(*) FROM api_keys WHERE event_id = {id} AND revoked_at IS NOT NULL")), 1);
+        let (status, v) = send(&app, Method::GET, "/sessions", Some(&key), Value::Null).await;
+        assert_eq!(status, 200);
+        let _ = v;
+        let (status, v) = send(&app, Method::POST, "/sessions", Some(&key), json!({"team1": ["A"], "team2": ["B"]})).await;
+        assert_eq!((status, v["error"].as_str().unwrap()), (401, "Invalid or revoked API key."));
     }
 
     #[actix_web::test]
