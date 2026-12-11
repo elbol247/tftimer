@@ -669,6 +669,219 @@ pub fn delete_fixture_result(conn: &mut Connection, event: i64, fixture: i64) ->
     Ok(())
 }
 
+// ---- Lineup changes during the evening ----
+
+fn playoff_exists(conn: &Connection, event: i64) -> Result<bool, EventError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM event_fixtures WHERE competition_id = ?1 AND stage <> 'rr')",
+        [event],
+        |r| r.get(0),
+    )?)
+}
+
+fn no_playoff_yet(conn: &Connection, event: i64) -> Result<(), EventError> {
+    if playoff_exists(conn, event)? {
+        return Err(EventError::Conflict("The play-off has started; the teams are fixed.".into()));
+    }
+    Ok(())
+}
+
+/// The team's number, after checking it belongs to the event and has not left.
+fn active_team(conn: &Connection, event: i64, team: i64) -> Result<i64, EventError> {
+    let row: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT number, status FROM event_teams WHERE id = ?1 AND competition_id = ?2",
+            params![team, event],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match row {
+        None => Err(EventError::NotFound(format!("Team #{team} does not exist in event #{event}."))),
+        Some((number, status)) if status == "left" => Err(EventError::Conflict(format!("Team {number} has left."))),
+        Some((number, _)) => Ok(number),
+    }
+}
+
+/// Validate a team's two names and resolve them to player ids (creating
+/// players as needed). A player may not be in another active team of the event;
+/// `own_team`'s current members are fine.
+fn resolve_members(
+    conn: &Connection,
+    event: i64,
+    names: &[String; 2],
+    own_team: Option<i64>,
+) -> Result<[i64; 2], EventError> {
+    let mut ids = [0i64; 2];
+    for (slot, name) in names.iter().enumerate() {
+        crate::handlers::validate_player_name(name).map_err(|e| EventError::Invalid(e.message().to_string()))?;
+        ids[slot] = models::get_or_create_player(conn, name.trim())?.id;
+    }
+    if ids[0] == ids[1] {
+        return Err(EventError::Invalid("A team needs two different players.".into()));
+    }
+    for (slot, id) in ids.iter().enumerate() {
+        let taken: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM event_team_members m JOIN event_teams t ON t.id = m.team_id
+             WHERE t.competition_id = ?1 AND t.status = 'active' AND m.player_id = ?2 AND t.id <> ?3)",
+            params![event, id, own_team.unwrap_or(-1)],
+            |r| r.get(0),
+        )?;
+        if taken {
+            return Err(EventError::Invalid(format!("Player '{}' is already in another team.", names[slot].trim())));
+        }
+    }
+    Ok(ids)
+}
+
+/// Re-plan the unplayed round-robin fixtures. Fixtures with a session keep
+/// their `seq`; open fixtures without one are re-ordered after them (late
+/// teams towards the end); dropped fixtures go last. Play-off fixtures are not
+/// touched. Runs inside the caller's transaction.
+pub fn replan(conn: &Connection, event: i64) -> Result<(), EventError> {
+    let rows = |sql: &str| -> Result<Vec<(i64, i64, i64, i64)>, EventError> {
+        let mut stmt = conn.prepare(sql)?;
+        let v = stmt
+            .query_map([event], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    };
+    let history = rows(
+        "SELECT id, seq, team_a, team_b FROM event_fixtures
+         WHERE competition_id = ?1 AND stage = 'rr' AND session_id IS NOT NULL AND status = 'open' ORDER BY seq, id",
+    )?;
+    let pending = rows(
+        "SELECT id, seq, team_a, team_b FROM event_fixtures
+         WHERE competition_id = ?1 AND stage = 'rr' AND session_id IS NULL AND status = 'open' ORDER BY seq, id",
+    )?;
+    let dropped = rows(
+        "SELECT id, seq, team_a, team_b FROM event_fixtures
+         WHERE competition_id = ?1 AND stage = 'rr' AND status = 'dropped' ORDER BY seq, id",
+    )?;
+    let late: Vec<i64> = {
+        let mut stmt =
+            conn.prepare("SELECT id FROM event_teams WHERE competition_id = ?1 AND status = 'active' AND late = 1")?;
+        let v = stmt.query_map([event], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        v
+    };
+    let hist_pairs: Vec<(i64, i64)> = history.iter().map(|h| (h.2, h.3)).collect();
+    let pend_pairs: Vec<(i64, i64)> = pending.iter().map(|p| (p.2, p.3)).collect();
+    let order = plan(&hist_pairs, &pend_pairs, &late);
+
+    let mut seq = history.iter().map(|h| h.1).max().unwrap_or(0);
+    let set_seq = |id: i64, seq: i64| conn.execute("UPDATE event_fixtures SET seq = ?1 WHERE id = ?2", params![seq, id]);
+    for pair in &order {
+        let (id, ..) = pending.iter().find(|p| (p.2, p.3) == *pair).expect("planned fixture was pending");
+        seq += 1;
+        set_seq(*id, seq)?;
+    }
+    for (id, ..) in &dropped {
+        seq += 1;
+        set_seq(*id, seq)?;
+    }
+    Ok(())
+}
+
+/// Swap the members of a team. Fixtures that already have a session keep the
+/// players they were played with (their session lineup).
+pub fn swap_members(conn: &mut Connection, event: i64, team: i64, names: &[String; 2]) -> Result<(), EventError> {
+    let tx = conn.transaction()?;
+    event_open(&tx, event)?;
+    active_team(&tx, event, team)?;
+    let ids = resolve_members(&tx, event, names, Some(team))?;
+    tx.execute("DELETE FROM event_team_members WHERE team_id = ?1", [team])?;
+    for (slot, id) in ids.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO event_team_members (team_id, slot, player_id) VALUES (?1, ?2, ?3)",
+            params![team, slot as i64 + 1, id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Add a late team: it plays every active team once, after the other unplayed
+/// fixtures.
+pub fn add_team(conn: &mut Connection, event: i64, names: &[String; 2]) -> Result<(), EventError> {
+    let tx = conn.transaction()?;
+    event_open(&tx, event)?;
+    no_playoff_yet(&tx, event)?;
+    let total: i64 = tx.query_row("SELECT COUNT(*) FROM event_teams WHERE competition_id = ?1", [event], |r| r.get(0))?;
+    if total as usize >= MAX_TEAMS {
+        return Err(EventError::Invalid(format!("An event has at most {MAX_TEAMS} teams.")));
+    }
+    let ids = resolve_members(&tx, event, names, None)?;
+    let number: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(number), 0) + 1 FROM event_teams WHERE competition_id = ?1",
+        [event],
+        |r| r.get(0),
+    )?;
+    tx.execute("INSERT INTO event_teams (competition_id, number, late) VALUES (?1, ?2, 1)", params![event, number])?;
+    let team = tx.last_insert_rowid();
+    for (slot, id) in ids.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO event_team_members (team_id, slot, player_id) VALUES (?1, ?2, ?3)",
+            params![team, slot as i64 + 1, id],
+        )?;
+    }
+    let others: Vec<i64> = {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM event_teams WHERE competition_id = ?1 AND status = 'active' AND id <> ?2 ORDER BY number",
+        )?;
+        let v = stmt.query_map(params![event, team], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        v
+    };
+    let max_seq: i64 =
+        tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM event_fixtures WHERE competition_id = ?1", [event], |r| r.get(0))?;
+    for (i, other) in others.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO event_fixtures (competition_id, stage, seq, team_a, team_b) VALUES (?1, 'rr', ?2, ?3, ?4)",
+            params![event, max_seq + 1 + i as i64, other, team],
+        )?;
+    }
+    replan(&tx, event)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Mark a team late: its unplayed matches move towards the end.
+pub fn team_later(conn: &mut Connection, event: i64, team: i64) -> Result<(), EventError> {
+    let tx = conn.transaction()?;
+    event_open(&tx, event)?;
+    no_playoff_yet(&tx, event)?;
+    active_team(&tx, event, team)?;
+    tx.execute("UPDATE event_teams SET late = 1 WHERE id = ?1", [team])?;
+    replan(&tx, event)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// A team leaves: its round-robin fixtures without a session are dropped; its
+/// results stay. Refused while it is in a play-off tie that has a session.
+pub fn team_leave(conn: &mut Connection, event: i64, team: i64) -> Result<(), EventError> {
+    let tx = conn.transaction()?;
+    event_open(&tx, event)?;
+    active_team(&tx, event, team)?;
+    let in_tie: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM event_fixtures WHERE competition_id = ?1 AND stage <> 'rr'
+         AND status = 'open' AND session_id IS NOT NULL AND (team_a = ?2 OR team_b = ?2))",
+        params![event, team],
+        |r| r.get(0),
+    )?;
+    if in_tie {
+        return Err(EventError::Conflict("This team is in a play-off tie that has started.".into()));
+    }
+    tx.execute("UPDATE event_teams SET status = 'left' WHERE id = ?1", [team])?;
+    tx.execute(
+        "UPDATE event_fixtures SET status = 'dropped'
+         WHERE competition_id = ?1 AND stage = 'rr' AND session_id IS NULL AND status = 'open'
+         AND (team_a = ?2 OR team_b = ?2)",
+        params![event, team],
+    )?;
+    replan(&tx, event)?;
+    tx.commit()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

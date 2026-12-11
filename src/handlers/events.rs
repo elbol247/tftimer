@@ -107,6 +107,54 @@ pub async fn delete_fixture(user: AuthUser, path: web::Path<(i64, i64)>) -> Resu
     fresh_view(&conn, id)
 }
 
+#[derive(Debug, Deserialize)]
+pub struct TeamPlayers {
+    pub players: [String; 2],
+}
+
+/// `PUT /events/{id}/teams/{tid}/members` (admin): swap a team's players;
+/// played fixtures keep the players they were played with.
+pub async fn put_team_members(
+    user: AuthUser,
+    path: web::Path<(i64, i64)>,
+    body: web::Json<TeamPlayers>,
+) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
+    let (id, tid) = path.into_inner();
+    let mut conn = connect()?;
+    store::swap_members(&mut conn, id, tid, &body.into_inner().players)?;
+    fresh_view(&conn, id)
+}
+
+/// `POST /events/{id}/teams` (admin): add a late team and re-plan.
+pub async fn add_team(user: AuthUser, path: web::Path<i64>, body: web::Json<TeamPlayers>) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
+    let id = path.into_inner();
+    let mut conn = connect()?;
+    store::add_team(&mut conn, id, &body.into_inner().players)?;
+    fresh_view(&conn, id)
+}
+
+/// `POST /events/{id}/teams/{tid}/later` (admin): push the team's unplayed
+/// matches towards the end.
+pub async fn team_later(user: AuthUser, path: web::Path<(i64, i64)>) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
+    let (id, tid) = path.into_inner();
+    let mut conn = connect()?;
+    store::team_later(&mut conn, id, tid)?;
+    fresh_view(&conn, id)
+}
+
+/// `POST /events/{id}/teams/{tid}/leave` (admin): the team leaves; its
+/// unplayed round-robin matches are dropped.
+pub async fn team_leave(user: AuthUser, path: web::Path<(i64, i64)>) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
+    let (id, tid) = path.into_inner();
+    let mut conn = connect()?;
+    store::team_leave(&mut conn, id, tid)?;
+    fresh_view(&conn, id)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::auth::{create_key, test_app, Role};
@@ -438,6 +486,305 @@ mod tests {
         conn.execute("UPDATE event_fixtures SET session_id = ?1 WHERE competition_id = ?2", rusqlite::params![session, id]).unwrap();
 
         let (status, _) = send(&app, Method::PUT, &format!("/events/{id}/teams"), Some(&admin), new_teams).await;
+        assert_eq!(status, 409);
+    }
+
+    // ---- lineup changes ----
+
+    const NAMES12: [&str; 12] = ["Ann", "Bob", "Cy", "Dan", "Eve", "Fay", "Gus", "Hal", "Ivy", "Jon", "Kim", "Lee"];
+
+    /// Create an event with `n` two-player teams from NAMES12 (n <= 6).
+    async fn make_teams(app: &impl actix_web::dev::Service<actix_http::Request, Response = ServiceResponse<BoxBody>, Error = actix_web::Error>, admin: &str, n: usize) -> Value {
+        let teams: Vec<Value> = NAMES12.chunks(2).take(n).map(|c| json!([c[0], c[1]])).collect();
+        let (status, body) = send(app, Method::POST, "/events", Some(admin), json!({ "name": "Evening", "teams": teams })).await;
+        assert_eq!(status, 201);
+        body
+    }
+
+    fn team_id(view: &Value, number: i64) -> i64 {
+        view["teams"].as_array().unwrap().iter().find(|t| t["number"] == number).unwrap()["id"].as_i64().unwrap()
+    }
+
+    fn involves(f: &Value, team: i64) -> bool {
+        f["team_a"] == team || f["team_b"] == team
+    }
+
+    fn rr_pairs(view: &Value) -> Vec<(i64, i64)> {
+        view["fixtures"].as_array().unwrap().iter()
+            .filter(|f| f["stage"] == "rr" && f["status"] == "open")
+            .map(|f| (f["team_a"].as_i64().unwrap(), f["team_b"].as_i64().unwrap()))
+            .collect()
+    }
+
+    fn side_players(f: &Value) -> Vec<String> {
+        ["players_a", "players_b"].iter()
+            .flat_map(|k| f[*k].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()))
+            .collect()
+    }
+
+    #[actix_web::test]
+    async fn swap_keeps_played_players() {
+        let (_guard, tmp) = db::test_env_db("ev_swap_keeps");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 3).await;
+        let id = view["id"].as_i64().unwrap();
+        let t1 = team_id(&view, 1);
+        let fixtures = view["fixtures"].as_array().unwrap();
+        let mine: Vec<&Value> = fixtures.iter().filter(|f| involves(f, t1)).collect();
+        let (first, later) = (mine[0]["id"].as_i64().unwrap(), mine[1]["id"].as_i64().unwrap());
+
+        let (status, body) = send(&app, Method::PUT, &format!("/events/{id}/fixtures/{first}/score"), Some(&admin), json!({"a": 10, "b": 8})).await;
+        assert_eq!(status, 200);
+        let fx_first = body["fixtures"].as_array().unwrap().iter().find(|f| f["id"] == first).unwrap().clone();
+        let match1 = fx_first["games"][0]["match_id"].as_i64().unwrap();
+        let snapshot = |c: &rusqlite::Connection| -> (Vec<(i64, i64)>, Vec<(i64, f64)>) {
+            let mut st = c.prepare("SELECT player_id, team FROM match_players WHERE match_id = ?1 ORDER BY player_id").unwrap();
+            let players = st.query_map([match1], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect();
+            let mut st = c.prepare("SELECT player_id, rating FROM match_ratings WHERE match_id = ?1 ORDER BY player_id").unwrap();
+            let ratings = st.query_map([match1], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect();
+            (players, ratings)
+        };
+        let before = snapshot(&conn);
+        assert_eq!(before.1.len(), 4);
+
+        let (status, body) = send(&app, Method::PUT, &format!("/events/{id}/teams/{t1}/members"), Some(&admin), json!({"players": ["Ann", " Lukas "]})).await;
+        assert_eq!(status, 200);
+        let team = body["teams"].as_array().unwrap().iter().find(|t| t["id"] == t1).unwrap();
+        assert_eq!(team["members"][1]["name"], "Lukas");
+        assert_eq!(snapshot(&conn), before);
+
+        let (status, body) = send(&app, Method::PUT, &format!("/events/{id}/fixtures/{later}/score"), Some(&admin), json!({"a": 10, "b": 8})).await;
+        assert_eq!(status, 200);
+        let find = |id: i64| body["fixtures"].as_array().unwrap().iter().find(|f| f["id"] == id).unwrap().clone();
+        let p_first = side_players(&find(first));
+        assert!(p_first.contains(&"Bob".to_string()) && !p_first.contains(&"Lukas".to_string()));
+        let p_later = side_players(&find(later));
+        assert!(p_later.contains(&"Lukas".to_string()) && !p_later.contains(&"Bob".to_string()));
+        assert_eq!(snapshot(&conn), before);
+    }
+
+    #[actix_web::test]
+    async fn swap_rejects_player_in_other_team() {
+        let (_guard, tmp) = db::test_env_db("ev_swap_other");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 3).await;
+        let id = view["id"].as_i64().unwrap();
+        let t1 = team_id(&view, 1);
+        let url = format!("/events/{id}/teams/{t1}/members");
+
+        let (status, body) = send(&app, Method::PUT, &url, Some(&admin), json!({"players": ["Ann", "cy"]})).await;
+        assert_eq!(status, 400);
+        assert!(body["error"].as_str().unwrap().contains("cy"));
+        // Own current members are fine.
+        let (status, _) = send(&app, Method::PUT, &url, Some(&admin), json!({"players": ["Bob", "Ann"]})).await;
+        assert_eq!(status, 200);
+    }
+
+    #[actix_web::test]
+    async fn swap_rejects_same_player_twice() {
+        let (_guard, tmp) = db::test_env_db("ev_swap_same");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 3).await;
+        let id = view["id"].as_i64().unwrap();
+        let t1 = team_id(&view, 1);
+        let url = format!("/events/{id}/teams/{t1}/members");
+
+        for players in [json!(["Ann", "Ann"]), json!(["Ann", "ANN "]), json!(["Ann", ""])] {
+            let (status, _) = send(&app, Method::PUT, &url, Some(&admin), json!({"players": players})).await;
+            assert_eq!(status, 400);
+        }
+        let (_, body) = send(&app, Method::GET, &format!("/events/{id}"), None, Value::Null).await;
+        assert_eq!(body["teams"][0]["members"][1]["name"], "Bob");
+    }
+
+    #[actix_web::test]
+    async fn add_team_appends_fixtures_late() {
+        let (_guard, tmp) = db::test_env_db("ev_add_team");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 6).await;
+        let id = view["id"].as_i64().unwrap();
+        let fixtures = view["fixtures"].as_array().unwrap().clone();
+        assert_eq!(fixtures.len(), 15);
+        for f in &fixtures[..3] {
+            let (status, _) = send(&app, Method::PUT, &format!("/events/{id}/fixtures/{}/score", f["id"]), Some(&admin), json!({"a": 10, "b": 7})).await;
+            assert_eq!(status, 200);
+        }
+
+        let (status, body) = send(&app, Method::POST, &format!("/events/{id}/teams"), Some(&admin), json!({"players": ["Mia", "Ned"]})).await;
+        assert_eq!(status, 200);
+        let t7 = body["teams"].as_array().unwrap().iter().find(|t| t["number"] == 7).unwrap().clone();
+        assert_eq!(t7["late"], true);
+        assert_eq!(t7["status"], "active");
+        let after = body["fixtures"].as_array().unwrap().clone();
+        assert_eq!(after.len(), 21);
+        let t7 = t7["id"].as_i64().unwrap();
+        // Played fixtures keep their seq.
+        for (old, new) in fixtures[..3].iter().zip(&after[..3]) {
+            assert_eq!(old["id"], new["id"]);
+            assert_eq!(old["seq"], new["seq"]);
+        }
+        // Seqs are 1..=21, distinct; the new team plays all 6 others once.
+        let mut seqs: Vec<i64> = after.iter().map(|f| f["seq"].as_i64().unwrap()).collect();
+        seqs.sort();
+        assert_eq!(seqs, (1..=21).collect::<Vec<_>>());
+        assert_eq!(after.iter().filter(|f| involves(f, t7)).count(), 6);
+        assert_eq!(crate::events::order::cost(&rr_pairs(&body)).0, 0, "no triples");
+        // The late team's matches sit towards the end.
+        let new_avg = after.iter().enumerate().filter(|(_, f)| involves(f, t7)).map(|(i, _)| i).sum::<usize>() as f64 / 6.0;
+        assert!(new_avg > 12.0, "late team's average position {new_avg}");
+    }
+
+    #[actix_web::test]
+    async fn later_moves_team_to_end() {
+        let (_guard, tmp) = db::test_env_db("ev_later");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 6).await;
+        let id = view["id"].as_i64().unwrap();
+        let t1 = team_id(&view, 1);
+        let avg = |v: &Value| -> f64 {
+            let fx = v["fixtures"].as_array().unwrap();
+            let idx: Vec<usize> = fx.iter().enumerate().filter(|(_, f)| involves(f, t1)).map(|(i, _)| i).collect();
+            idx.iter().sum::<usize>() as f64 / idx.len() as f64
+        };
+        let before = avg(&view);
+
+        let (status, body) = send(&app, Method::POST, &format!("/events/{id}/teams/{t1}/later"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+        assert!(avg(&body) > before, "{} vs {before}", avg(&body));
+        assert_eq!(body["teams"][0]["late"], true);
+        assert_eq!(body["fixtures"].as_array().unwrap().len(), 15);
+        assert_eq!(crate::events::order::cost(&rr_pairs(&body)).0, 0, "no triples");
+        // Again, with nothing new to move, it still succeeds.
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/teams/{t1}/later"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+    }
+
+    #[actix_web::test]
+    async fn leave_drops_unplayed_keeps_results() {
+        let (_guard, tmp) = db::test_env_db("ev_leave");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 6).await;
+        let id = view["id"].as_i64().unwrap();
+        let t2 = team_id(&view, 2);
+        let mine: Vec<i64> = view["fixtures"].as_array().unwrap().iter().filter(|f| involves(f, t2)).map(|f| f["id"].as_i64().unwrap()).collect();
+        assert_eq!(mine.len(), 5);
+        for f in &mine[..2] {
+            let (status, _) = send(&app, Method::PUT, &format!("/events/{id}/fixtures/{f}/score"), Some(&admin), json!({"a": 10, "b": 4})).await;
+            assert_eq!(status, 200);
+        }
+        // A started but unscored fixture stays open.
+        send(&app, Method::POST, &format!("/events/{id}/fixtures/{}/start", mine[2]), Some(&admin), Value::Null).await;
+
+        let (status, body) = send(&app, Method::POST, &format!("/events/{id}/teams/{t2}/leave"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+        let fx = body["fixtures"].as_array().unwrap();
+        let status_of = |fid: i64| fx.iter().find(|f| f["id"] == fid).unwrap()["status"].as_str().unwrap().to_string();
+        assert_eq!(mine.iter().map(|f| status_of(*f)).collect::<Vec<_>>(), ["open", "open", "open", "dropped", "dropped"]);
+        assert_eq!(body["teams"].as_array().unwrap().iter().find(|t| t["id"] == t2).unwrap()["status"], "left");
+        // Dropped fixtures sit after all open ones; seqs stay distinct.
+        let mut seqs: Vec<i64> = fx.iter().map(|f| f["seq"].as_i64().unwrap()).collect();
+        seqs.sort();
+        seqs.dedup();
+        assert_eq!(seqs.len(), 15);
+        // Fixtures with a session keep their seq; the rest follow without a gap.
+        let last_played = fx.iter().filter(|f| !f["session_id"].is_null()).map(|f| f["seq"].as_i64().unwrap()).max().unwrap();
+        let mut unplayed: Vec<i64> = fx.iter().filter(|f| f["session_id"].is_null()).map(|f| f["seq"].as_i64().unwrap()).collect();
+        unplayed.sort();
+        assert_eq!(unplayed, (last_played + 1..=last_played + unplayed.len() as i64).collect::<Vec<_>>());
+        let last_open = fx.iter().filter(|f| f["status"] == "open").map(|f| f["seq"].as_i64().unwrap()).max().unwrap();
+        assert!(fx.iter().filter(|f| f["status"] == "dropped").all(|f| f["seq"].as_i64().unwrap() > last_open));
+        // Standings count results only; dropped fixtures don't.
+        for row in body["standings"].as_array().unwrap() {
+            let team = row["team"].as_i64().unwrap();
+            let played = fx.iter().filter(|f| involves(f, team) && !f["result"].is_null()).count();
+            assert_eq!(row["played"].as_i64().unwrap() as usize, played, "team {team}");
+        }
+        let row2 = body["standings"].as_array().unwrap().iter().find(|r| r["team"] == t2).unwrap();
+        assert_eq!(row2["played"], 2);
+
+        let (status, body) = send(&app, Method::POST, &format!("/events/{id}/teams/{t2}/leave"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 409);
+        assert!(body["error"].as_str().unwrap().contains("has left"));
+        let (status, _) = send(&app, Method::PUT, &format!("/events/{id}/teams/{t2}/members"), Some(&admin), json!({"players": ["Cy", "Zed"]})).await;
+        assert_eq!(status, 409);
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/teams/{t2}/later"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 409);
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/teams/999999/leave"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 404);
+        // A leaver's players may join a new team.
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/teams"), Some(&admin), json!({"players": ["Cy", "Zed"]})).await;
+        assert_eq!(status, 200);
+    }
+
+    #[actix_web::test]
+    async fn add_team_after_playoff_409() {
+        let (_guard, tmp) = db::test_env_db("ev_add_playoff");
+        let mut conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 3).await;
+        let id = view["id"].as_i64().unwrap();
+        let (t1, t2) = (team_id(&view, 1), team_id(&view, 2));
+        conn.execute(
+            "INSERT INTO event_fixtures (competition_id, stage, seq, team_a, team_b, best_of) VALUES (?1, 'semi', 100, ?2, ?3, 1)",
+            rusqlite::params![id, t1, t2],
+        ).unwrap();
+
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/teams"), Some(&admin), json!({"players": ["Mia", "Ned"]})).await;
+        assert_eq!(status, 409);
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/teams/{t1}/later"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 409);
+        // Swapping is still allowed.
+        let (status, _) = send(&app, Method::PUT, &format!("/events/{id}/teams/{t1}/members"), Some(&admin), json!({"players": ["Ann", "Lukas"]})).await;
+        assert_eq!(status, 200);
+        // Once the tie has a session, its teams cannot leave.
+        let names = |a: &str, b: &str| vec![a.to_string(), b.to_string()];
+        let session = models::insert_session(&mut conn, "2026-12-11 20:00:00", None, &names("Ann", "Lukas"), &names("Cy", "Dan"), Some(id)).unwrap();
+        conn.execute("UPDATE event_fixtures SET session_id = ?1 WHERE stage = 'semi'", [session]).unwrap();
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/teams/{t1}/leave"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 409);
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/teams/{t2}/leave"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 409);
+    }
+
+    #[actix_web::test]
+    async fn add_team_rejects_thirteenth_and_non_admin() {
+        let (_guard, tmp) = db::test_env_db("ev_add_limit");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let (_, user) = create_key(&conn, "Usr", Role::User, None).unwrap();
+        let app = test_app().await;
+        let teams: Vec<Value> = (0..12).map(|i| json!([format!("P{i}a"), format!("P{i}b")])).collect();
+        let (status, body) = send(&app, Method::POST, "/events", Some(&admin), json!({"name": "Big", "teams": teams})).await;
+        assert_eq!(status, 201);
+        let id = body["id"].as_i64().unwrap();
+        let t1 = team_id(&body, 1);
+
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/teams"), Some(&admin), json!({"players": ["X", "Y"]})).await;
+        assert_eq!(status, 400);
+        for (m, p, b) in [
+            (Method::POST, format!("/events/{id}/teams"), json!({"players": ["X", "Y"]})),
+            (Method::PUT, format!("/events/{id}/teams/{t1}/members"), json!({"players": ["X", "Y"]})),
+            (Method::POST, format!("/events/{id}/teams/{t1}/later"), Value::Null),
+            (Method::POST, format!("/events/{id}/teams/{t1}/leave"), Value::Null),
+        ] {
+            let (status, _) = send(&app, m, &p, Some(&user), b).await;
+            assert_eq!(status, 403);
+        }
+        conn.execute("UPDATE events SET closed_at = '2026-12-11 22:00:00' WHERE competition_id = ?1", [id]).unwrap();
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/teams/{t1}/leave"), Some(&admin), Value::Null).await;
         assert_eq!(status, 409);
     }
 }
