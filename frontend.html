@@ -3001,9 +3001,12 @@
             const t = this.evTeam(v, id);
             return t ? t.number : '?';
         },
-        evAvg(v, id) {
+        // Average Elo of a team, or of the given players when they are its current members (null if one is not).
+        evAvg(v, id, names) {
             const t = this.evTeam(v, id);
-            return t && t.members.length ? t.members.reduce((s, m) => s + m.rating, 0) / t.members.length : null;
+            if (!t) return null;
+            const ms = names ? names.map(n => t.members.find(m => m.name === n)) : t.members;
+            return ms.length && ms.every(Boolean) ? ms.reduce((s, m) => s + m.rating, 0) / ms.length : null;
         },
         evHhmm(ts) { return (ts || '').slice(11, 16); },
         evRrFixtures(v) { return v.fixtures.filter(f => f.stage === 'rr').sort((a, b) => a.seq - b.seq); },
@@ -3033,7 +3036,7 @@
             const teamsHtml = v.teams.map(t => {
                 const trow = ev.rows['t' + t.id];
                 const acts = admin && !closed && t.status === 'active'
-                    ? `<div class="ev-tm-act no-print">${v.playoff ? '' : armBtn('later' + t.id, 'Later', 'Really later?', `app.evTeamLater(${t.id})`)}${armBtn('leave' + t.id, 'Leave', 'Really leave?', `app.evTeamLeave(${t.id})`)}</div>` : '';
+                    ? `<div class="ev-tm-act no-print">${v.playoff ? '' : armBtn('later' + t.id, 'Later', 'Really later?', `app.evTeamLater(${t.id})`) + armBtn('leave' + t.id, 'Leave', 'Really leave?', `app.evTeamLeave(${t.id})`)}</div>` : '';
                 const msg = trow ? `<div class="${trow.kind === 'bad' ? 'ev-bad' : 'teams-muted'}">${esc(trow.text)}</div>` : '';
                 return `
                 <div class="ev-team${nowTeams.includes(t.id) ? ' on' : ''}">
@@ -3069,7 +3072,7 @@
                     if (f === now) meta += '<span class="ev-tag">Playing now</span>';
                     else if (f === next) meta += '<span class="ev-tag">Next</span>';
                     else {
-                        const a = this.evAvg(v, f.team_a), b = this.evAvg(v, f.team_b);
+                        const a = this.evSide(v, f, 'a').avg, b = this.evSide(v, f, 'b').avg;
                         if (a != null && b != null) {
                             const p = 1 / (1 + 10 ** ((b - a) / 400)), pct = Math.round(Math.max(p, 1 - p) * 100);
                             meta += pct === 50 ? '<span class="no-print">even match</span>' : `<span class="no-print"><strong>Team ${this.evTeamNumber(v, p >= 0.5 ? f.team_a : f.team_b)}</strong> ${pct}%</span>`;
@@ -3081,7 +3084,10 @@
                         if (f.result) {
                             meta += '<span class="ev-ok no-print">Saved ✓</span>';
                             if (rrOpen) meta += `<button type="button" class="${arm ? 'danger' : 'secondary'}" onclick="app.evDelete(${f.id})">${arm ? 'Really delete?' : 'Delete'}</button>`;
-                        } else if (f.session_id) meta += `<span class="no-print">Started ${esc(this.evHhmm(f.started_at))}</span>`;
+                        } else if (f.session_id) {
+                            meta += `<span class="no-print">Started ${esc(this.evHhmm(f.started_at))}</span>`;
+                            if (rrOpen) meta += `<button type="button" class="${arm ? 'danger' : 'secondary'}" onclick="app.evDelete(${f.id})">${arm ? 'Really undo?' : 'Undo start'}</button>`;
+                        }
                         else if (rrOpen) meta += `<button type="button" class="secondary" onclick="app.evStart(${f.id})">Start</button>`;
                     }
                 }
@@ -3367,7 +3373,9 @@
                 return { wait: `${f.stage === 'third' ? 'Loser' : 'Winner'} of match ${s ? s.seq : '?'}` };
             }
             const played = which === 'a' ? f.players_a : f.players_b;
-            return { id, names: f.result && played.length ? played : this.evTeamNames(v, id) };
+            // A started fixture keeps the players recorded at Start, even after a swap.
+            const kept = f.session_id && played.length;
+            return { id, names: kept ? played : this.evTeamNames(v, id), avg: this.evAvg(v, id, kept ? played : null) };
         },
         evName(v, id) { return this.evTeamNames(v, id).join(' + '); },
         evResultsText(v) {

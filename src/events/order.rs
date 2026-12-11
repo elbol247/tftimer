@@ -41,6 +41,7 @@ fn step_cost(f: Fixture, p1: Option<Fixture>, p2: Option<Fixture>) -> (usize, us
 }
 
 /// (three-in-a-row appearances, back-to-back appearances) of a sequence.
+#[cfg(test)]
 pub fn cost(seq: &[Fixture]) -> (usize, usize) {
     let (mut triples, mut b2b) = (0, 0);
     for i in 0..seq.len() {

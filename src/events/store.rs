@@ -7,7 +7,8 @@ use super::standings::{table, RrResult, StandingRow};
 use super::Side;
 use crate::competitions::{self, CompetitionError, Kind};
 use crate::models;
-use rusqlite::{params, Connection, OptionalExtension};
+use chrono::NaiveDateTime;
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -17,6 +18,36 @@ const MAX_TEAMS: usize = 12;
 const DEFAULT_GAME_SECS: f64 = 600.0;
 /// How many recent single-match sessions the average game length uses.
 const RECENT_SESSIONS: i64 = 50;
+/// A score entered without Start continues the previous game only if that one
+/// ended at most this long ago.
+const CHAIN_WINDOW_SECS: i64 = 30 * 60;
+/// Shortest duration recorded for a finished game.
+const MIN_GAME_SECS: i64 = 60;
+const TS_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
+
+fn parse_ts(s: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(s, TS_FORMAT).ok()
+}
+
+/// When a game scored without Start is taken to have begun: where the event's
+/// last finished game ended if that was recent, else one average game ago.
+fn score_only_started_at(conn: &Connection, event: i64, now: &str) -> Result<String, EventError> {
+    let Some(now_t) = parse_ts(now) else { return Ok(now.to_string()) };
+    let last_end: Option<String> = conn.query_row(
+        "SELECT MAX(datetime(started_at, '+' || duration_s || ' seconds')) FROM sessions
+         WHERE tournament_id = ?1 AND duration_s IS NOT NULL",
+        [event],
+        |r| r.get(0),
+    )?;
+    if let Some(end) = last_end.as_deref().and_then(parse_ts) {
+        let ago = (now_t - end).num_seconds();
+        if (0..=CHAIN_WINDOW_SECS).contains(&ago) {
+            return Ok(end.format(TS_FORMAT).to_string());
+        }
+    }
+    let avg = average_game_secs(conn)? as i64;
+    Ok((now_t - chrono::Duration::seconds(avg)).format(TS_FORMAT).to_string())
+}
 
 #[derive(Debug)]
 pub enum EventError {
@@ -198,7 +229,7 @@ fn insert_teams_and_fixtures(conn: &Connection, event_id: i64, teams: &[[String;
 /// transaction. Returns the event id (the competition id).
 pub fn create_event(conn: &mut Connection, name: &str, teams: &[[String; 2]], now: &str) -> Result<i64, EventError> {
     let teams = validate_teams(teams)?;
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let id = competitions::create(&tx, Kind::Tournament, name, now)?;
     tx.execute("INSERT INTO events (competition_id) VALUES (?1)", [id])?;
     insert_teams_and_fixtures(&tx, id, &teams)?;
@@ -210,7 +241,7 @@ pub fn create_event(conn: &mut Connection, name: &str, teams: &[[String; 2]], no
 /// session.
 pub fn replace_teams(conn: &mut Connection, id: i64, teams: &[[String; 2]]) -> Result<(), EventError> {
     let teams = validate_teams(teams)?;
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     event_open(&tx, id)?;
     let started: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM event_fixtures WHERE competition_id = ?1 AND session_id IS NOT NULL)",
@@ -399,12 +430,13 @@ fn resolve_playoff_sides(fixtures: &mut [FixtureView]) {
     }
 }
 
-/// Average seconds per game from recent sessions holding exactly one match.
+/// Average seconds per game from recent single-match sessions (under two
+/// minutes is a slip, not a game).
 fn average_game_secs(conn: &Connection) -> Result<f64, EventError> {
     let avg: Option<f64> = conn.query_row(
         "SELECT AVG(duration_s) FROM (
              SELECT s.duration_s FROM sessions s
-             WHERE s.duration_s > 0 AND (SELECT COUNT(*) FROM matches m WHERE m.session_id = s.id) = 1
+             WHERE s.duration_s >= 120 AND (SELECT COUNT(*) FROM matches m WHERE m.session_id = s.id) = 1
              ORDER BY s.id DESC LIMIT ?1)",
         [RECENT_SESSIONS],
         |r| r.get(0),
@@ -551,7 +583,7 @@ fn revoke_event_keys(tx: &Connection, event: i64) -> Result<(), EventError> {
 /// fit the key-name rules). Returns the key row and its plaintext.
 pub fn create_event_key(conn: &mut Connection, event: i64) -> Result<(crate::auth::ApiKeyRow, String), EventError> {
     use crate::auth::{create_key_scoped, KeyError, Role};
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     event_open(&tx, event)?;
     let event_name: String = tx.query_row("SELECT name FROM competitions WHERE id = ?1", [event], |r| r.get(0))?;
     let base: String = format!("Event: {event_name}").chars().take(50).collect();
@@ -578,7 +610,7 @@ pub fn create_event_key(conn: &mut Connection, event: i64) -> Result<(crate::aut
 
 /// Close the event: stamp `closed_at` and the tournament's `ended_at`.
 pub fn close_event(conn: &mut Connection, event: i64, now: &str) -> Result<(), EventError> {
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     event_open(&tx, event)?;
     tx.execute("UPDATE events SET closed_at = ?1 WHERE competition_id = ?2", params![now, event])?;
     tx.execute("UPDATE competitions SET ended_at = ?1 WHERE id = ?2", params![now, event])?;
@@ -589,7 +621,7 @@ pub fn close_event(conn: &mut Connection, event: i64, now: &str) -> Result<(), E
 
 /// Reopen a closed event, recording who did it and when.
 pub fn reopen_event(conn: &mut Connection, event: i64, by: &str, now: &str) -> Result<(), EventError> {
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match event_open(&tx, event) {
         Err(EventError::Conflict(_)) => {}
         Err(e) => return Err(e),
@@ -624,7 +656,7 @@ fn team_names(conn: &Connection, team: i64) -> Result<Vec<String>, EventError> {
     Ok(stmt.query_map([team], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?)
 }
 
-fn session_for(conn: &mut Connection, f: &FixtureView, event: i64, key_id: i64, now: &str) -> Result<i64, EventError> {
+fn session_for(conn: &mut Connection, f: &FixtureView, event: i64, key_id: i64, started_at: &str) -> Result<i64, EventError> {
     if f.status == "dropped" {
         return Err(EventError::Conflict("This fixture was dropped.".into()));
     }
@@ -635,7 +667,7 @@ fn session_for(conn: &mut Connection, f: &FixtureView, event: i64, key_id: i64, 
         return Err(EventError::Conflict("The teams of this fixture are not known yet.".into()));
     };
     let (names_a, names_b) = (team_names(conn, a)?, team_names(conn, b)?);
-    let session = models::insert_session(conn, now, None, &names_a, &names_b, Some(event))?;
+    let session = models::insert_session(conn, started_at, None, &names_a, &names_b, Some(event))?;
     models::set_session_creator(conn, session, key_id)?;
     // Link only if nobody else did meanwhile; the loser of a race removes its
     // fresh (match-less) session and uses the winner's.
@@ -738,7 +770,13 @@ pub fn score_fixture(
             }
         }
     }
-    let session = session_for(conn, &f, event, key_id, now)?;
+    let started_at = if f.session_id.is_none() && f.status != "dropped" {
+        score_only_started_at(conn, event, now)?
+    } else {
+        now.to_string()
+    };
+    let session = session_for(conn, &f, event, key_id, &started_at)?;
+    let finishes = rr || matches!(tie_state(&after, f.best_of as u8), TieState::Decided { .. });
     let winner = match a.cmp(&b) {
         std::cmp::Ordering::Greater => Some(1),
         std::cmp::Ordering::Less => Some(2),
@@ -756,22 +794,27 @@ pub fn score_fixture(
             )
             .optional()?;
         match existing {
-        Some(m) => models::update_match(tx, m, Some(a), Some(b), winner).map(|_| ()),
-        None => {
-            let m = models::insert_match(tx, session, &[], &[], Some(a), Some(b), winner)?;
-            models::set_match_entry(tx, m, key_id, true)
+            Some(m) => models::update_match(tx, m, Some(a), Some(b), winner).map(|_| ())?,
+            None => {
+                let m = models::insert_match(tx, session, &[], &[], Some(a), Some(b), winner)?;
+                models::set_match_entry(tx, m, key_id, true)?;
+            }
         }
+        if finishes {
+            // Only the first finish sets the duration; a rescore keeps it.
+            let started: Option<String> = tx
+                .query_row("SELECT started_at FROM sessions WHERE id = ?1 AND duration_s IS NULL", [session], |r| r.get(0))
+                .optional()?;
+            if let Some(started) = started {
+                let secs = match (parse_ts(now), parse_ts(&started)) {
+                    (Some(n), Some(s)) => (n - s).num_seconds().max(MIN_GAME_SECS),
+                    _ => MIN_GAME_SECS,
+                };
+                tx.execute("UPDATE sessions SET duration_s = ?1 WHERE id = ?2", params![secs, session])?;
+            }
         }
+        Ok(())
     })?;
-
-    if rr || matches!(tie_state(&after, f.best_of as u8), TieState::Decided { .. }) {
-        let unset: bool =
-            conn.query_row("SELECT duration_s IS NULL FROM sessions WHERE id = ?1", [session], |r| r.get(0))?;
-        if unset {
-            let secs = crate::handlers::compute_elapsed_duration(conn, session).unwrap_or(60);
-            models::update_session_duration(conn, session, secs)?;
-        }
-    }
     Ok(())
 }
 
@@ -833,7 +876,7 @@ pub fn create_playoff(
         }
     }
     let third_place = third_place && size == 4;
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     event_open(&tx, event)?;
     if playoff_exists(&tx, event)? {
         return Err(EventError::Conflict("The play-off already exists.".into()));
@@ -882,7 +925,7 @@ pub fn create_playoff(
 /// Remove the play-off and its settings. Conflict if none exists or any of its
 /// ties has a session.
 pub fn cancel_playoff(conn: &mut Connection, event: i64) -> Result<(), EventError> {
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     event_open(&tx, event)?;
     if !playoff_exists(&tx, event)? {
         return Err(EventError::Conflict("There is no play-off.".into()));
@@ -1025,7 +1068,7 @@ pub fn replan(conn: &Connection, event: i64) -> Result<(), EventError> {
 /// Swap the members of a team. Fixtures that already have a session keep the
 /// players they were played with (their session lineup).
 pub fn swap_members(conn: &mut Connection, event: i64, team: i64, names: &[String; 2]) -> Result<(), EventError> {
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     event_open(&tx, event)?;
     active_team(&tx, event, team)?;
     let ids = resolve_members(&tx, event, names, Some(team))?;
@@ -1043,7 +1086,7 @@ pub fn swap_members(conn: &mut Connection, event: i64, team: i64, names: &[Strin
 /// Add a late team: it plays every active team once, after the other unplayed
 /// fixtures.
 pub fn add_team(conn: &mut Connection, event: i64, names: &[String; 2]) -> Result<(), EventError> {
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     event_open(&tx, event)?;
     no_playoff_yet(&tx, event)?;
     let total: i64 = tx.query_row("SELECT COUNT(*) FROM event_teams WHERE competition_id = ?1", [event], |r| r.get(0))?;
@@ -1086,7 +1129,7 @@ pub fn add_team(conn: &mut Connection, event: i64, names: &[String; 2]) -> Resul
 
 /// Mark a team late: its unplayed matches move towards the end.
 pub fn team_later(conn: &mut Connection, event: i64, team: i64) -> Result<(), EventError> {
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     event_open(&tx, event)?;
     no_playoff_yet(&tx, event)?;
     active_team(&tx, event, team)?;
@@ -1096,22 +1139,33 @@ pub fn team_later(conn: &mut Connection, event: i64, team: i64) -> Result<(), Ev
     Ok(())
 }
 
-/// A team leaves: its round-robin fixtures without a session are dropped; its
-/// results stay. Refused while it is in a play-off tie that has a session.
+/// A team leaves: its round-robin fixtures without a result are dropped (a
+/// started one loses its empty session); its results stay. Refused once the
+/// play-off exists.
 pub fn team_leave(conn: &mut Connection, event: i64, team: i64) -> Result<(), EventError> {
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     event_open(&tx, event)?;
     active_team(&tx, event, team)?;
-    let in_tie: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM event_fixtures WHERE competition_id = ?1 AND stage <> 'rr'
-         AND status = 'open' AND session_id IS NOT NULL AND (team_a = ?2 OR team_b = ?2))",
-        params![event, team],
-        |r| r.get(0),
-    )?;
-    if in_tie {
-        return Err(EventError::Conflict("This team is in a play-off tie that has started.".into()));
+    if playoff_exists(&tx, event)? {
+        return Err(EventError::Conflict(
+            "The play-off has started; enter a walkover result or cancel the play-off.".into(),
+        ));
     }
     tx.execute("UPDATE event_teams SET status = 'left' WHERE id = ?1", [team])?;
+    let started: Vec<(i64, i64)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, session_id FROM event_fixtures
+             WHERE competition_id = ?1 AND stage = 'rr' AND status = 'open' AND session_id IS NOT NULL
+             AND (team_a = ?2 OR team_b = ?2)
+             AND NOT EXISTS (SELECT 1 FROM matches m WHERE m.session_id = event_fixtures.session_id)",
+        )?;
+        let rows = stmt.query_map(params![event, team], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (fixture, session) in started {
+        models::delete_session(&tx, session, false)?;
+        tx.execute("UPDATE event_fixtures SET session_id = NULL WHERE id = ?1", [fixture])?;
+    }
     tx.execute(
         "UPDATE event_fixtures SET status = 'dropped'
          WHERE competition_id = ?1 AND stage = 'rr' AND session_id IS NULL AND status = 'open'

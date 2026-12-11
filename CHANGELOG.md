@@ -12,7 +12,7 @@ All notable changes to tftimer are recorded here. The format follows
 - Events view: swap players, add or drop teams, run the play-off, close or reopen the event, create an event key, print the sheet and copy the results.
 - Events: set up a one-evening tournament with fixed teams and a match order (`/events`).
 - Events: enter scores in any order; each match is saved as a session in the event's tournament and counts for Elo.
-- Events: swap a player, add a team, push a late team's matches to the end, or drop a leaving team's remaining matches.
+- Events: swap a player, add a team, push a late team's matches towards the end, or drop a leaving team's remaining matches.
 - Events: play-off for the top 2 or 4 after the round robin, best of 1, 3 or 5, with an optional 3rd-place match.
 - Events: close an event to lock its results (admins can reopen); event matches can only be changed from the event page.
 - Events: optional event key for a shared device; it can only enter that event's scores and stops working when the event is closed.
@@ -25,6 +25,9 @@ All notable changes to tftimer are recorded here. The format follows
   nudge ratings, keep pairs together or apart, re-balance after someone joins
   or leaves, copy the teams as text. Admins can tune the balancer's weights in
   the admin view.
+
+### Fixed
+- Two devices saving a match at the same moment no longer fail with a server error.
 
 ## [1.1.0] - 2026-12-08
 

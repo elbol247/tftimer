@@ -338,7 +338,78 @@ mod tests {
         assert_eq!(count(&conn, &format!("SELECT COUNT(*) FROM sessions WHERE tournament_id = {id}")), 1);
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM matches"), 1);
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM match_ratings"), 4);
-        assert!(count(&conn, "SELECT duration_s FROM sessions") > 0);
+        assert!(count(&conn, "SELECT duration_s FROM sessions") >= 60);
+    }
+
+    fn ts(offset_secs: i64) -> String {
+        (chrono::Local::now() + chrono::Duration::seconds(offset_secs)).format("%Y-%m-%d %H:%M:%S").to_string()
+    }
+
+    fn parse_ts(s: &str) -> chrono::NaiveDateTime {
+        chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap()
+    }
+
+    #[actix_web::test]
+    async fn score_after_start_measures_elapsed_time() {
+        let (_guard, tmp) = db::test_env_db("ev_dur_started");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (id, fx) = make_event(&app, &admin).await;
+        send(&app, Method::POST, &format!("/events/{id}/fixtures/{}/start", fx[0]), Some(&admin), Value::Null).await;
+        conn.execute("UPDATE sessions SET started_at = ?1", [ts(-480)]).unwrap();
+        let (status, _) = send(&app, Method::PUT, &format!("/events/{id}/fixtures/{}/score", fx[0]), Some(&admin), json!({"a": 10, "b": 1})).await;
+        assert_eq!(status, 200);
+        let d = count(&conn, "SELECT duration_s FROM sessions");
+        assert!((420..=540).contains(&d), "duration {d}");
+    }
+
+    #[actix_web::test]
+    async fn score_only_fixture_starts_where_the_previous_one_ended() {
+        let (_guard, tmp) = db::test_env_db("ev_dur_chain");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (id, fx) = make_event(&app, &admin).await;
+        send(&app, Method::PUT, &format!("/events/{id}/fixtures/{}/score", fx[0]), Some(&admin), json!({"a": 10, "b": 8})).await;
+        let started = ts(-1200);
+        conn.execute("UPDATE sessions SET started_at = ?1, duration_s = 300", [&started]).unwrap();
+        let end = (parse_ts(&started) + chrono::Duration::seconds(300)).format("%Y-%m-%d %H:%M:%S").to_string();
+        send(&app, Method::PUT, &format!("/events/{id}/fixtures/{}/score", fx[1]), Some(&admin), json!({"a": 10, "b": 2})).await;
+        let second: String = conn.query_row("SELECT started_at FROM sessions ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(second, end);
+        let d = count(&conn, "SELECT duration_s FROM sessions ORDER BY id DESC LIMIT 1");
+        assert!((840..=960).contains(&d), "duration {d}");
+    }
+
+    #[actix_web::test]
+    async fn score_only_fixture_after_a_stale_one_uses_average_game_length() {
+        let (_guard, tmp) = db::test_env_db("ev_dur_stale");
+        let mut conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        // A 60 s non-event game must not drag the average down (ignored under 120 s).
+        let names = |a: &str, b: &str| vec![a.to_string(), b.to_string()];
+        let s = models::insert_session(&mut conn, &ts(-7200), Some(60), &names("P", "Q"), &names("R", "S"), None).unwrap();
+        models::insert_match(&conn, s, &[], &[], Some(10), Some(1), Some(1)).unwrap();
+        let (id, fx) = make_event(&app, &admin).await;
+        send(&app, Method::PUT, &format!("/events/{id}/fixtures/{}/score", fx[0]), Some(&admin), json!({"a": 10, "b": 8})).await;
+        let d = count(&conn, &format!("SELECT duration_s FROM sessions WHERE tournament_id = {id}"));
+        assert!((540..=660).contains(&d), "duration {d}");
+    }
+
+    #[actix_web::test]
+    async fn rescore_keeps_duration() {
+        let (_guard, tmp) = db::test_env_db("ev_dur_rescore");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (id, fx) = make_event(&app, &admin).await;
+        let url = format!("/events/{id}/fixtures/{}/score", fx[0]);
+        send(&app, Method::PUT, &url, Some(&admin), json!({"a": 10, "b": 8})).await;
+        conn.execute("UPDATE sessions SET duration_s = 777", []).unwrap();
+        send(&app, Method::PUT, &url, Some(&admin), json!({"a": 3, "b": 10})).await;
+        assert_eq!(count(&conn, "SELECT duration_s FROM sessions"), 777);
     }
 
     #[actix_web::test]
@@ -777,14 +848,15 @@ mod tests {
             let (status, _) = send(&app, Method::PUT, &format!("/events/{id}/fixtures/{f}/score"), Some(&admin), json!({"a": 10, "b": 4})).await;
             assert_eq!(status, 200);
         }
-        // A started but unscored fixture stays open.
+        // A started but unscored fixture is undone (empty session removed) and dropped.
         send(&app, Method::POST, &format!("/events/{id}/fixtures/{}/start", mine[2]), Some(&admin), Value::Null).await;
 
         let (status, body) = send(&app, Method::POST, &format!("/events/{id}/teams/{t2}/leave"), Some(&admin), Value::Null).await;
         assert_eq!(status, 200);
         let fx = body["fixtures"].as_array().unwrap();
         let status_of = |fid: i64| fx.iter().find(|f| f["id"] == fid).unwrap()["status"].as_str().unwrap().to_string();
-        assert_eq!(mine.iter().map(|f| status_of(*f)).collect::<Vec<_>>(), ["open", "open", "open", "dropped", "dropped"]);
+        assert_eq!(mine.iter().map(|f| status_of(*f)).collect::<Vec<_>>(), ["open", "open", "dropped", "dropped", "dropped"]);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions"), 2);
         assert_eq!(body["teams"].as_array().unwrap().iter().find(|t| t["id"] == t2).unwrap()["status"], "left");
         // Dropped fixtures sit after all open ones; seqs stay distinct.
         let mut seqs: Vec<i64> = fx.iter().map(|f| f["seq"].as_i64().unwrap()).collect();
@@ -819,6 +891,35 @@ mod tests {
         // A leaver's players may join a new team.
         let (status, _) = send(&app, Method::POST, &format!("/events/{id}/teams"), Some(&admin), json!({"players": ["Cy", "Zed"]})).await;
         assert_eq!(status, 200);
+    }
+
+    #[actix_web::test]
+    async fn leave_removes_an_empty_started_session() {
+        let (_guard, tmp) = db::test_env_db("ev_leave_started");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 4).await;
+        let id = view["id"].as_i64().unwrap();
+        let t1 = team_id(&view, 1);
+        let mine: Vec<i64> = view["fixtures"].as_array().unwrap().iter().filter(|f| involves(f, t1)).map(|f| f["id"].as_i64().unwrap()).collect();
+        let (status, _) = send(&app, Method::PUT, &format!("/events/{id}/fixtures/{}/score", mine[0]), Some(&admin), json!({"a": 10, "b": 4})).await;
+        assert_eq!(status, 200);
+        send(&app, Method::POST, &format!("/events/{id}/fixtures/{}/start", mine[1]), Some(&admin), Value::Null).await;
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions"), 2);
+
+        let (status, body) = send(&app, Method::POST, &format!("/events/{id}/teams/{t1}/leave"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions"), 1, "the empty session is gone");
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM matches"), 1);
+        let f = fixture(&body, mine[1]);
+        assert_eq!(f["status"], "dropped");
+        assert!(f["session_id"].is_null());
+        assert!(!fixture(&body, mine[0])["session_id"].is_null());
+        // Nothing blocks the play-off any more.
+        play_rr(&app, &admin, id, low_wins).await;
+        let (status, _) = playoff(&app, &admin, id, json!({"size": 2, "best_of": 1})).await;
+        assert_eq!(status, 201);
     }
 
     #[actix_web::test]
@@ -1300,17 +1401,11 @@ mod tests {
         assert_eq!(seeded.len(), 4);
         assert!(!seeded.contains(&t1));
 
-        // A leave re-plans: dropped fixtures are renumbered after the play-off, seqs stay distinct.
+        // Once a play-off exists, nobody can leave any more.
         let t5 = team_id(&view, 5);
         let (status, body) = send(&app, Method::POST, &format!("/events/{id}/teams/{t5}/leave"), Some(&admin), Value::Null).await;
-        assert_eq!(status, 200);
-        let fx = body["fixtures"].as_array().unwrap();
-        let mut seqs: Vec<i64> = fx.iter().map(|f| f["seq"].as_i64().unwrap()).collect();
-        seqs.sort();
-        seqs.dedup();
-        assert_eq!(seqs.len(), fx.len());
-        let last_playoff = fx.iter().filter(|f| f["stage"] != "rr").map(|f| f["seq"].as_i64().unwrap()).max().unwrap();
-        assert!(fx.iter().filter(|f| f["status"] == "dropped").all(|f| f["seq"].as_i64().unwrap() > last_playoff));
+        assert_eq!(status, 409);
+        assert_eq!(body["error"], "The play-off has started; enter a walkover result or cancel the play-off.");
     }
 
     #[actix_web::test]
@@ -1423,6 +1518,7 @@ mod tests {
             (Method::POST, format!("/events/{id}/teams"), json!({"players": ["X1", "X2"]})),
             (Method::POST, format!("/events/{id}/teams/{team}/later"), Value::Null),
             (Method::POST, format!("/events/{id}/teams/{team}/leave"), Value::Null),
+            (Method::POST, format!("/events/{id}/key"), Value::Null),
             (Method::POST, format!("/events/{id}/playoff"), json!({"size": 2, "best_of": 1})),
             (Method::DELETE, format!("/events/{id}/playoff"), Value::Null),
             (Method::PUT, format!("/events/{id}/teams"), json!({"teams": [["A1", "A2"], ["B1", "B2"]]})),

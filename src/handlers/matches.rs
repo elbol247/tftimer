@@ -73,7 +73,9 @@ pub(crate) fn write_and_rerate<T>(
     conn: &mut Connection,
     write: impl FnOnce(&Connection) -> rusqlite::Result<T>,
 ) -> rusqlite::Result<T> {
-    let tx = conn.transaction()?;
+    // Immediate: take the write lock up front so concurrent writers wait on
+    // busy_timeout instead of failing with SQLITE_BUSY mid-transaction.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let out = write(&tx)?;
     crate::elo::recalculate_in(&tx)?;
     tx.commit()?;
