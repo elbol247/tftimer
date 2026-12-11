@@ -11,6 +11,7 @@ All notable changes to tftimer are recorded here. The format follows
 - Events: set up a one-evening tournament with fixed teams and a match order (`/events`).
 - Events: enter scores in any order; each match is saved as a session in the event's tournament and counts for Elo.
 - Events: swap a player, add a team, push a late team's matches to the end, or drop a leaving team's remaining matches.
+- Events: play-off for the top 2 or 4 after the round robin, best of 1, 3 or 5, with an optional 3rd-place match.
 - Players have a preferred position (attacker, defender, both, or both with a
   preference). A player sets their own on their player page with a key linked
   to them; admins can set anyone's. `PUT /players/{id}/position`; `GET /players`

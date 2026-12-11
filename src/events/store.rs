@@ -2,7 +2,7 @@
 //! and reading it back as the view model the page renders.
 
 use super::order::{pairings, plan};
-use super::playoff::{check_game, final_and_third, tie_state, wins_needed, TieState};
+use super::playoff::{check_game, final_and_third, seeds, tie_state, wins_needed, TieState};
 use super::standings::{table, RrResult, StandingRow};
 use super::Side;
 use crate::competitions::{self, CompetitionError, Kind};
@@ -559,7 +559,27 @@ fn session_for(conn: &mut Connection, f: &FixtureView, event: i64, key_id: i64, 
             conn.query_row("SELECT session_id FROM event_fixtures WHERE id = ?1", [f.id], |r| r.get(0))?;
         return Ok(winner);
     }
+    if f.stage == "third" || f.stage == "final" {
+        // Fix the sides the read model resolved from the semis.
+        conn.execute("UPDATE event_fixtures SET team_a = ?1, team_b = ?2 WHERE id = ?3", params![a, b, f.id])?;
+    }
     Ok(session)
+}
+
+const RR_LOCKED: &str = "The play-off has started; round-robin results are fixed.";
+
+/// The `seq` of the first third-place/final tie that has a session, if any.
+fn started_later_tie(conn: &Connection, event: i64) -> Result<Option<i64>, EventError> {
+    Ok(conn.query_row(
+        "SELECT MIN(seq) FROM event_fixtures
+         WHERE competition_id = ?1 AND stage IN ('third', 'final') AND session_id IS NOT NULL",
+        [event],
+        |r| r.get(0),
+    )?)
+}
+
+fn semi_locked(seq: i64) -> EventError {
+    EventError::Conflict(format!("Match {seq} is already set up from this semi-final; delete it first."))
 }
 
 /// The fixture's session, created (tagged with the event's tournament, side A
@@ -590,6 +610,9 @@ pub fn score_fixture(
     }
     let games: Vec<(i64, i64)> = f.games.iter().map(|g| (g.a, g.b)).collect();
     let rr = f.stage == "rr";
+    if rr && playoff_exists(conn, event)? {
+        return Err(EventError::Conflict(RR_LOCKED.into()));
+    }
     let game = if rr {
         match game {
             None | Some(1) => 1,
@@ -607,6 +630,24 @@ pub fn score_fixture(
         })?;
         game
     };
+    let mut after = games.clone();
+    match after.get_mut(game as usize - 1) {
+        Some(g) => *g = (a, b),
+        None => after.push((a, b)),
+    }
+    if f.stage == "semi" {
+        let before = tie_state(&games, f.best_of as u8);
+        let flips = match (before, tie_state(&after, f.best_of as u8)) {
+            (TieState::Decided { winner: w0, .. }, TieState::Decided { winner: w1, .. }) => w0 != w1,
+            (TieState::Decided { .. }, _) => true,
+            _ => false,
+        };
+        if flips {
+            if let Some(seq) = started_later_tie(conn, event)? {
+                return Err(semi_locked(seq));
+            }
+        }
+    }
     let session = session_for(conn, &f, event, key_id, now)?;
     let winner = match a.cmp(&b) {
         std::cmp::Ordering::Greater => Some(1),
@@ -633,11 +674,6 @@ pub fn score_fixture(
         }
     })?;
 
-    let mut after = games;
-    match after.get_mut(game as usize - 1) {
-        Some(g) => *g = (a, b),
-        None => after.push((a, b)),
-    }
     if rr || matches!(tie_state(&after, f.best_of as u8), TieState::Decided { .. }) {
         let unset: bool =
             conn.query_row("SELECT duration_s IS NULL FROM sessions WHERE id = ?1", [session], |r| r.get(0))?;
@@ -653,19 +689,128 @@ pub fn score_fixture(
 /// again. A fixture without a session is left as it is.
 pub fn delete_fixture_result(conn: &mut Connection, event: i64, fixture: i64) -> Result<(), EventError> {
     event_open(conn, event)?;
-    let session: Option<Option<i64>> = conn
+    let row: Option<(String, Option<i64>)> = conn
         .query_row(
-            "SELECT session_id FROM event_fixtures WHERE id = ?1 AND competition_id = ?2",
+            "SELECT stage, session_id FROM event_fixtures WHERE id = ?1 AND competition_id = ?2",
             params![fixture, event],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some(session) = session else {
+    let Some((stage, session)) = row else {
         return Err(EventError::NotFound(format!("Fixture #{fixture} does not exist in event #{event}.")));
     };
-    if let Some(session) = session {
-        crate::handlers::write_and_rerate(conn, |tx| models::delete_session(tx, session, true).map(|_| ()))?;
+    if stage == "rr" && playoff_exists(conn, event)? {
+        return Err(EventError::Conflict(RR_LOCKED.into()));
     }
+    if let Some(session) = session {
+        if stage == "semi" {
+            if let Some(seq) = started_later_tie(conn, event)? {
+                return Err(semi_locked(seq));
+            }
+        }
+        crate::handlers::write_and_rerate(conn, |tx| models::delete_session(tx, session, true).map(|_| ()))?;
+        if stage == "third" || stage == "final" {
+            // Sides fixed when the tie started are resolved from the semis again.
+            conn.execute(
+                "UPDATE event_fixtures SET team_a = NULL, team_b = NULL
+                 WHERE id = ?1 AND EXISTS (SELECT 1 FROM event_fixtures s WHERE s.competition_id = ?2 AND s.stage = 'semi')",
+                params![fixture, event],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+// ---- Play-off ----
+
+/// Create the play-off from the final round-robin table: top 2 (a final) or
+/// top 4 (semis, optional third-place match, final). Left teams are not seeded.
+pub fn create_playoff(
+    conn: &mut Connection,
+    event: i64,
+    size: i64,
+    best_of: i64,
+    final_best_of: Option<i64>,
+    third_place: bool,
+) -> Result<(), EventError> {
+    let final_best_of = final_best_of.unwrap_or(best_of);
+    if ![2, 4].contains(&size) {
+        return Err(EventError::Invalid("The play-off size must be 2 or 4.".into()));
+    }
+    for n in [best_of, final_best_of] {
+        if ![1, 3, 5].contains(&n) {
+            return Err(EventError::Invalid("A play-off tie is best of 1, 3 or 5.".into()));
+        }
+    }
+    let third_place = third_place && size == 4;
+    let tx = conn.transaction()?;
+    event_open(&tx, event)?;
+    if playoff_exists(&tx, event)? {
+        return Err(EventError::Conflict("The play-off already exists.".into()));
+    }
+    let view = load_with(&tx, event, &HashMap::new())?
+        .ok_or_else(|| EventError::NotFound(format!("Event #{event} does not exist.")))?;
+    if view.fixtures.iter().any(|f| f.stage == "rr" && f.status == "open" && f.result.is_none()) {
+        return Err(EventError::Conflict(
+            "Every round-robin match needs a result, or must be dropped, before the play-off.".into(),
+        ));
+    }
+    let active: HashSet<i64> = view.teams.iter().filter(|t| t.status == "active").map(|t| t.id).collect();
+    let ranked: Vec<i64> = view.standings.iter().map(|r| r.team).filter(|t| active.contains(t)).collect();
+    if ranked.len() < size as usize {
+        return Err(EventError::Conflict(format!("A top-{size} play-off needs at least {size} teams still playing.")));
+    }
+    let mut seq: i64 =
+        tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM event_fixtures WHERE competition_id = ?1", [event], |r| r.get(0))?;
+    let mut add = |stage: &str, sides: Option<(i64, i64)>, best_of: i64| -> Result<(), EventError> {
+        seq += 1;
+        tx.execute(
+            "INSERT INTO event_fixtures (competition_id, stage, seq, team_a, team_b, best_of) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![event, stage, seq, sides.map(|s| s.0), sides.map(|s| s.1), best_of],
+        )?;
+        Ok(())
+    };
+    let pairs = seeds(&ranked, size as u8);
+    if size == 4 {
+        add("semi", Some(pairs[0]), best_of)?;
+        add("semi", Some(pairs[1]), best_of)?;
+        if third_place {
+            add("third", None, best_of)?;
+        }
+        add("final", None, final_best_of)?;
+    } else {
+        add("final", Some(pairs[0]), final_best_of)?;
+    }
+    tx.execute(
+        "UPDATE events SET playoff_size = ?1, best_of = ?2, final_best_of = ?3, third_place = ?4 WHERE competition_id = ?5",
+        params![size, best_of, final_best_of, third_place as i64, event],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Remove the play-off and its settings. Conflict if none exists or any of its
+/// ties has a session.
+pub fn cancel_playoff(conn: &mut Connection, event: i64) -> Result<(), EventError> {
+    let tx = conn.transaction()?;
+    event_open(&tx, event)?;
+    if !playoff_exists(&tx, event)? {
+        return Err(EventError::Conflict("There is no play-off.".into()));
+    }
+    let started: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM event_fixtures WHERE competition_id = ?1 AND stage <> 'rr' AND session_id IS NOT NULL)",
+        [event],
+        |r| r.get(0),
+    )?;
+    if started {
+        return Err(EventError::Conflict("A play-off tie has already started; delete its results first.".into()));
+    }
+    tx.execute("DELETE FROM event_fixtures WHERE competition_id = ?1 AND stage <> 'rr'", [event])?;
+    tx.execute(
+        "UPDATE events SET playoff_size = NULL, best_of = NULL, final_best_of = NULL, third_place = NULL WHERE competition_id = ?1",
+        [event],
+    )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -736,7 +881,8 @@ fn resolve_members(
 /// Re-plan the unplayed round-robin fixtures. Fixtures with a session keep
 /// their `seq`; open fixtures without one are re-ordered after them (late
 /// teams towards the end); dropped fixtures go last. Play-off fixtures are not
-/// touched. Runs inside the caller's transaction.
+/// touched, and every renumbered fixture comes after them, so seqs never
+/// collide. Runs inside the caller's transaction.
 pub fn replan(conn: &Connection, event: i64) -> Result<(), EventError> {
     let rows = |sql: &str| -> Result<Vec<(i64, i64, i64, i64)>, EventError> {
         let mut stmt = conn.prepare(sql)?;
@@ -767,7 +913,12 @@ pub fn replan(conn: &Connection, event: i64) -> Result<(), EventError> {
     let pend_pairs: Vec<(i64, i64)> = pending.iter().map(|p| (p.2, p.3)).collect();
     let order = plan(&hist_pairs, &pend_pairs, &late);
 
-    let mut seq = history.iter().map(|h| h.1).max().unwrap_or(0);
+    let playoff_max: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM event_fixtures WHERE competition_id = ?1 AND stage <> 'rr'",
+        [event],
+        |r| r.get(0),
+    )?;
+    let mut seq = history.iter().map(|h| h.1).max().unwrap_or(0).max(playoff_max);
     let set_seq = |id: i64, seq: i64| conn.execute("UPDATE event_fixtures SET seq = ?1 WHERE id = ?2", params![seq, id]);
     for pair in &order {
         let (id, ..) = pending.iter().find(|p| (p.2, p.3) == *pair).expect("planned fixture was pending");

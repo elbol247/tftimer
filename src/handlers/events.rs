@@ -155,6 +155,38 @@ pub async fn team_leave(user: AuthUser, path: web::Path<(i64, i64)>) -> Result<H
     fresh_view(&conn, id)
 }
 
+#[derive(Debug, Deserialize)]
+pub struct PlayoffBody {
+    pub size: i64,
+    pub best_of: i64,
+    /// Defaults to `best_of`.
+    #[serde(default)]
+    pub final_best_of: Option<i64>,
+    /// Ignored for a top-2 play-off.
+    #[serde(default)]
+    pub third_place: bool,
+}
+
+/// `POST /events/{id}/playoff` (admin): create the top-2 or top-4 play-off.
+pub async fn create_playoff(user: AuthUser, path: web::Path<i64>, body: web::Json<PlayoffBody>) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
+    let id = path.into_inner();
+    let body = body.into_inner();
+    let mut conn = connect()?;
+    store::create_playoff(&mut conn, id, body.size, body.best_of, body.final_best_of, body.third_place)?;
+    let view = store::load_event(&conn, id, &competitions::now_string())?.ok_or_else(|| event_missing(id))?;
+    Ok(HttpResponse::Created().json(view))
+}
+
+/// `DELETE /events/{id}/playoff` (admin): remove a play-off nobody has started.
+pub async fn cancel_playoff(user: AuthUser, path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
+    let id = path.into_inner();
+    let mut conn = connect()?;
+    store::cancel_playoff(&mut conn, id)?;
+    fresh_view(&conn, id)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::auth::{create_key, test_app, Role};
@@ -786,5 +818,451 @@ mod tests {
         conn.execute("UPDATE events SET closed_at = '2026-12-11 22:00:00' WHERE competition_id = ?1", [id]).unwrap();
         let (status, _) = send(&app, Method::POST, &format!("/events/{id}/teams/{t1}/leave"), Some(&admin), Value::Null).await;
         assert_eq!(status, 409);
+    }
+
+    // ---- play-off ----
+
+    fn fixture(view: &Value, id: i64) -> &Value {
+        view["fixtures"].as_array().unwrap().iter().find(|f| f["id"] == id).unwrap()
+    }
+
+    fn stage<'a>(view: &'a Value, stage: &str) -> Vec<&'a Value> {
+        view["fixtures"].as_array().unwrap().iter().filter(|f| f["stage"] == stage).collect()
+    }
+
+    fn fid(f: &Value) -> i64 {
+        f["id"].as_i64().unwrap()
+    }
+
+    fn team_number(view: &Value, team: &Value) -> i64 {
+        view["teams"].as_array().unwrap().iter().find(|t| t["id"] == *team).unwrap()["number"].as_i64().unwrap()
+    }
+
+    /// Lower team number wins 10-4.
+    fn low_wins(a: i64, b: i64) -> (i64, i64) {
+        if a < b { (10, 4) } else { (4, 10) }
+    }
+
+    /// Score every open, unscored round-robin fixture of the event as `score(number_a, number_b)` says.
+    async fn play_rr(
+        app: &impl actix_web::dev::Service<actix_http::Request, Response = ServiceResponse<BoxBody>, Error = actix_web::Error>,
+        admin: &str,
+        id: i64,
+        score: impl Fn(i64, i64) -> (i64, i64),
+    ) {
+        let (_, view) = send(app, Method::GET, &format!("/events/{id}"), None, Value::Null).await;
+        for fx in view["fixtures"].as_array().unwrap().iter().filter(|x| x["stage"] == "rr" && x["status"] == "open" && x["result"].is_null()) {
+            let (a, b) = score(team_number(&view, &fx["team_a"]), team_number(&view, &fx["team_b"]));
+            let (status, _) = send(app, Method::PUT, &format!("/events/{id}/fixtures/{}/score", fx["id"]), Some(admin), json!({"a": a, "b": b})).await;
+            assert_eq!(status, 200);
+        }
+    }
+
+    async fn playoff(
+        app: &impl actix_web::dev::Service<actix_http::Request, Response = ServiceResponse<BoxBody>, Error = actix_web::Error>,
+        admin: &str,
+        id: i64,
+        body: Value,
+    ) -> (u16, Value) {
+        send(app, Method::POST, &format!("/events/{id}/playoff"), Some(admin), body).await
+    }
+
+    async fn tie_game(
+        app: &impl actix_web::dev::Service<actix_http::Request, Response = ServiceResponse<BoxBody>, Error = actix_web::Error>,
+        admin: &str,
+        id: i64,
+        fixture_id: i64,
+        game: u8,
+        a: i64,
+        b: i64,
+    ) -> (u16, Value) {
+        send(app, Method::PUT, &format!("/events/{id}/fixtures/{fixture_id}/score"), Some(admin), json!({"a": a, "b": b, "game": game})).await
+    }
+
+    #[actix_web::test]
+    async fn playoff_needs_finished_round_robin() {
+        let (_guard, tmp) = db::test_env_db("ev_po_unfinished");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let (_, user) = create_key(&conn, "Usr", Role::User, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 4).await;
+        let id = view["id"].as_i64().unwrap();
+
+        let (status, _) = playoff(&app, &admin, id, json!({"size": 2, "best_of": 1})).await;
+        assert_eq!(status, 409);
+        let (status, _) = playoff(&app, &user, id, json!({"size": 2, "best_of": 1})).await;
+        assert_eq!(status, 403);
+        let (status, _) = playoff(&app, &admin, id + 99, json!({"size": 2, "best_of": 1})).await;
+        assert_eq!(status, 404);
+        // A started but unscored fixture is not a result.
+        let first = fid(&view["fixtures"][0]);
+        for f in view["fixtures"].as_array().unwrap().iter().skip(1) {
+            send(&app, Method::PUT, &format!("/events/{id}/fixtures/{}/score", f["id"]), Some(&admin), json!({"a": 10, "b": 1})).await;
+        }
+        send(&app, Method::POST, &format!("/events/{id}/fixtures/{first}/start"), Some(&admin), Value::Null).await;
+        let (status, _) = playoff(&app, &admin, id, json!({"size": 2, "best_of": 1})).await;
+        assert_eq!(status, 409);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM event_fixtures WHERE stage <> 'rr'"), 0);
+        // Validation.
+        for body in [json!({"size": 3, "best_of": 1}), json!({"size": 2, "best_of": 2}), json!({"size": 2, "best_of": 1, "final_best_of": 7})] {
+            let (status, _) = playoff(&app, &admin, id, body).await;
+            assert_eq!(status, 400);
+        }
+    }
+
+    #[actix_web::test]
+    async fn seeds_top4_from_standings() {
+        let (_guard, tmp) = db::test_env_db("ev_po_seeds");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let teams: Vec<Value> = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"]
+            .chunks(2).map(|c| json!([c[0], c[1]])).collect();
+        let (status, view) = send(&app, Method::POST, "/events", Some(&admin), json!({"name": "K", "teams": teams})).await;
+        assert_eq!(status, 201);
+        let id = view["id"].as_i64().unwrap();
+        // (team_a, team_b, score a, score b) of the kapustnica_2026 standings test.
+        let results: [(i64, i64, i64, i64); 21] = [
+            (1, 2, 10, 8), (1, 4, 10, 4), (2, 3, 5, 10), (1, 6, 4, 10), (1, 3, 3, 10),
+            (2, 4, 4, 10), (3, 6, 10, 3), (1, 5, 10, 2), (2, 6, 6, 10), (4, 5, 10, 4),
+            (5, 6, 4, 10), (3, 4, 10, 4), (2, 5, 10, 4), (4, 6, 3, 10), (3, 5, 10, 0),
+            (7, 1, 3, 10), (7, 4, 4, 10), (7, 3, 8, 10), (7, 6, 4, 10), (7, 2, 4, 10),
+            (7, 5, 3, 10),
+        ];
+        play_rr(&app, &admin, id, |na, nb| {
+            results.iter().find_map(|&(x, y, sa, sb)| {
+                if (x, y) == (na, nb) { Some((sa, sb)) } else if (x, y) == (nb, na) { Some((sb, sa)) } else { None }
+            }).unwrap()
+        }).await;
+        let (status, body) = playoff(&app, &admin, id, json!({"size": 4, "best_of": 3, "third_place": true})).await;
+        assert_eq!(status, 201, "{body}");
+        let semis = stage(&body, "semi");
+        assert_eq!(semis.len(), 2);
+        let pair = |f: &Value| (team_number(&body, &f["team_a"]), team_number(&body, &f["team_b"]));
+        assert_eq!(pair(semis[0]), (3, 4));
+        assert_eq!(pair(semis[1]), (6, 1));
+        assert!(semis.iter().all(|f| f["best_of"] == 3));
+        let third = stage(&body, "third");
+        let fin = stage(&body, "final");
+        assert_eq!((third.len(), fin.len()), (1, 1));
+        assert!(third[0]["team_a"].is_null() && fin[0]["team_b"].is_null());
+        assert_eq!(fin[0]["best_of"], 3);
+        let seqs = [semis[0], semis[1], third[0], fin[0]].map(|f| f["seq"].as_i64().unwrap());
+        assert_eq!(seqs, [22, 23, 24, 25]);
+        assert_eq!(body["playoff"], json!({"size": 4, "best_of": 3, "final_best_of": 3, "third_place": true}));
+        let (status, _) = playoff(&app, &admin, id, json!({"size": 4, "best_of": 1})).await;
+        assert_eq!(status, 409);
+    }
+
+    #[actix_web::test]
+    async fn top2_single_final() {
+        let (_guard, tmp) = db::test_env_db("ev_po_top2");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 3).await;
+        let id = view["id"].as_i64().unwrap();
+        play_rr(&app, &admin, id, low_wins).await;
+
+        let (status, body) = playoff(&app, &admin, id, json!({"size": 2, "best_of": 1, "third_place": true})).await;
+        assert_eq!(status, 201);
+        assert_eq!(stage(&body, "semi").len() + stage(&body, "third").len(), 0);
+        let fin = stage(&body, "final");
+        assert_eq!(fin.len(), 1);
+        assert_eq!(fin[0]["team_a"], team_id(&body, 1));
+        assert_eq!(fin[0]["team_b"], team_id(&body, 2));
+        assert_eq!(body["playoff"]["third_place"], false);
+        assert!(body["winner"].is_null());
+        let final_id = fid(fin[0]);
+        let (status, body) = tie_game(&app, &admin, id, final_id, 1, 3, 10).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["winner"], team_id(&body, 2));
+        assert_eq!(fixture(&body, final_id)["result"], json!([0, 1]));
+    }
+
+    #[actix_web::test]
+    async fn best_of_3_series_in_one_session() {
+        let (_guard, tmp) = db::test_env_db("ev_po_bo3");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 3).await;
+        let id = view["id"].as_i64().unwrap();
+        play_rr(&app, &admin, id, low_wins).await;
+        let (_, body) = playoff(&app, &admin, id, json!({"size": 2, "best_of": 3})).await;
+        let final_id = fid(stage(&body, "final")[0]);
+        let sessions_before = count(&conn, "SELECT COUNT(*) FROM sessions");
+        let matches_before = count(&conn, "SELECT COUNT(*) FROM matches");
+
+        let (status, _) = tie_game(&app, &admin, id, final_id, 1, 10, 3).await;
+        assert_eq!(status, 200);
+        let (status, body) = tie_game(&app, &admin, id, final_id, 2, 2, 10).await;
+        assert_eq!(status, 200);
+        assert!(fixture(&body, final_id)["result"].is_null());
+        let (status, body) = tie_game(&app, &admin, id, final_id, 3, 10, 9).await;
+        assert_eq!(status, 200);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions"), sessions_before + 1);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM matches"), matches_before + 3);
+        let f = fixture(&body, final_id);
+        assert_eq!(f["games"].as_array().unwrap().len(), 3);
+        assert_eq!(f["result"], json!([2, 1]));
+        assert_eq!(body["winner"], team_id(&body, 1));
+        let (status, body) = tie_game(&app, &admin, id, final_id, 4, 10, 9).await;
+        assert_eq!(status, 409, "{body}");
+    }
+
+    #[actix_web::test]
+    async fn final_waits_for_both_semis() {
+        let (_guard, tmp) = db::test_env_db("ev_po_wait");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 4).await;
+        let id = view["id"].as_i64().unwrap();
+        play_rr(&app, &admin, id, low_wins).await;
+        let (status, body) = playoff(&app, &admin, id, json!({"size": 4, "best_of": 1, "third_place": true})).await;
+        assert_eq!(status, 201);
+        let (s1, s2) = (fid(stage(&body, "semi")[0]), fid(stage(&body, "semi")[1]));
+        let (fin, third) = (fid(stage(&body, "final")[0]), fid(stage(&body, "third")[0]));
+        let sessions = count(&conn, "SELECT COUNT(*) FROM sessions");
+
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/fixtures/{fin}/start"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 409);
+        let (status, _) = tie_game(&app, &admin, id, fin, 1, 10, 3).await;
+        assert_eq!(status, 409);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions"), sessions);
+
+        // Semi 2 only: its winner is the final's team_b, its loser the third's.
+        let (w2, l2) = (fixture(&body, s2)["team_a"].clone(), fixture(&body, s2)["team_b"].clone());
+        let (status, body) = tie_game(&app, &admin, id, s2, 1, 10, 2).await;
+        assert_eq!(status, 200);
+        assert!(fixture(&body, fin)["team_a"].is_null());
+        assert_eq!(fixture(&body, fin)["team_b"], w2);
+        assert!(fixture(&body, third)["team_a"].is_null());
+        assert_eq!(fixture(&body, third)["team_b"], l2);
+        let (status, _) = tie_game(&app, &admin, id, fin, 1, 10, 3).await;
+        assert_eq!(status, 409);
+
+        let (w1, l1) = (fixture(&body, s1)["team_a"].clone(), fixture(&body, s1)["team_b"].clone());
+        let (status, body) = tie_game(&app, &admin, id, s1, 1, 10, 2).await;
+        assert_eq!(status, 200);
+        assert_eq!((&fixture(&body, fin)["team_a"], &fixture(&body, fin)["team_b"]), (&w1, &w2));
+        assert_eq!((&fixture(&body, third)["team_a"], &fixture(&body, third)["team_b"]), (&l1, &l2));
+        // Starting the final writes its sides into the table.
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/fixtures/{fin}/start"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+        let stored: (Option<i64>, Option<i64>) = conn
+            .query_row("SELECT team_a, team_b FROM event_fixtures WHERE id = ?1", [fin], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((json!(stored.0), json!(stored.1)), (w1, w2));
+    }
+
+    #[actix_web::test]
+    async fn semi_winner_flip_refused_after_final_started() {
+        let (_guard, tmp) = db::test_env_db("ev_po_flip");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 4).await;
+        let id = view["id"].as_i64().unwrap();
+        play_rr(&app, &admin, id, low_wins).await;
+        let (_, body) = playoff(&app, &admin, id, json!({"size": 4, "best_of": 1})).await;
+        let (s1, s2) = (fid(stage(&body, "semi")[0]), fid(stage(&body, "semi")[1]));
+        let fin = stage(&body, "final")[0];
+        let (final_id, final_seq) = (fid(fin), fin["seq"].as_i64().unwrap());
+        tie_game(&app, &admin, id, s1, 1, 10, 2).await;
+        tie_game(&app, &admin, id, s2, 1, 10, 2).await;
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/fixtures/{final_id}/start"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+
+        let msg = format!("Match {final_seq} is already set up from this semi-final; delete it first.");
+        let (status, body) = tie_game(&app, &admin, id, s1, 1, 2, 10).await;
+        assert_eq!(status, 409);
+        assert_eq!(body["error"], msg);
+        let (status, body) = send(&app, Method::DELETE, &format!("/events/{id}/fixtures/{s1}"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 409);
+        assert_eq!(body["error"], msg);
+        // Nothing changed; once the final's session is gone the semi can change.
+        let (_, view) = send(&app, Method::GET, &format!("/events/{id}"), None, Value::Null).await;
+        assert_eq!(fixture(&view, s1)["result"], json!([1, 0]));
+        let (status, _) = send(&app, Method::DELETE, &format!("/events/{id}/fixtures/{final_id}"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+        let (status, body) = tie_game(&app, &admin, id, s1, 1, 2, 10).await;
+        assert_eq!(status, 200);
+        assert_eq!(fixture(&body, final_id)["team_a"], fixture(&body, s1)["team_b"]);
+    }
+
+    #[actix_web::test]
+    async fn semi_same_winner_rescore_ok() {
+        let (_guard, tmp) = db::test_env_db("ev_po_same");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 4).await;
+        let id = view["id"].as_i64().unwrap();
+        play_rr(&app, &admin, id, low_wins).await;
+        let (_, body) = playoff(&app, &admin, id, json!({"size": 4, "best_of": 3})).await;
+        let (s1, s2) = (fid(stage(&body, "semi")[0]), fid(stage(&body, "semi")[1]));
+        let final_id = fid(stage(&body, "final")[0]);
+        for s in [s1, s2] {
+            tie_game(&app, &admin, id, s, 1, 10, 2).await;
+            tie_game(&app, &admin, id, s, 2, 10, 2).await;
+        }
+        send(&app, Method::POST, &format!("/events/{id}/fixtures/{final_id}/start"), Some(&admin), Value::Null).await;
+        let (status, body) = tie_game(&app, &admin, id, s1, 2, 10, 9).await;
+        assert_eq!(status, 200);
+        assert_eq!(fixture(&body, s1)["games"][1]["a"], 10);
+        assert_eq!(fixture(&body, s1)["games"][1]["b"], 9);
+        assert_eq!(fixture(&body, s1)["result"], json!([2, 0]));
+    }
+
+    #[actix_web::test]
+    async fn final_best_of_5_differs() {
+        let (_guard, tmp) = db::test_env_db("ev_po_bo5");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 4).await;
+        let id = view["id"].as_i64().unwrap();
+        play_rr(&app, &admin, id, low_wins).await;
+        let (status, body) = playoff(&app, &admin, id, json!({"size": 4, "best_of": 1, "final_best_of": 5, "third_place": true})).await;
+        assert_eq!(status, 201);
+        assert_eq!(stage(&body, "semi").iter().map(|f| f["best_of"].clone()).collect::<Vec<_>>(), vec![json!(1), json!(1)]);
+        assert_eq!(stage(&body, "third")[0]["best_of"], 1);
+        assert_eq!(stage(&body, "final")[0]["best_of"], 5);
+        assert_eq!(body["playoff"]["final_best_of"], 5);
+        let (s1, s2) = (fid(stage(&body, "semi")[0]), fid(stage(&body, "semi")[1]));
+        let fin = fid(stage(&body, "final")[0]);
+        tie_game(&app, &admin, id, s1, 1, 10, 2).await;
+        tie_game(&app, &admin, id, s2, 1, 10, 2).await;
+        for g in 1..=2 {
+            let (status, body) = tie_game(&app, &admin, id, fin, g, 10, 5).await;
+            assert_eq!(status, 200);
+            assert!(fixture(&body, fin)["result"].is_null());
+        }
+        let (status, body) = tie_game(&app, &admin, id, fin, 3, 10, 5).await;
+        assert_eq!(status, 200);
+        assert_eq!(fixture(&body, fin)["result"], json!([3, 0]));
+        assert!(body["winner"].is_i64());
+    }
+
+    #[actix_web::test]
+    async fn rr_change_after_playoff_409() {
+        let (_guard, tmp) = db::test_env_db("ev_po_rr_locked");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 3).await;
+        let id = view["id"].as_i64().unwrap();
+        play_rr(&app, &admin, id, low_wins).await;
+        let (status, _) = playoff(&app, &admin, id, json!({"size": 2, "best_of": 1})).await;
+        assert_eq!(status, 201);
+        let rr = fid(&view["fixtures"][0]);
+        let url = format!("/events/{id}/fixtures/{rr}");
+        let (status, _) = send(&app, Method::PUT, &format!("{url}/score"), Some(&admin), json!({"a": 1, "b": 10})).await;
+        assert_eq!(status, 409);
+        let (status, _) = send(&app, Method::DELETE, &url, Some(&admin), Value::Null).await;
+        assert_eq!(status, 409);
+        let (_, v) = send(&app, Method::GET, &format!("/events/{id}"), None, Value::Null).await;
+        assert!(!fixture(&v, rr)["result"].is_null());
+        // After cancelling, round-robin results can change again.
+        let (status, _) = send(&app, Method::DELETE, &format!("/events/{id}/playoff"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+        let (status, _) = send(&app, Method::PUT, &format!("{url}/score"), Some(&admin), json!({"a": 1, "b": 10})).await;
+        assert_eq!(status, 200);
+    }
+
+    #[actix_web::test]
+    async fn cancel_playoff_only_before_any_tie() {
+        let (_guard, tmp) = db::test_env_db("ev_po_cancel");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let (_, user) = create_key(&conn, "Usr", Role::User, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 4).await;
+        let id = view["id"].as_i64().unwrap();
+        let del = format!("/events/{id}/playoff");
+        let (status, _) = send(&app, Method::DELETE, &del, Some(&admin), Value::Null).await;
+        assert_eq!(status, 409);
+        play_rr(&app, &admin, id, low_wins).await;
+
+        playoff(&app, &admin, id, json!({"size": 4, "best_of": 3, "third_place": true})).await;
+        let (status, _) = send(&app, Method::DELETE, &del, Some(&user), Value::Null).await;
+        assert_eq!(status, 403);
+        let (status, body) = send(&app, Method::DELETE, &del, Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+        assert!(body["playoff"].is_null());
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM event_fixtures WHERE stage <> 'rr'"), 0);
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM events WHERE playoff_size IS NULL AND best_of IS NULL AND final_best_of IS NULL AND third_place IS NULL"),
+            1
+        );
+
+        let (status, body) = playoff(&app, &admin, id, json!({"size": 4, "best_of": 1})).await;
+        assert_eq!(status, 201);
+        let s1 = fid(stage(&body, "semi")[0]);
+        tie_game(&app, &admin, id, s1, 1, 10, 2).await;
+        let (status, _) = send(&app, Method::DELETE, &del, Some(&admin), Value::Null).await;
+        assert_eq!(status, 409);
+        send(&app, Method::DELETE, &format!("/events/{id}/fixtures/{s1}"), Some(&admin), Value::Null).await;
+        let (status, _) = send(&app, Method::DELETE, &del, Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+    }
+
+    #[actix_web::test]
+    async fn left_team_not_seeded() {
+        let (_guard, tmp) = db::test_env_db("ev_po_left");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 5).await;
+        let id = view["id"].as_i64().unwrap();
+        let t1 = team_id(&view, 1);
+        // Team 1 wins three games 10-1, then leaves; its fourth match is dropped.
+        let mine: Vec<&Value> = view["fixtures"].as_array().unwrap().iter().filter(|f| involves(f, t1)).collect();
+        assert_eq!(mine.len(), 4);
+        for fx in &mine[..3] {
+            let (a, b) = if fx["team_a"] == t1 { (10, 1) } else { (1, 10) };
+            let (status, _) = send(&app, Method::PUT, &format!("/events/{id}/fixtures/{}/score", fx["id"]), Some(&admin), json!({"a": a, "b": b})).await;
+            assert_eq!(status, 200);
+        }
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/teams/{t1}/leave"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+        play_rr(&app, &admin, id, low_wins).await;
+        let (_, v) = send(&app, Method::GET, &format!("/events/{id}"), None, Value::Null).await;
+        assert_eq!(v["standings"][0]["team"], t1, "the left team still tops the table");
+
+        let (status, body) = playoff(&app, &admin, id, json!({"size": 4, "best_of": 1})).await;
+        assert_eq!(status, 201);
+        let seeded: Vec<i64> = stage(&body, "semi").iter().flat_map(|f| [f["team_a"].as_i64().unwrap(), f["team_b"].as_i64().unwrap()]).collect();
+        assert_eq!(seeded.len(), 4);
+        assert!(!seeded.contains(&t1));
+
+        // A leave re-plans: dropped fixtures are renumbered after the play-off, seqs stay distinct.
+        let t5 = team_id(&view, 5);
+        let (status, body) = send(&app, Method::POST, &format!("/events/{id}/teams/{t5}/leave"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+        let fx = body["fixtures"].as_array().unwrap();
+        let mut seqs: Vec<i64> = fx.iter().map(|f| f["seq"].as_i64().unwrap()).collect();
+        seqs.sort();
+        seqs.dedup();
+        assert_eq!(seqs.len(), fx.len());
+        let last_playoff = fx.iter().filter(|f| f["stage"] != "rr").map(|f| f["seq"].as_i64().unwrap()).max().unwrap();
+        assert!(fx.iter().filter(|f| f["status"] == "dropped").all(|f| f["seq"].as_i64().unwrap() > last_playoff));
+    }
+
+    #[actix_web::test]
+    async fn playoff_needs_enough_active_teams() {
+        let (_guard, tmp) = db::test_env_db("ev_po_few");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let view = make_teams(&app, &admin, 3).await;
+        let id = view["id"].as_i64().unwrap();
+        play_rr(&app, &admin, id, low_wins).await;
+        let (status, _) = playoff(&app, &admin, id, json!({"size": 4, "best_of": 1})).await;
+        assert_eq!(status, 409);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM event_fixtures WHERE stage <> 'rr'"), 0);
     }
 }
