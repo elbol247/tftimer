@@ -270,9 +270,9 @@
         .ev-fx.dropped .ev-t, .ev-fx.dropped .ev-n { text-decoration: line-through; color: #999; }
         .ev-n { font-weight: 800; font-size: 20px; color: #c62828; min-width: 1.6em; }
         .ev-tl { display: block; white-space: nowrap; }
-        .ev-nm { display: block; white-space: nowrap; }
+        .ev-nm { display: block; white-space: normal; overflow-wrap: anywhere; }
         .ev-t { font-weight: 600; overflow-wrap: anywhere; }
-        .ev-t small { display: block; font-weight: 400; color: #666; overflow-wrap: normal; }
+        .ev-t small { display: block; font-weight: 400; color: #666; }
         .ev-t.r { text-align: right; }
         .ev-t.lost { color: #888; font-weight: 500; }
         .ev-t.won .ev-tl::after { content: " ✓"; color: #28a745; }
@@ -2999,7 +2999,7 @@
                 const id = side === 'a' ? f.team_a : f.team_b;
                 const played = side === 'a' ? f.players_a : f.players_b;
                 const names = f.result && played.length ? played : this.evTeamNames(v, id);
-                return `<span class="ev-tl">Team ${this.evTeamNumber(v, id)}</span><small>${names.map((n, i) => `<span class="ev-nm">${i ? '+ ' : ''}${esc(n)}</span>`).join('')}</small>`;
+                return `<span class="ev-tl">Team ${this.evTeamNumber(v, id)}</span><small>${names.map((n, i) => `<span class="ev-nm">${i ? '+\u00a0' : ''}${esc(n)}</span>`).join('')}</small>`;
             };
             const fixtureHtml = f => {
                 const dropped = f.status === 'dropped';
@@ -3058,7 +3058,7 @@
             const stand = `<tr><th>Place</th><th>Team</th><th>Played</th><th>Won</th>${draws ? '<th>Drawn</th>' : ''}<th>Lost</th><th>Goals</th><th>+/−</th></tr>` +
                 v.standings.map((s, k) => {
                     const gd = s.goals_for - s.goals_against;
-                    return `<tr class="${k === 0 && s.played ? 'lead' : ''}"><td class="pl1">${done.length ? k + 1 : ''}</td><td class="tm">Team ${this.evTeamNumber(v, s.team)}<small>${this.evTeamNames(v, s.team).map((n, i) => `<span class="ev-nm">${i ? '+ ' : ''}${esc(n)}</span>`).join('')}</small></td><td>${s.played}</td><td>${s.won}</td>${draws ? `<td>${s.drawn}</td>` : ''}<td>${s.lost}</td><td>${s.goals_for}:${s.goals_against}</td><td>${gd > 0 ? '+' + gd : gd}</td></tr>`;
+                    return `<tr class="${k === 0 && s.played ? 'lead' : ''}"><td class="pl1">${done.length ? k + 1 : ''}</td><td class="tm">Team ${this.evTeamNumber(v, s.team)}<small>${this.evTeamNames(v, s.team).map((n, i) => `<span class="ev-nm">${i ? '+\u00a0' : ''}${esc(n)}</span>`).join('')}</small></td><td>${s.played}</td><td>${s.won}</td>${draws ? `<td>${s.drawn}</td>` : ''}<td>${s.lost}</td><td>${s.goals_for}:${s.goals_against}</td><td>${gd > 0 ? '+' + gd : gd}</td></tr>`;
                 }).join('');
 
             const progress = open.length ? `${done.length} of ${live.length} played · ~${v.minutes_left} min left` : `All ${live.length} played`;
