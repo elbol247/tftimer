@@ -52,18 +52,41 @@ pub fn cost(seq: &[Fixture]) -> (usize, usize) {
     (triples, b2b)
 }
 
-struct Search {
+/// (triples, late penalty, back-to-backs), compared lexicographically.
+type Cost = (usize, usize, usize);
+
+struct Search<'a> {
+    late: &'a [i64],
+    total: usize,
     best: Vec<Fixture>,
-    best_cost: (usize, usize),
+    best_cost: Cost,
+    /// Cost that cannot be beaten: no triples, late fixtures in the last slots, no back-to-backs.
+    floor: Cost,
     nodes: usize,
 }
 
-impl Search {
+impl Search<'_> {
+    fn is_late(&self, f: Fixture) -> bool {
+        self.late.iter().any(|&t| has(f, t))
+    }
+
+    fn cost_of(&self, order: &[Fixture], mut p1: Option<Fixture>, mut p2: Option<Fixture>) -> Cost {
+        let mut total = (0, 0, 0);
+        for (slot, &f) in order.iter().enumerate() {
+            let (t, b) = step_cost(f, p1, p2);
+            let penalty = if self.is_late(f) { self.total - 1 - slot } else { 0 };
+            total = (total.0 + t, total.1 + penalty, total.2 + b);
+            p2 = p1;
+            p1 = Some(f);
+        }
+        total
+    }
+
     fn dfs(
         &mut self,
         remaining: &mut Vec<Fixture>,
         current: &mut Vec<Fixture>,
-        cost_so_far: (usize, usize),
+        cost_so_far: Cost,
         p1: Option<Fixture>,
         p2: Option<Fixture>,
     ) {
@@ -74,20 +97,32 @@ impl Search {
             }
             return;
         }
-        // Candidates cheapest first; the stable sort keeps `pending` order on ties.
+        // Candidates cheapest first (late fixtures held back); the stable sort
+        // keeps `pending` order on ties.
         let mut picks: Vec<Fixture> = remaining.clone();
         picks.sort_by_key(|&f| {
             let (t, b) = step_cost(f, p1, p2);
-            (t, b)
+            (t, self.is_late(f), b)
         });
+        let slot = current.len();
+        let late_left = remaining.iter().filter(|&&f| self.is_late(f)).count();
         for f in picks {
-            if self.nodes >= NODE_BUDGET || self.best_cost == (0, 0) {
+            if self.nodes >= NODE_BUDGET || self.best_cost == self.floor {
                 return;
             }
             self.nodes += 1;
             let (t, b) = step_cost(f, p1, p2);
-            let next = (cost_so_far.0 + t, cost_so_far.1 + b);
-            if next >= self.best_cost {
+            let late_here = self.is_late(f);
+            let penalty = if late_here { self.total - 1 - slot } else { 0 };
+            let next = (
+                cost_so_far.0 + t,
+                cost_so_far.1 + penalty,
+                cost_so_far.2 + b,
+            );
+            // Lower bound: the other late fixtures still left fill the last slots.
+            let others = late_left - late_here as usize;
+            let bound = (next.0, next.1 + others * others.saturating_sub(1) / 2, next.2);
+            if bound >= self.best_cost {
                 continue;
             }
             let pos = remaining
@@ -103,21 +138,6 @@ impl Search {
     }
 }
 
-/// Order one group of fixtures after the given two-fixture tail.
-fn order_group(group: &[Fixture], p1: Option<Fixture>, p2: Option<Fixture>) -> Vec<Fixture> {
-    if group.is_empty() {
-        return Vec::new();
-    }
-    let mut search = Search {
-        best: group.to_vec(),
-        best_cost: (usize::MAX, usize::MAX),
-        nodes: 0,
-    };
-    let mut remaining = group.to_vec();
-    search.dfs(&mut remaining, &mut Vec::new(), (0, 0), p1, p2);
-    search.best
-}
-
 fn tail(seq: &[Fixture]) -> (Option<Fixture>, Option<Fixture>) {
     (
         seq.last().copied(),
@@ -125,19 +145,46 @@ fn tail(seq: &[Fixture]) -> (Option<Fixture>, Option<Fixture>) {
     )
 }
 
-/// Reorder `pending` to minimise (triples, back-to-backs), continuing after the
-/// tail of `history`. Fixtures involving a team in `late` go after all others.
+/// Reorder `pending` to minimise, lexicographically, (three-in-a-row
+/// appearances, late penalty, back-to-back appearances), continuing after the
+/// tail of `history`. Fixtures involving a team in `late` tend towards the end
+/// of the result: each costs its distance from the last slot, but avoiding
+/// triples always outranks lateness.
 pub fn plan(history: &[Fixture], pending: &[Fixture], late: &[i64]) -> Vec<Fixture> {
-    let (late_fx, normal): (Vec<Fixture>, Vec<Fixture>) = pending
+    if pending.is_empty() {
+        return Vec::new();
+    }
+    let late_count = pending
         .iter()
-        .copied()
-        .partition(|&f| late.iter().any(|&t| has(f, t)));
+        .filter(|&&f| late.iter().any(|&t| has(f, t)))
+        .count();
+    let mut search = Search {
+        late,
+        total: pending.len(),
+        best: pending.to_vec(),
+        best_cost: (usize::MAX, usize::MAX, usize::MAX),
+        floor: (0, late_count * late_count.saturating_sub(1) / 2, 0),
+        nodes: 0,
+    };
     let (p1, p2) = tail(history);
-    let mut result = order_group(&normal, p1, p2);
-    let combined: Vec<Fixture> = history.iter().chain(result.iter()).copied().collect();
-    let (p1, p2) = tail(&combined);
-    result.extend(order_group(&late_fx, p1, p2));
-    result
+    if late_count > 0 {
+        // Seed with the best order that ignores lateness, so a tight node
+        // budget never ends up worse than "no triples, wherever late teams land".
+        let mut plain = Search {
+            late: &[],
+            total: pending.len(),
+            best: pending.to_vec(),
+            best_cost: (usize::MAX, usize::MAX, usize::MAX),
+            floor: (0, 0, 0),
+            nodes: 0,
+        };
+        plain.dfs(&mut pending.to_vec(), &mut Vec::new(), (0, 0, 0), p1, p2);
+        search.best_cost = search.cost_of(&plain.best, p1, p2);
+        search.best = plain.best;
+    }
+    let mut remaining = pending.to_vec();
+    search.dfs(&mut remaining, &mut Vec::new(), (0, 0, 0), p1, p2);
+    search.best
 }
 
 #[cfg(test)]
@@ -193,14 +240,21 @@ mod tests {
     }
 
     #[test]
-    fn late_team_last() {
+    fn late_team_tends_last() {
         let result = plan(&[], &all(6), &[5]);
         assert_eq!(result.len(), 15);
-        let first_late = result.iter().position(|&f| has(f, 5)).unwrap();
-        assert!(result[first_late..].iter().all(|&f| has(f, 5)));
-        // Team 5 plays all its fixtures in one block, so triples are unavoidable
-        // there; the fixtures before it must still be clean.
-        assert_eq!(cost(&result[..first_late]), (0, 0));
+        assert_eq!(cost(&result).0, 0);
+        assert!(has(*result.last().unwrap(), 5));
+        assert!(result[..7].iter().all(|&f| !has(f, 5)));
+    }
+
+    #[test]
+    fn fast_enough_with_late_team() {
+        let pending = all(8);
+        let start = Instant::now();
+        let result = plan(&[], &pending, &[8]);
+        assert!(start.elapsed().as_millis() < 200);
+        assert_eq!(cost(&result).0, 0);
     }
 
     #[test]
