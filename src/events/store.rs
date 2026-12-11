@@ -547,7 +547,18 @@ fn session_for(conn: &mut Connection, f: &FixtureView, event: i64, key_id: i64, 
     let (names_a, names_b) = (team_names(conn, a)?, team_names(conn, b)?);
     let session = models::insert_session(conn, now, None, &names_a, &names_b, Some(event))?;
     models::set_session_creator(conn, session, key_id)?;
-    conn.execute("UPDATE event_fixtures SET session_id = ?1 WHERE id = ?2", params![session, f.id])?;
+    // Link only if nobody else did meanwhile; the loser of a race removes its
+    // fresh (match-less) session and uses the winner's.
+    let linked = conn.execute(
+        "UPDATE event_fixtures SET session_id = ?1 WHERE id = ?2 AND session_id IS NULL",
+        params![session, f.id],
+    )?;
+    if linked == 0 {
+        models::delete_session(conn, session, false)?;
+        let winner: i64 =
+            conn.query_row("SELECT session_id FROM event_fixtures WHERE id = ?1", [f.id], |r| r.get(0))?;
+        return Ok(winner);
+    }
     Ok(session)
 }
 
@@ -602,12 +613,23 @@ pub fn score_fixture(
         std::cmp::Ordering::Less => Some(2),
         std::cmp::Ordering::Equal => None,
     };
-    let existing = f.games.get(game as usize - 1).map(|g| g.match_id);
-    crate::handlers::write_and_rerate(conn, |tx| match existing {
+    crate::handlers::write_and_rerate(conn, |tx| {
+        // Re-read inside the transaction: the view above may be stale.
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM matches
+                 WHERE session_id = ?1 AND team1_score IS NOT NULL AND team2_score IS NOT NULL
+                 ORDER BY id LIMIT 1 OFFSET ?2",
+                params![session, game as i64 - 1],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match existing {
         Some(m) => models::update_match(tx, m, Some(a), Some(b), winner).map(|_| ()),
         None => {
             let m = models::insert_match(tx, session, &[], &[], Some(a), Some(b), winner)?;
             models::set_match_entry(tx, m, key_id, true)
+        }
         }
     })?;
 
@@ -700,6 +722,23 @@ mod tests {
         assert!(matches!(create_event(&mut conn, "X", &teams, "2026-12-10 18:00:00"), Err(EventError::Invalid(_))));
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM competitions", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
+        done(path, conn);
+    }
+
+    #[test]
+    fn losing_the_link_race_reuses_the_winners_session() {
+        let (path, mut conn) = crate::db::open_temp("ev_race");
+        let id = create_event(&mut conn, "Race", &teams6(), "2026-12-10 18:00:00").unwrap();
+        let fid: i64 = conn.query_row("SELECT MIN(id) FROM event_fixtures", [], |r| r.get(0)).unwrap();
+        let stale = open_fixture(&conn, id, fid).unwrap();
+        assert!(stale.session_id.is_none());
+        // Winner links first; the loser still holds the stale NULL view.
+        let (key, _) = crate::auth::create_key(&conn, "Adm", crate::auth::Role::Admin, None).unwrap();
+        let won = session_for(&mut conn, &stale, id, key.id, "2026-12-10 18:01:00").unwrap();
+        let lost = session_for(&mut conn, &stale, id, key.id, "2026-12-10 18:01:01").unwrap();
+        assert_eq!(won, lost);
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
         done(path, conn);
     }
 
