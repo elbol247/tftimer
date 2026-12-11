@@ -536,10 +536,44 @@ pub fn is_closed_event(conn: &Connection, competition_id: i64) -> rusqlite::Resu
     )
 }
 
-/// Revoke the event's keys when it closes. Event keys arrive with the keys
-/// task; until then there is nothing to revoke.
-fn revoke_event_keys(_tx: &Connection, _event: i64) -> Result<(), EventError> {
+/// Revoke the event's unrevoked keys when it closes (same stamp as
+/// `auth::revoke_key`). Reopening does not restore them.
+fn revoke_event_keys(tx: &Connection, event: i64) -> Result<(), EventError> {
+    tx.execute(
+        "UPDATE api_keys SET revoked_at = ?1 WHERE event_id = ?2 AND revoked_at IS NULL",
+        params![competitions::now_string(), event],
+    )?;
     Ok(())
+}
+
+/// Create a role-`user` key scoped to this open event, named
+/// "Event: <event name>" (shortened, and numbered if that name is taken, to
+/// fit the key-name rules). Returns the key row and its plaintext.
+pub fn create_event_key(conn: &mut Connection, event: i64) -> Result<(crate::auth::ApiKeyRow, String), EventError> {
+    use crate::auth::{create_key_scoped, KeyError, Role};
+    let tx = conn.transaction()?;
+    event_open(&tx, event)?;
+    let event_name: String = tx.query_row("SELECT name FROM competitions WHERE id = ?1", [event], |r| r.get(0))?;
+    let base: String = format!("Event: {event_name}").chars().take(50).collect();
+    for n in 1..=99 {
+        let name = if n == 1 {
+            base.clone()
+        } else {
+            let suffix = format!(" ({n})");
+            let keep = 50 - suffix.chars().count();
+            format!("{}{suffix}", base.chars().take(keep).collect::<String>())
+        };
+        match create_key_scoped(&tx, &name, Role::User, None, Some(event)) {
+            Ok(created) => {
+                tx.commit()?;
+                return Ok(created);
+            }
+            Err(KeyError::DuplicateName) => continue,
+            Err(KeyError::Db(e)) => return Err(e.into()),
+            Err(e) => return Err(EventError::Invalid(e.to_string())),
+        }
+    }
+    Err(EventError::Conflict("Too many keys for this event.".into()))
 }
 
 /// Close the event: stamp `closed_at` and the tournament's `ended_at`.

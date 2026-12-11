@@ -431,7 +431,7 @@ mod tests {
             tournament_id: None,
         };
         let req = actix_web::test::TestRequest::default().to_http_request();
-        let user = AuthUser { id: 1, name: "t".into(), role: crate::auth::Role::User };
+        let user = AuthUser { id: 1, name: "t".into(), role: crate::auth::Role::User, event_id: None };
         let resp = create_session(user, web::Json(body)).await.respond_to(&req);
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -503,12 +503,12 @@ mod tests {
             insert_session(&mut conn, "2026-12-01 18:00:00", None, &s(&["A"]), &s(&["B"]), None).unwrap()
         };
         let req = actix_web::test::TestRequest::default().to_http_request();
-        let user = AuthUser { id: 1, name: "u".into(), role: crate::auth::Role::User };
+        let user = AuthUser { id: 1, name: "u".into(), role: crate::auth::Role::User, event_id: None };
         let q = || web::Query(DeleteSessionQuery { with_matches: false });
         let resp = delete_session(user, web::Path::from(sid), q()).await.respond_to(&req);
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
-        let admin = AuthUser { id: 2, name: "a".into(), role: crate::auth::Role::Admin };
+        let admin = AuthUser { id: 2, name: "a".into(), role: crate::auth::Role::Admin, event_id: None };
         let resp = delete_session(admin.clone(), web::Path::from(sid), q()).await.respond_to(&req);
         assert_eq!(resp.status(), StatusCode::OK);
         let resp = delete_session(admin, web::Path::from(sid), q()).await.respond_to(&req);
@@ -528,7 +528,7 @@ mod tests {
         };
         let req = actix_web::test::TestRequest::default().to_http_request();
         let call = |id: i64, role, ts: &str| {
-            let user = AuthUser { id, name: "u".into(), role };
+            let user = AuthUser { id, name: "u".into(), role, event_id: None };
             set_session_started_at(user, web::Path::from(sid), web::Json(SetStartedAt { started_at: ts.into() }))
         };
         use crate::auth::Role;

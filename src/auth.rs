@@ -39,6 +39,8 @@ pub struct AuthUser {
     pub id: i64,
     pub name: String,
     pub role: Role,
+    /// Set for an event-scoped key: it may only enter scores for this event.
+    pub event_id: Option<i64>,
 }
 
 impl AuthUser {
@@ -69,6 +71,8 @@ pub struct ApiKeyRow {
     pub player_name: Option<String>,
     pub created_at: String,
     pub revoked_at: Option<String>,
+    /// The event an event-scoped key belongs to.
+    pub event_id: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -150,6 +154,17 @@ pub fn create_key(
     role: Role,
     player_id: Option<i64>,
 ) -> Result<(ApiKeyRow, String), KeyError> {
+    create_key_scoped(conn, name, role, player_id, None)
+}
+
+/// Like `create_key`, optionally scoped to one event (`event_id`).
+pub fn create_key_scoped(
+    conn: &Connection,
+    name: &str,
+    role: Role,
+    player_id: Option<i64>,
+    event_id: Option<i64>,
+) -> Result<(ApiKeyRow, String), KeyError> {
     let name = name.trim();
     let len = name.chars().count();
     if len == 0 || len > 50 {
@@ -176,8 +191,9 @@ pub fn create_key(
     }
     let key = generate_key();
     conn.execute(
-        "INSERT INTO api_keys (name, role, player_id, key_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![name, role.as_str(), player_id, hash_key(&key), now()],
+        "INSERT INTO api_keys (name, role, player_id, key_hash, created_at, event_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![name, role.as_str(), player_id, hash_key(&key), now(), event_id],
     )?;
     let id = conn.last_insert_rowid();
     let row = list_keys(conn)?.into_iter().find(|k| k.id == id).ok_or(KeyError::NotFound)?;
@@ -186,13 +202,14 @@ pub fn create_key(
 
 pub fn resolve_key(conn: &Connection, presented: &str) -> rusqlite::Result<Option<AuthUser>> {
     conn.query_row(
-        "SELECT id, name, role FROM api_keys WHERE key_hash = ?1 AND revoked_at IS NULL",
+        "SELECT id, name, role, event_id FROM api_keys WHERE key_hash = ?1 AND revoked_at IS NULL",
         [hash_key(presented)],
         |r| {
             Ok(AuthUser {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 role: Role::from_db(&r.get::<_, String>(2)?),
+                event_id: r.get(3)?,
             })
         },
     )
@@ -202,7 +219,7 @@ pub fn resolve_key(conn: &Connection, presented: &str) -> rusqlite::Result<Optio
 /// Active keys first, then revoked; by name within each group.
 pub fn list_keys(conn: &Connection) -> rusqlite::Result<Vec<ApiKeyRow>> {
     let mut stmt = conn.prepare(
-        "SELECT k.id, k.name, k.role, k.player_id, p.name, k.created_at, k.revoked_at
+        "SELECT k.id, k.name, k.role, k.player_id, p.name, k.created_at, k.revoked_at, k.event_id
          FROM api_keys k LEFT JOIN players p ON p.id = k.player_id
          ORDER BY k.revoked_at IS NOT NULL, LOWER(k.name), k.id",
     )?;
@@ -215,6 +232,7 @@ pub fn list_keys(conn: &Connection) -> rusqlite::Result<Vec<ApiKeyRow>> {
             player_name: r.get(4)?,
             created_at: r.get(5)?,
             revoked_at: r.get(6)?,
+            event_id: r.get(7)?,
         })
     })?;
     rows.collect()
@@ -257,6 +275,35 @@ pub fn revoke_key(conn: &Connection, id: i64) -> Result<(), KeyError> {
 pub fn requires_key(method: &Method, path: &str) -> bool {
     !(matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
         || (*method == Method::POST && matches!(path, "/elo/predict" | "/teams/balance")))
+}
+
+/// The only writes an event-scoped key may make: start, score or delete a
+/// fixture of its own event. Exact segment match on the path (no query
+/// string): `events/{event_id}/fixtures/{digits}/start|score` or
+/// `events/{event_id}/fixtures/{digits}`.
+pub fn event_key_allows(event_id: i64, method: &Method, path: &str) -> bool {
+    let Some(rest) = path.strip_prefix('/') else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let segs: Vec<&str> = rest.split('/').collect();
+    let (events, id, fixtures, fixture, action) = match segs.as_slice() {
+        [a, b, c, d] => (*a, *b, *c, *d, None),
+        [a, b, c, d, e] => (*a, *b, *c, *d, Some(*e)),
+        _ => return false,
+    };
+    if events != "events" || fixtures != "fixtures" || !digits(id) || !digits(fixture) {
+        return false;
+    }
+    if id.parse::<i64>().ok() != Some(event_id) {
+        return false;
+    }
+    match action {
+        Some("start") => *method == Method::POST,
+        Some("score") => *method == Method::PUT,
+        None => *method == Method::DELETE,
+        Some(_) => false,
+    }
 }
 
 /// Request extension: a key was presented but did not resolve.
@@ -312,6 +359,14 @@ pub async fn gate(
     };
     match user {
         Some(user) => {
+            if protected
+                && let Some(event) = user.event_id
+                && !event_key_allows(event, req.method(), req.path())
+            {
+                return Ok(req.into_response(
+                    ApiError::Forbidden("This key can only enter scores for its event.".into()).error_response(),
+                ));
+            }
             req.extensions_mut().insert(user);
         }
         None if protected => {
@@ -584,13 +639,37 @@ mod tests {
     }
 
     #[test]
+    fn event_key_allows_unit() {
+        let (post, put, del, get) = (Method::POST, Method::PUT, Method::DELETE, Method::GET);
+        assert!(event_key_allows(1, &post, "/events/1/fixtures/3/start"));
+        assert!(event_key_allows(1, &put, "/events/1/fixtures/3/score"));
+        assert!(event_key_allows(1, &del, "/events/1/fixtures/3"));
+        assert!(!event_key_allows(1, &put, "/events/12/fixtures/3/score"));
+        assert!(!event_key_allows(12, &put, "/events/1/fixtures/3/score"));
+        assert!(!event_key_allows(1, &put, "/events/01x/fixtures/3/score"));
+        assert!(!event_key_allows(1, &put, "/events/1/fixtures/3/score/"));
+        assert!(!event_key_allows(1, &put, "/events/1/fixtures/3/score/x"));
+        assert!(!event_key_allows(1, &put, "//events/1/fixtures/3/score"));
+        assert!(!event_key_allows(1, &put, "/events/1/fixtures//score"));
+        assert!(!event_key_allows(1, &put, "/events/1/fixtures/x/score"));
+        assert!(!event_key_allows(1, &put, "/events/1/fixtures/-3/score"));
+        assert!(!event_key_allows(1, &put, "/events/1/fixtures/3/start"), "method mismatch");
+        assert!(!event_key_allows(1, &post, "/events/1/fixtures/3/score"));
+        assert!(!event_key_allows(1, &get, "/events/1/fixtures/3"));
+        assert!(!event_key_allows(1, &del, "/events/1/fixtures/3/"));
+        assert!(!event_key_allows(1, &post, "/events/1/close"));
+        assert!(!event_key_allows(1, &post, "/events"));
+        assert!(!event_key_allows(1, &post, "/sessions"));
+    }
+
+    #[test]
     fn can_modify_rules() {
-        let user = AuthUser { id: 5, name: "u".into(), role: Role::User };
+        let user = AuthUser { id: 5, name: "u".into(), role: Role::User, event_id: None };
         assert!(user.can_modify(Some(5)));
         assert!(!user.can_modify(Some(6)));
         assert!(!user.can_modify(None));
         assert!(user.require_admin().is_err());
-        let admin = AuthUser { id: 1, name: "a".into(), role: Role::Admin };
+        let admin = AuthUser { id: 1, name: "a".into(), role: Role::Admin, event_id: None };
         assert!(admin.can_modify(Some(5)) && admin.can_modify(Some(6)) && admin.can_modify(None));
         assert!(admin.require_admin().is_ok());
     }

@@ -73,38 +73,57 @@ fn fresh_view(conn: &Connection, id: i64) -> Result<HttpResponse, ApiError> {
     Ok(HttpResponse::Ok().json(view))
 }
 
-/// `POST /events/{id}/fixtures/{fid}/start` (admin): create the fixture's
+/// Fixture writes: an admin, or a key scoped to exactly this event.
+fn require_admin_or_event_key(user: &AuthUser, event: i64) -> Result<(), ApiError> {
+    if user.is_admin() || user.event_id == Some(event) {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden("Admin key required.".into()))
+    }
+}
+
+/// `POST /events/{id}/fixtures/{fid}/start` (admin or this event's key): create the fixture's
 /// session if it has none; calling it again changes nothing.
 pub async fn start_fixture(user: AuthUser, path: web::Path<(i64, i64)>) -> Result<HttpResponse, ApiError> {
-    user.require_admin()?;
     let (id, fid) = path.into_inner();
+    require_admin_or_event_key(&user, id)?;
     let mut conn = connect()?;
     store::ensure_session(&mut conn, id, fid, user.id, &competitions::now_string())?;
     fresh_view(&conn, id)
 }
 
-/// `PUT /events/{id}/fixtures/{fid}/score` (admin): enter or change a score.
+/// `PUT /events/{id}/fixtures/{fid}/score` (admin or this event's key): enter or change a score.
 pub async fn put_fixture_score(
     user: AuthUser,
     path: web::Path<(i64, i64)>,
     body: web::Json<FixtureScore>,
 ) -> Result<HttpResponse, ApiError> {
-    user.require_admin()?;
     let (id, fid) = path.into_inner();
+    require_admin_or_event_key(&user, id)?;
     let body = body.into_inner();
     let mut conn = connect()?;
     store::score_fixture(&mut conn, id, fid, user.id, (body.a, body.b), body.game, &competitions::now_string())?;
     fresh_view(&conn, id)
 }
 
-/// `DELETE /events/{id}/fixtures/{fid}` (admin): delete the fixture's session
+/// `DELETE /events/{id}/fixtures/{fid}` (admin or this event's key): delete the fixture's session
 /// and matches; the fixture is unplayed again.
 pub async fn delete_fixture(user: AuthUser, path: web::Path<(i64, i64)>) -> Result<HttpResponse, ApiError> {
-    user.require_admin()?;
     let (id, fid) = path.into_inner();
+    require_admin_or_event_key(&user, id)?;
     let mut conn = connect()?;
     store::delete_fixture_result(&mut conn, id, fid)?;
     fresh_view(&conn, id)
+}
+
+/// `POST /events/{id}/key` (admin): an event-scoped key for a shared scoring
+/// device. Shown once; revoked when the event closes.
+pub async fn create_event_key(user: AuthUser, path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
+    let id = path.into_inner();
+    let mut conn = connect()?;
+    let (row, key) = store::create_event_key(&mut conn, id)?;
+    Ok(HttpResponse::Created().json(serde_json::json!({ "key": key, "name": row.name })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1474,5 +1493,142 @@ mod tests {
         let (status, _) = send(&app, Method::POST, "/elo/recalculate", Some(&admin), Value::Null).await;
         assert_eq!(status, 200);
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM match_ratings"), 4);
+    }
+
+    /// Mint an event key for the event as admin; returns the plaintext key.
+    async fn event_key(app: &impl actix_web::dev::Service<actix_http::Request, Response = ServiceResponse<BoxBody>, Error = actix_web::Error>, admin: &str, id: i64) -> String {
+        let (status, body) = send(app, Method::POST, &format!("/events/{id}/key"), Some(admin), Value::Null).await;
+        assert_eq!(status, 201);
+        assert!(body["name"].as_str().unwrap().starts_with("Event: Kapustnica"), "{body}");
+        let key = body["key"].as_str().unwrap().to_string();
+        assert!(key.starts_with("tft_"));
+        key
+    }
+
+    #[actix_web::test]
+    async fn event_key_can_score_own_event() {
+        let (_guard, tmp) = db::test_env_db("ev_key_score");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let (_, user) = create_key(&conn, "Usr", Role::User, None).unwrap();
+        let app = test_app().await;
+        let (id, fx) = make_event(&app, &admin).await;
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/key"), Some(&user), Value::Null).await;
+        assert_eq!(status, 403, "key creation is admin-only");
+        let key = event_key(&app, &admin, id).await;
+        let second = event_key(&app, &admin, id).await;
+        assert_ne!(key, second, "several keys per event");
+        assert_eq!(count(&conn, &format!("SELECT COUNT(*) FROM api_keys WHERE event_id = {id} AND role = 'user'")), 2);
+
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/fixtures/{}/start", fx[0]), Some(&key), Value::Null).await;
+        assert_eq!(status, 200);
+        let (status, body) = send(&app, Method::PUT, &format!("/events/{id}/fixtures/{}/score", fx[0]), Some(&key), json!({"a": 10, "b": 7})).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["fixtures"][0]["result"], json!([10, 7]));
+        let (status, _) = send(&app, Method::DELETE, &format!("/events/{id}/fixtures/{}", fx[0]), Some(&key), Value::Null).await;
+        assert_eq!(status, 200);
+        let (status, keys) = send(&app, Method::GET, "/keys", Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+        assert!(keys.as_array().unwrap().iter().any(|k| k["event_id"] == id), "{keys}");
+    }
+
+    #[actix_web::test]
+    async fn event_key_403_on_other_event() {
+        let (_guard, tmp) = db::test_env_db("ev_key_other");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (id, _fx) = make_event(&app, &admin).await;
+        let (other, other_fx) = make_event(&app, &admin).await;
+        let key = event_key(&app, &admin, id).await;
+        let (status, v) = send(&app, Method::PUT, &format!("/events/{other}/fixtures/{}/score", other_fx[0]), Some(&key), json!({"a": 1, "b": 0})).await;
+        assert_eq!(status, 403);
+        assert_eq!(v["error"], "This key can only enter scores for its event.");
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM matches"), 0);
+    }
+
+    #[actix_web::test]
+    async fn event_key_403_on_other_write_routes() {
+        let (_guard, tmp) = db::test_env_db("ev_key_routes");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (id, _fx) = make_event(&app, &admin).await;
+        let key = event_key(&app, &admin, id).await;
+        let (_, view) = send(&app, Method::GET, &format!("/events/{id}"), None, Value::Null).await;
+        let team = view["teams"][0]["id"].as_i64().unwrap();
+        let reqs: Vec<(Method, String, Value)> = vec![
+            (Method::POST, "/sessions".into(), json!({"team1": ["Ann"], "team2": ["Bob"]})),
+            (Method::POST, "/events".into(), setup()),
+            (Method::POST, format!("/events/{id}/close"), Value::Null),
+            (Method::POST, format!("/events/{id}/reopen"), Value::Null),
+            (Method::POST, format!("/events/{id}/key"), Value::Null),
+            (Method::PUT, format!("/events/{id}/teams/{team}/members"), json!({"players": ["X1", "X2"]})),
+            (Method::PUT, format!("/events/{id}/teams"), json!({"teams": [["A1", "A2"], ["B1", "B2"]]})),
+            (Method::POST, format!("/events/{id}/playoff"), json!({"size": 2, "best_of": 1})),
+            (Method::POST, "/elo/recalculate".into(), Value::Null),
+            (Method::POST, format!("/events/{id}/fixtures/1/score"), json!({"a": 1, "b": 0})),
+            (Method::PUT, format!("/events/{id}/fixtures/1/start"), Value::Null),
+            (Method::PUT, format!("/events/{id}/fixtures/1/score/"), json!({"a": 1, "b": 0})),
+        ];
+        for (method, path, body) in reqs {
+            let (status, _) = send(&app, method.clone(), &path, Some(&key), body).await;
+            assert_eq!(status, 403, "{method} {path}");
+        }
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions"), 0);
+    }
+
+    #[actix_web::test]
+    async fn event_key_reads_ok() {
+        let (_guard, tmp) = db::test_env_db("ev_key_reads");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (id, _fx) = make_event(&app, &admin).await;
+        let key = event_key(&app, &admin, id).await;
+        for path in ["/events".to_string(), format!("/events/{id}"), "/sessions".to_string(), "/players".to_string()] {
+            let (status, _) = send(&app, Method::GET, &path, Some(&key), Value::Null).await;
+            assert_eq!(status, 200, "{path}");
+        }
+    }
+
+    #[actix_web::test]
+    async fn close_revokes_event_key() {
+        let (_guard, tmp) = db::test_env_db("ev_key_close");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (id, fx) = make_event(&app, &admin).await;
+        let (other, _) = make_event(&app, &admin).await;
+        let key = event_key(&app, &admin, id).await;
+        let other_key = event_key(&app, &admin, other).await;
+        send(&app, Method::POST, &format!("/events/{id}/close"), Some(&admin), Value::Null).await;
+        let (status, v) = send(&app, Method::PUT, &format!("/events/{id}/fixtures/{}/score", fx[0]), Some(&key), json!({"a": 1, "b": 0})).await;
+        assert_eq!(status, 401);
+        assert_eq!(v["error"], "Invalid or revoked API key.");
+        let (status, v) = send(&app, Method::POST, &format!("/events/{id}/key"), Some(&admin), Value::Null).await;
+        assert_eq!((status, v["error"].as_str().unwrap()), (409, "This event is closed."));
+        let (status, v) = send(&app, Method::POST, "/events/99999/key", Some(&admin), Value::Null).await;
+        assert_eq!((status, v["error"].as_str().unwrap()), (404, "Event #99999 does not exist."));
+        let (status, _) = send(&app, Method::GET, "/sessions", Some(&other_key), Value::Null).await;
+        assert_eq!(status, 200, "other event's key untouched");
+        assert_eq!(count(&conn, &format!("SELECT COUNT(*) FROM api_keys WHERE event_id = {other} AND revoked_at IS NULL")), 1);
+    }
+
+    #[actix_web::test]
+    async fn reopen_does_not_revive_key() {
+        let (_guard, tmp) = db::test_env_db("ev_key_reopen");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (id, fx) = make_event(&app, &admin).await;
+        let key = event_key(&app, &admin, id).await;
+        send(&app, Method::POST, &format!("/events/{id}/close"), Some(&admin), Value::Null).await;
+        send(&app, Method::POST, &format!("/events/{id}/reopen"), Some(&admin), Value::Null).await;
+        let (status, _) = send(&app, Method::PUT, &format!("/events/{id}/fixtures/{}/score", fx[0]), Some(&key), json!({"a": 1, "b": 0})).await;
+        assert_eq!(status, 401);
+        let fresh = event_key(&app, &admin, id).await;
+        let (status, _) = send(&app, Method::PUT, &format!("/events/{id}/fixtures/{}/score", fx[0]), Some(&fresh), json!({"a": 1, "b": 0})).await;
+        assert_eq!(status, 200);
     }
 }

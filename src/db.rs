@@ -71,6 +71,7 @@ pub fn migrate(path: &str) -> Result<()> {
     migrate_add_attribution(&conn)?;
     migrate_add_player_position(&conn)?;
     migrate_add_events(&conn)?;
+    migrate_add_api_key_event(&conn)?;
     if !had_lineup_table {
         crate::lineup::backfill(&conn)?;
     }
@@ -324,6 +325,24 @@ fn migrate_add_player_position(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "ALTER TABLE players ADD COLUMN position TEXT
              CHECK (position IN ('attack','defence','both','both_attack','both_defence'));",
+    )
+}
+
+/// Add `api_keys.event_id` (nullable; NULL for ordinary keys): the event an
+/// event-scoped key belongs to. Additive `ALTER TABLE ... ADD COLUMN`.
+fn migrate_add_api_key_event(conn: &Connection) -> Result<()> {
+    let has_column: bool = conn
+        .query_row(
+            "SELECT 1 FROM pragma_table_info('api_keys') WHERE name = 'event_id'",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+    if has_column {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "ALTER TABLE api_keys ADD COLUMN event_id INTEGER REFERENCES competitions(id) ON DELETE CASCADE;",
     )
 }
 
