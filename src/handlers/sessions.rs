@@ -41,7 +41,7 @@ fn parse_duration(arg: &str) -> Option<i64> {
 /// Used when a `PATCH /sessions/{id}` request omits the duration: the server
 /// (which owns the authoritative start timestamp and clock) derives the
 /// elapsed time instead of trusting the client.
-fn compute_elapsed_duration(conn: &Connection, session_id: i64) -> Result<i64, ApiError> {
+pub(crate) fn compute_elapsed_duration(conn: &Connection, session_id: i64) -> Result<i64, ApiError> {
     let session = get_session_model(conn, session_id)
         .ctx("Failed to load session")?
         .ok_or_else(|| ApiError::NotFound(format!("Session #{session_id} does not exist.")))?;

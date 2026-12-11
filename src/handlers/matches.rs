@@ -67,7 +67,7 @@ pub async fn create_match(
 /// Run a match write and the full Elo recalculation in ONE transaction, so a
 /// match is never saved without its ratings (or vice versa), and a failure
 /// leaves the database exactly as it was.
-pub(super) fn write_and_rerate<T>(
+pub(crate) fn write_and_rerate<T>(
     conn: &mut Connection,
     write: impl FnOnce(&Connection) -> rusqlite::Result<T>,
 ) -> rusqlite::Result<T> {

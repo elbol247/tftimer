@@ -2,7 +2,7 @@
 //! and reading it back as the view model the page renders.
 
 use super::order::{pairings, plan};
-use super::playoff::{final_and_third, tie_state, wins_needed, TieState};
+use super::playoff::{check_game, final_and_third, tie_state, wins_needed, TieState};
 use super::standings::{table, RrResult, StandingRow};
 use super::Side;
 use crate::competitions::{self, CompetitionError, Kind};
@@ -499,6 +499,152 @@ fn load_with(conn: &Connection, id: i64, ratings: &HashMap<i64, f64>) -> Result<
         winner,
         minutes_left,
     }))
+}
+
+const MAX_SCORE: i64 = 99;
+
+fn event_open(conn: &Connection, event: i64) -> Result<(), EventError> {
+    let closed: Option<Option<String>> = conn
+        .query_row("SELECT closed_at FROM events WHERE competition_id = ?1", [event], |r| r.get(0))
+        .optional()?;
+    match closed {
+        None => Err(EventError::NotFound(format!("Event #{event} does not exist."))),
+        Some(Some(_)) => Err(EventError::Conflict("This event is closed.".into())),
+        Some(None) => Ok(()),
+    }
+}
+
+/// The fixture as the read model shows it (play-off sides resolved), after
+/// checking that the event exists, is open and owns the fixture.
+fn open_fixture(conn: &Connection, event: i64, fixture: i64) -> Result<FixtureView, EventError> {
+    event_open(conn, event)?;
+    let view = load_with(conn, event, &HashMap::new())?
+        .ok_or_else(|| EventError::NotFound(format!("Event #{event} does not exist.")))?;
+    view.fixtures
+        .into_iter()
+        .find(|f| f.id == fixture)
+        .ok_or_else(|| EventError::NotFound(format!("Fixture #{fixture} does not exist in event #{event}.")))
+}
+
+fn team_names(conn: &Connection, team: i64) -> Result<Vec<String>, EventError> {
+    let mut stmt = conn.prepare(
+        "SELECT p.name FROM event_team_members m JOIN players p ON p.id = m.player_id
+         WHERE m.team_id = ?1 ORDER BY m.slot",
+    )?;
+    Ok(stmt.query_map([team], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?)
+}
+
+fn session_for(conn: &mut Connection, f: &FixtureView, event: i64, key_id: i64, now: &str) -> Result<i64, EventError> {
+    if f.status == "dropped" {
+        return Err(EventError::Conflict("This fixture was dropped.".into()));
+    }
+    if let Some(s) = f.session_id {
+        return Ok(s);
+    }
+    let (Some(a), Some(b)) = (f.team_a, f.team_b) else {
+        return Err(EventError::Conflict("The teams of this fixture are not known yet.".into()));
+    };
+    let (names_a, names_b) = (team_names(conn, a)?, team_names(conn, b)?);
+    let session = models::insert_session(conn, now, None, &names_a, &names_b, Some(event))?;
+    models::set_session_creator(conn, session, key_id)?;
+    conn.execute("UPDATE event_fixtures SET session_id = ?1 WHERE id = ?2", params![session, f.id])?;
+    Ok(session)
+}
+
+/// The fixture's session, created (tagged with the event's tournament, side A
+/// as team 1) when it has none yet.
+pub fn ensure_session(conn: &mut Connection, event: i64, fixture: i64, key_id: i64, now: &str) -> Result<i64, EventError> {
+    let f = open_fixture(conn, event, fixture)?;
+    session_for(conn, &f, event, key_id, now)
+}
+
+/// Enter (or change) a score. Round-robin fixtures take one game; play-off
+/// ties take `game` (1-based) and are checked against the games so far.
+pub fn score_fixture(
+    conn: &mut Connection,
+    event: i64,
+    fixture: i64,
+    key_id: i64,
+    score: (i64, i64),
+    game: Option<u8>,
+    now: &str,
+) -> Result<(), EventError> {
+    let (a, b) = score;
+    if !(0..=MAX_SCORE).contains(&a) || !(0..=MAX_SCORE).contains(&b) {
+        return Err(EventError::Invalid(format!("Scores must be between 0 and {MAX_SCORE}.")));
+    }
+    let f = open_fixture(conn, event, fixture)?;
+    if f.status == "dropped" {
+        return Err(EventError::Conflict("This fixture was dropped.".into()));
+    }
+    let games: Vec<(i64, i64)> = f.games.iter().map(|g| (g.a, g.b)).collect();
+    let rr = f.stage == "rr";
+    let game = if rr {
+        match game {
+            None | Some(1) => 1,
+            Some(_) => return Err(EventError::Invalid("A round-robin fixture has one game.".into())),
+        }
+    } else {
+        let game = game.ok_or_else(|| EventError::Invalid("Say which game this is (game).".into()))?;
+        let decided = matches!(tie_state(&games, f.best_of as u8), TieState::Decided { .. });
+        check_game(&games, f.best_of as u8, game, a, b).map_err(|msg| {
+            if decided || msg.starts_with("This result would end") {
+                EventError::Conflict(msg)
+            } else {
+                EventError::Invalid(msg)
+            }
+        })?;
+        game
+    };
+    let session = session_for(conn, &f, event, key_id, now)?;
+    let winner = match a.cmp(&b) {
+        std::cmp::Ordering::Greater => Some(1),
+        std::cmp::Ordering::Less => Some(2),
+        std::cmp::Ordering::Equal => None,
+    };
+    let existing = f.games.get(game as usize - 1).map(|g| g.match_id);
+    crate::handlers::write_and_rerate(conn, |tx| match existing {
+        Some(m) => models::update_match(tx, m, Some(a), Some(b), winner).map(|_| ()),
+        None => {
+            let m = models::insert_match(tx, session, &[], &[], Some(a), Some(b), winner)?;
+            models::set_match_entry(tx, m, key_id, true)
+        }
+    })?;
+
+    let mut after = games;
+    match after.get_mut(game as usize - 1) {
+        Some(g) => *g = (a, b),
+        None => after.push((a, b)),
+    }
+    if rr || matches!(tie_state(&after, f.best_of as u8), TieState::Decided { .. }) {
+        let unset: bool =
+            conn.query_row("SELECT duration_s IS NULL FROM sessions WHERE id = ?1", [session], |r| r.get(0))?;
+        if unset {
+            let secs = crate::handlers::compute_elapsed_duration(conn, session).unwrap_or(60);
+            models::update_session_duration(conn, session, secs)?;
+        }
+    }
+    Ok(())
+}
+
+/// Delete the fixture's session with its matches; the fixture is unplayed
+/// again. A fixture without a session is left as it is.
+pub fn delete_fixture_result(conn: &mut Connection, event: i64, fixture: i64) -> Result<(), EventError> {
+    event_open(conn, event)?;
+    let session: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT session_id FROM event_fixtures WHERE id = ?1 AND competition_id = ?2",
+            params![fixture, event],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(session) = session else {
+        return Err(EventError::NotFound(format!("Fixture #{fixture} does not exist in event #{event}.")));
+    };
+    if let Some(session) = session {
+        crate::handlers::write_and_rerate(conn, |tx| models::delete_session(tx, session, true).map(|_| ()))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
