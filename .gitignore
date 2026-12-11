@@ -23,3 +23,6 @@
 
 # Local deployment notes
 /DEPLOY.md
+
+# Claude Code local state and worktrees
+/.claude/
