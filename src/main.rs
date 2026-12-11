@@ -6,6 +6,7 @@ mod competitions;
 mod competition_handlers;
 mod daily_summary;
 mod elo;
+mod events;
 mod handlers;
 mod lineup;
 mod models;
