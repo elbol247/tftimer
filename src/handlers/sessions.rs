@@ -91,6 +91,7 @@ pub async fn create_session(user: AuthUser, data: web::Json<CreateSession>) -> R
         Some(tid) => {
             crate::competitions::check_tournament(&conn, tid, true)
                 .map_err(|e| crate::competition_handlers::competition_error(e, "tournament", tid))?;
+            super::events::guard_event_tournament(&conn, tid)?;
             crate::competitions::get(&conn, tid, &crate::competitions::now_string())
                 .ok()
                 .flatten()
@@ -149,6 +150,7 @@ pub async fn update_session(
     if !crate::db::session_exists(&conn, session_id).ctx("Failed to look up session")? {
         return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
     }
+    super::events::guard_event_session(&conn, session_id)?;
 
     // Explicit duration wins; if omitted/empty, fall back to now - started_at.
     let dur = match data
@@ -211,6 +213,7 @@ pub async fn set_session_started_at(
     if !crate::db::session_exists(&conn, id).ctx("Failed to look up session")? {
         return Err(ApiError::NotFound(format!("Session #{id} does not exist.")));
     }
+    super::events::guard_event_session(&conn, id)?;
     crate::models::set_session_started_at(&conn, id, &started).ctx("Failed to update session")?;
     let sess = crate::models::get_session(&conn, id)
         .ctx("Start time saved but session could not be reloaded")?
@@ -252,6 +255,7 @@ pub async fn delete_session(
     user.require_admin()?;
     let id = path.into_inner();
     let mut conn = connect()?;
+    super::events::guard_event_session(&conn, id)?;
     let outcome = super::matches::write_and_rerate(&mut conn, |tx| {
         crate::models::delete_session(tx, id, query.with_matches)
     })
@@ -365,6 +369,7 @@ pub async fn set_session_lineup(_user: AuthUser, path: web::Path<i64>, data: web
     if !crate::db::session_exists(&conn, session_id).ctx("Failed to look up session")? {
         return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
     }
+    super::events::guard_event_session(&conn, session_id)?;
     // No Elo impact: the lineup is only the default for future matches.
     conn.transaction()
         .and_then(|tx| {

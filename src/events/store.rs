@@ -211,10 +211,7 @@ pub fn create_event(conn: &mut Connection, name: &str, teams: &[[String; 2]], no
 pub fn replace_teams(conn: &mut Connection, id: i64, teams: &[[String; 2]]) -> Result<(), EventError> {
     let teams = validate_teams(teams)?;
     let tx = conn.transaction()?;
-    let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE competition_id = ?1)", [id], |r| r.get(0))?;
-    if !exists {
-        return Err(EventError::NotFound(format!("Event #{id} does not exist.")));
-    }
+    event_open(&tx, id)?;
     let started: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM event_fixtures WHERE competition_id = ?1 AND session_id IS NOT NULL)",
         [id],
@@ -512,6 +509,65 @@ fn event_open(conn: &Connection, event: i64) -> Result<(), EventError> {
         Some(Some(_)) => Err(EventError::Conflict("This event is closed.".into())),
         Some(None) => Ok(()),
     }
+}
+
+/// The event (id, name) whose fixture owns this session, if any.
+pub fn event_of_session(conn: &Connection, session_id: i64) -> rusqlite::Result<Option<(i64, String)>> {
+    conn.query_row(
+        "SELECT f.competition_id, c.name FROM event_fixtures f JOIN competitions c ON c.id = f.competition_id
+         WHERE f.session_id = ?1 LIMIT 1",
+        [session_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+/// Whether this competition id is an event's tournament.
+pub fn is_event(conn: &Connection, competition_id: i64) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE competition_id = ?1)", [competition_id], |r| r.get(0))
+}
+
+/// Whether the competition is an event that has been closed.
+pub fn is_closed_event(conn: &Connection, competition_id: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE competition_id = ?1 AND closed_at IS NOT NULL)",
+        [competition_id],
+        |r| r.get(0),
+    )
+}
+
+/// Revoke the event's keys when it closes. Event keys arrive with the keys
+/// task; until then there is nothing to revoke.
+fn revoke_event_keys(_tx: &Connection, _event: i64) -> Result<(), EventError> {
+    Ok(())
+}
+
+/// Close the event: stamp `closed_at` and the tournament's `ended_at`.
+pub fn close_event(conn: &mut Connection, event: i64, now: &str) -> Result<(), EventError> {
+    let tx = conn.transaction()?;
+    event_open(&tx, event)?;
+    tx.execute("UPDATE events SET closed_at = ?1 WHERE competition_id = ?2", params![now, event])?;
+    tx.execute("UPDATE competitions SET ended_at = ?1 WHERE id = ?2", params![now, event])?;
+    revoke_event_keys(&tx, event)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Reopen a closed event, recording who did it and when.
+pub fn reopen_event(conn: &mut Connection, event: i64, by: &str, now: &str) -> Result<(), EventError> {
+    let tx = conn.transaction()?;
+    match event_open(&tx, event) {
+        Err(EventError::Conflict(_)) => {}
+        Err(e) => return Err(e),
+        Ok(()) => return Err(EventError::Conflict("This event is not closed.".into())),
+    }
+    tx.execute(
+        "UPDATE events SET closed_at = NULL, reopened_by = ?1, reopened_at = ?2 WHERE competition_id = ?3",
+        params![by, now, event],
+    )?;
+    tx.execute("UPDATE competitions SET ended_at = NULL WHERE id = ?1", [event])?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// The fixture as the read model shows it (play-off sides resolved), after

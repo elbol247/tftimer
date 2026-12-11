@@ -143,6 +143,7 @@ pub async fn update_competition(user: AuthUser, path: web::Path<i64>, data: web:
     };
     let patch = CompetitionPatch { name: body.name, starts_at: body.starts_at, ended_at };
     let conn = connect()?;
+    guard_closed_event(&conn, id)?;
     competitions::update(&conn, id, &patch).map_err(|e| competition_error(e, "Competition", id))?;
     respond_with_competition(&conn, id, actix_web::http::StatusCode::OK)
 }
@@ -163,11 +164,20 @@ pub async fn delete_competition(user: AuthUser, path: web::Path<i64>) -> Result<
     user.require_admin()?;
     let id = path.into_inner();
     let conn = connect()?;
+    guard_closed_event(&conn, id)?;
     if competitions::delete(&conn, id).ctx("Failed to delete competition")? {
         Ok(HttpResponse::Ok().json(serde_json::json!({ "success": true })))
     } else {
         Err(ApiError::NotFound(format!("Competition #{id} does not exist.")))
     }
+}
+
+/// An event's tournament can't be edited or deleted while the event is closed.
+fn guard_closed_event(conn: &rusqlite::Connection, id: i64) -> Result<(), ApiError> {
+    if crate::events::store::is_closed_event(conn, id).ctx("Failed to look up event")? {
+        return Err(ApiError::Conflict("This event is closed.".into()));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -197,6 +207,10 @@ pub async fn set_session_tournament(user: AuthUser, path: web::Path<i64>, data: 
     let session_id = path.into_inner();
     let tournament_id = data.into_inner().tournament_id;
     let conn = connect()?;
+    crate::handlers::guard_event_session(&conn, session_id)?;
+    if let Some(tid) = tournament_id {
+        crate::handlers::guard_event_tournament(&conn, tid)?;
+    }
     // Finished tournaments are allowed: fixing tags after the event is the main use.
     if let Err(e) = competitions::set_session_tournament(&conn, session_id, tournament_id, false) {
         return Err(match (&e, tournament_id) {

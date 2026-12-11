@@ -30,6 +30,8 @@ pub async fn create_match(
         return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
     }
 
+    super::events::guard_event_session(&conn, session_id)?;
+
     // A side left out comes from the current lineup; refuse if that would
     // leave a team with nobody on it.
     let lineup = crate::lineup::get_lineup(&conn, session_id).ctx("Failed to load lineup")?;
@@ -176,6 +178,7 @@ pub async fn delete_match(
     let mut conn = connect()?;
 
     check_match_in_session(&conn, session_id, match_id)?;
+    super::events::guard_event_session(&conn, session_id)?;
     require_can_modify(&conn, &user, match_id)?;
 
     let deleted = write_and_rerate(&mut conn, |tx| crate::models::delete_match(tx, match_id))
@@ -217,6 +220,7 @@ pub async fn update_match(
     let mut conn = connect()?;
 
     check_match_in_session(&conn, session_id, match_id)?;
+    super::events::guard_event_session(&conn, session_id)?;
     require_can_modify(&conn, &user, match_id)?;
 
     let (t1s, t2s) = match &body.score {

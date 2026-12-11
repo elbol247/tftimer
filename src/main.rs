@@ -149,6 +149,8 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
             .route("/events/{id}/fixtures/{fid}/start", web::post().to(handlers::start_fixture))
             .route("/events/{id}/fixtures/{fid}/score", web::put().to(handlers::put_fixture_score))
             .route("/events/{id}/fixtures/{fid}", web::delete().to(handlers::delete_fixture))
+            .route("/events/{id}/close", web::post().to(handlers::close_event))
+            .route("/events/{id}/reopen", web::post().to(handlers::reopen_event))
             .route("/events/{id}/playoff", web::post().to(handlers::create_playoff))
             .route("/events/{id}/playoff", web::delete().to(handlers::cancel_playoff))
             .route("/sessions/{id}/tournament", web::put().to(competition_handlers::set_session_tournament))

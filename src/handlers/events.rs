@@ -187,6 +187,48 @@ pub async fn cancel_playoff(user: AuthUser, path: web::Path<i64>) -> Result<Http
     fresh_view(&conn, id)
 }
 
+/// Refuse (409) an ordinary change to a session that belongs to an event.
+pub(crate) fn guard_event_session(conn: &Connection, session_id: i64) -> Result<(), ApiError> {
+    match store::event_of_session(conn, session_id).ctx("Failed to look up event")? {
+        Some((_, name)) => Err(ApiError::Conflict(format!(
+            "This session belongs to event '{name}'. Change it on the event page."
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Refuse (409) putting a session into an event's tournament by hand.
+pub(crate) fn guard_event_tournament(conn: &Connection, tournament_id: i64) -> Result<(), ApiError> {
+    if store::is_event(conn, tournament_id).ctx("Failed to look up event")? {
+        let name = competitions::get(conn, tournament_id, &competitions::now_string())
+            .ctx("Failed to load tournament")?
+            .map(|c| c.name)
+            .unwrap_or_default();
+        return Err(ApiError::Conflict(format!(
+            "Tournament '{name}' belongs to an event. Add matches on the event page."
+        )));
+    }
+    Ok(())
+}
+
+/// `POST /events/{id}/close` (admin): lock the event and finish its tournament.
+pub async fn close_event(user: AuthUser, path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
+    let id = path.into_inner();
+    let mut conn = connect()?;
+    store::close_event(&mut conn, id, &competitions::now_string())?;
+    fresh_view(&conn, id)
+}
+
+/// `POST /events/{id}/reopen` (admin): unlock a closed event.
+pub async fn reopen_event(user: AuthUser, path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
+    user.require_admin()?;
+    let id = path.into_inner();
+    let mut conn = connect()?;
+    store::reopen_event(&mut conn, id, &user.name, &competitions::now_string())?;
+    fresh_view(&conn, id)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::auth::{create_key, test_app, Role};
@@ -1264,5 +1306,173 @@ mod tests {
         let (status, _) = playoff(&app, &admin, id, json!({"size": 4, "best_of": 1})).await;
         assert_eq!(status, 409);
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM event_fixtures WHERE stage <> 'rr'"), 0);
+    }
+
+    /// Event with the first fixture scored; returns (event id, fixture ids, session id, match id).
+    async fn scored_event(app: &impl actix_web::dev::Service<actix_http::Request, Response = ServiceResponse<BoxBody>, Error = actix_web::Error>, admin: &str, conn: &rusqlite::Connection) -> (i64, Vec<i64>, i64, i64) {
+        let (id, fx) = make_event(app, admin).await;
+        let (status, _) = send(app, Method::PUT, &format!("/events/{id}/fixtures/{}/score", fx[0]), Some(admin), json!({"a": 10, "b": 8})).await;
+        assert_eq!(status, 200);
+        let session = count(conn, "SELECT id FROM sessions");
+        let m = count(conn, "SELECT id FROM matches");
+        (id, fx, session, m)
+    }
+
+    #[actix_web::test]
+    async fn ordinary_routes_refuse_event_sessions() {
+        let (_guard, tmp) = db::test_env_db("ev_guard");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (_id, _fx, s, m) = scored_event(&app, &admin, &conn).await;
+        let team = json!({"team1": ["Ann", "Bob"], "team2": ["Cy", "Dan"]});
+        let cases: Vec<(Method, String, Value)> = vec![
+            (Method::PATCH, format!("/sessions/{s}"), json!({"duration": "5m"})),
+            (Method::PUT, format!("/sessions/{s}/started_at"), json!({"started_at": "2026-01-01"})),
+            (Method::DELETE, format!("/sessions/{s}?with_matches=true"), Value::Null),
+            (Method::PUT, format!("/sessions/{s}/lineup"), team.clone()),
+            (Method::POST, format!("/sessions/{s}/matches"), team.clone()),
+            (Method::PUT, format!("/sessions/{s}/matches/{m}"), json!({"score": {"team1": 1, "team2": 2}, "winner": 2})),
+            (Method::DELETE, format!("/sessions/{s}/matches/{m}"), Value::Null),
+            (Method::PUT, format!("/sessions/{s}/tournament"), json!({"tournament_id": null})),
+        ];
+        for (method, path, body) in cases {
+            let (status, resp) = send(&app, method.clone(), &path, Some(&admin), body).await;
+            assert_eq!(status, 409, "{method} {path}");
+            assert_eq!(resp["error"], "This session belongs to event 'Kapustnica'. Change it on the event page.", "{method} {path}");
+        }
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM matches"), 1);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions"), 1);
+        // unknown match keeps its 404
+        let (status, _) = send(&app, Method::DELETE, &format!("/sessions/{s}/matches/99999"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 404);
+    }
+
+    #[actix_web::test]
+    async fn ordinary_sessions_unaffected() {
+        let (_guard, tmp) = db::test_env_db("ev_guard_plain");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (status, body) = send(&app, Method::POST, "/sessions", Some(&admin), json!({"team1": ["P1", "P2"], "team2": ["P3", "P4"]})).await;
+        assert_eq!(status, 201);
+        let s = body["id"].as_i64().unwrap();
+        let (status, _) = send(&app, Method::PATCH, &format!("/sessions/{s}"), Some(&admin), json!({"duration": "5m"})).await;
+        assert_eq!(status, 200);
+        let (status, _) = send(&app, Method::POST, &format!("/sessions/{s}/matches"), Some(&admin), json!({"score": {"team1": 5, "team2": 3}, "winner": 1})).await;
+        assert_eq!(status, 201);
+    }
+
+    #[actix_web::test]
+    async fn create_session_into_event_tournament_409() {
+        let (_guard, tmp) = db::test_env_db("ev_guard_create");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (id, _) = make_event(&app, &admin).await;
+        let (status, resp) = send(&app, Method::POST, "/sessions", Some(&admin), json!({"team1": ["P1", "P2"], "team2": ["P3", "P4"], "tournament_id": id})).await;
+        assert_eq!(status, 409);
+        assert_eq!(resp["error"], "Tournament 'Kapustnica' belongs to an event. Add matches on the event page.");
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions"), 0);
+        // tagging an ordinary session into the event is refused as well
+        let (_, body) = send(&app, Method::POST, "/sessions", Some(&admin), json!({"team1": ["P1", "P2"], "team2": ["P3", "P4"]})).await;
+        let s = body["id"].as_i64().unwrap();
+        let (status, _) = send(&app, Method::PUT, &format!("/sessions/{s}/tournament"), Some(&admin), json!({"tournament_id": id})).await;
+        assert_eq!(status, 409);
+    }
+
+    #[actix_web::test]
+    async fn close_locks_event_routes() {
+        let (_guard, tmp) = db::test_env_db("ev_close_lock");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (id, fx, _s, _m) = scored_event(&app, &admin, &conn).await;
+        let (status, view) = send(&app, Method::POST, &format!("/events/{id}/close"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+        assert!(view["closed_at"].is_string());
+        assert!(conn.query_row("SELECT ended_at FROM competitions WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0)).unwrap().is_some());
+        let (status, _) = send(&app, Method::POST, &format!("/events/{id}/close"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 409);
+
+        let team = view["teams"][0]["id"].as_i64().unwrap();
+        let reqs: Vec<(Method, String, Value)> = vec![
+            (Method::PUT, format!("/events/{id}/fixtures/{}/score", fx[1]), json!({"a": 1, "b": 0})),
+            (Method::POST, format!("/events/{id}/fixtures/{}/start", fx[1]), Value::Null),
+            (Method::DELETE, format!("/events/{id}/fixtures/{}", fx[0]), Value::Null),
+            (Method::PUT, format!("/events/{id}/teams/{team}/members"), json!({"players": ["X1", "X2"]})),
+            (Method::POST, format!("/events/{id}/teams"), json!({"players": ["X1", "X2"]})),
+            (Method::POST, format!("/events/{id}/teams/{team}/later"), Value::Null),
+            (Method::POST, format!("/events/{id}/teams/{team}/leave"), Value::Null),
+            (Method::POST, format!("/events/{id}/playoff"), json!({"size": 2, "best_of": 1})),
+            (Method::DELETE, format!("/events/{id}/playoff"), Value::Null),
+            (Method::PUT, format!("/events/{id}/teams"), json!({"teams": [["A1", "A2"], ["B1", "B2"]]})),
+        ];
+        for (method, path, body) in reqs {
+            let (status, resp) = send(&app, method.clone(), &path, Some(&admin), body).await;
+            assert_eq!(status, 409, "{method} {path}");
+            assert_eq!(resp["error"], "This event is closed.", "{method} {path}");
+        }
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM matches"), 1);
+    }
+
+    #[actix_web::test]
+    async fn close_blocks_competition_patch_delete() {
+        let (_guard, tmp) = db::test_env_db("ev_close_comp");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (id, _) = make_event(&app, &admin).await;
+        send(&app, Method::POST, &format!("/events/{id}/close"), Some(&admin), Value::Null).await;
+        let (status, _) = send(&app, Method::PATCH, &format!("/competitions/{id}"), Some(&admin), json!({"name": "New"})).await;
+        assert_eq!(status, 409);
+        let (status, _) = send(&app, Method::DELETE, &format!("/competitions/{id}"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 409);
+        send(&app, Method::POST, &format!("/events/{id}/reopen"), Some(&admin), Value::Null).await;
+        let (status, _) = send(&app, Method::PATCH, &format!("/competitions/{id}"), Some(&admin), json!({"name": "New"})).await;
+        assert_eq!(status, 200);
+    }
+
+    #[actix_web::test]
+    async fn reopen_records_who() {
+        let (_guard, tmp) = db::test_env_db("ev_reopen");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let (_, other) = create_key(&conn, "Other", Role::Admin, None).unwrap();
+        let (_, user) = create_key(&conn, "Usr", Role::User, None).unwrap();
+        let app = test_app().await;
+        let (id, fx) = make_event(&app, &admin).await;
+        let url = format!("/events/{id}");
+
+        let (status, _) = send(&app, Method::POST, &format!("{url}/reopen"), Some(&admin), Value::Null).await;
+        assert_eq!(status, 409, "not closed");
+        let (status, _) = send(&app, Method::POST, &format!("{url}/close"), Some(&user), Value::Null).await;
+        assert_eq!(status, 403);
+        let (status, _) = send(&app, Method::POST, "/events/99999/close", Some(&admin), Value::Null).await;
+        assert_eq!(status, 404);
+        send(&app, Method::POST, &format!("{url}/close"), Some(&admin), Value::Null).await;
+        let (status, _) = send(&app, Method::POST, &format!("{url}/reopen"), Some(&user), Value::Null).await;
+        assert_eq!(status, 403);
+        let (status, view) = send(&app, Method::POST, &format!("{url}/reopen"), Some(&other), Value::Null).await;
+        assert_eq!(status, 200);
+        assert_eq!(view["reopened_by"], "Other");
+        assert!(view["reopened_at"].is_string());
+        assert!(view["closed_at"].is_null());
+        assert!(conn.query_row("SELECT ended_at FROM competitions WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0)).unwrap().is_none());
+        let (status, _) = send(&app, Method::PUT, &format!("{url}/fixtures/{}/score", fx[0]), Some(&admin), json!({"a": 1, "b": 0})).await;
+        assert_eq!(status, 200);
+    }
+
+    #[actix_web::test]
+    async fn elo_recalculate_still_works_when_closed() {
+        let (_guard, tmp) = db::test_env_db("ev_closed_elo");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (id, _fx, _s, _m) = scored_event(&app, &admin, &conn).await;
+        send(&app, Method::POST, &format!("/events/{id}/close"), Some(&admin), Value::Null).await;
+        let (status, _) = send(&app, Method::POST, "/elo/recalculate", Some(&admin), Value::Null).await;
+        assert_eq!(status, 200);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM match_ratings"), 4);
     }
 }
