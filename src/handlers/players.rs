@@ -337,13 +337,12 @@ fn player_match_history(conn: &Connection, player_id: i64) -> rusqlite::Result<V
     let mut snapshots: HashMap<(i64, i64), (f64, f64)> = HashMap::new();
     {
         let mut stmt = conn.prepare(
-            "WITH rated AS (
-                 SELECT player_id, match_id, rating,
-                        LAG(rating) OVER (PARTITION BY player_id ORDER BY match_id) AS rating_before
-                 FROM match_ratings
-             )
+            &format!(
+                "WITH {}
              SELECT match_id, player_id, rating, rating_before FROM rated
              WHERE match_id IN (SELECT match_id FROM match_players WHERE player_id = ?1)",
+                crate::elo::RATED_WITH_BEFORE_CTE,
+            ),
         )?;
         let rows = stmt.query_map([player_id], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?, r.get::<_, Option<f64>>(3)?))
@@ -393,7 +392,7 @@ fn player_match_history(conn: &Connection, player_id: i64) -> rusqlite::Result<V
             (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
         };
         let win_probability = match (avg_before(true), avg_before(false)) {
-            (Some(us), Some(them)) => 100.0 / (1.0 + 10.0f64.powf((them - us) / 400.0)),
+            (Some(us), Some(them)) => 100.0 * crate::elo::expected_score(us, them),
             _ => 50.0,
         };
 

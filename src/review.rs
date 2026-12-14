@@ -45,13 +45,15 @@ pub fn recent(conn: &Connection, limit: i64) -> Result<Vec<RecentEntry>> {
             ))
         })?
         .collect::<Result<Vec<_>>>()?;
+    let mut sides = models::match_sides(conn, &rows.iter().map(|r| r.0).collect::<Vec<_>>())?;
     let mut out = Vec::with_capacity(rows.len());
     for (match_id, session_id, s1, s2, winner, key_id, key_name, entered_at, reviewed) in rows {
+        let (team1, team2) = sides.remove(&match_id).unwrap_or_default();
         out.push(RecentEntry {
             match_id,
             session_id,
-            team1: models::players_in_match(conn, match_id, 1)?,
-            team2: models::players_in_match(conn, match_id, 2)?,
+            team1,
+            team2,
             score: match (s1, s2) {
                 (Some(a), Some(b)) => Some(MatchScore { team1: Some(a), team2: Some(b) }),
                 _ => None,

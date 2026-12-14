@@ -502,15 +502,15 @@ pub fn get_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Optio
                 ))
             },
         )
-        .ok();
+        .optional()?;
 
     let Some((id, started_at, duration_s, tournament_id, tournament_name, match_count)) = meta else {
         return Ok(None);
     };
 
-    let (team1, team2) = db::get_session_teams(conn, id).unwrap_or_default();
+    let (team1, team2) = db::get_session_teams(conn, id)?;
 
-    let (lineup_team1, lineup_team2) = crate::lineup::get_lineup(conn, id).unwrap_or_default();
+    let (lineup_team1, lineup_team2) = crate::lineup::get_lineup(conn, id)?;
     Ok(Some(Session { id, started_at, duration_s, team1, team2, lineup_team1, lineup_team2, match_count, tournament_id, tournament_name }))
 }
 
@@ -563,13 +563,84 @@ pub fn list_sessions_page(conn: &rusqlite::Connection, f: &SessionFilter) -> Res
         ))
     })?.collect::<Result<Vec<_>>>()?;
 
+    // Rosters and lineups of the whole page in two queries, not two per session.
+    let ids: Vec<i64> = metas.iter().map(|m| m.0).collect();
+    let mut rosters = sides_by_session(conn, "session_players", &ids)?;
+    let mut lineups = sides_by_session(conn, "session_lineup", &ids)?;
     let mut out = Vec::new();
     for (id, started_at, duration_s, tournament_id, tournament_name, match_count) in metas {
-        let (team1, team2) = db::get_session_teams(conn, id).unwrap_or_default();
-        let (lineup_team1, lineup_team2) = crate::lineup::get_lineup(conn, id).unwrap_or_default();
+        let (team1, team2) = rosters.remove(&id).unwrap_or_default();
+        let (lineup_team1, lineup_team2) = lineups.remove(&id).unwrap_or_default();
         out.push(Session { id, started_at, duration_s, team1, team2, lineup_team1, lineup_team2, match_count, tournament_id, tournament_name });
     }
     Ok((out, total))
+}
+
+/// Team 1 and team 2 players per session from `session_players` or
+/// `session_lineup` (both have session_id, player_id, team), each side
+/// ordered by player id like `db::get_session_teams` and `lineup::get_lineup`.
+fn sides_by_session(
+    conn: &rusqlite::Connection,
+    table: &str,
+    ids: &[i64],
+) -> Result<std::collections::HashMap<i64, (Vec<Player>, Vec<Player>)>> {
+    let mut out: std::collections::HashMap<i64, (Vec<Player>, Vec<Player>)> = std::collections::HashMap::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    // Integer ids only, so inlining them is safe.
+    let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT t.session_id, t.team, p.id, p.name FROM {table} t
+         JOIN players p ON p.id = t.player_id
+         WHERE t.session_id IN ({list})
+         ORDER BY t.session_id, p.id"
+    ))?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, Player { id: r.get(2)?, name: r.get(3)? }))
+    })?;
+    for row in rows {
+        let (sid, team, player) = row?;
+        let entry = out.entry(sid).or_default();
+        match team {
+            1 => entry.0.push(player),
+            2 => entry.1.push(player),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Team 1 and team 2 players of each listed match in one query, each side
+/// in entry order.
+pub fn match_sides(
+    conn: &rusqlite::Connection,
+    match_ids: &[i64],
+) -> Result<std::collections::HashMap<i64, (Vec<Player>, Vec<Player>)>> {
+    let mut out: std::collections::HashMap<i64, (Vec<Player>, Vec<Player>)> = std::collections::HashMap::new();
+    if match_ids.is_empty() {
+        return Ok(out);
+    }
+    // Integer ids only, so inlining them is safe.
+    let list = match_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT mp.match_id, mp.team, p.id, p.name FROM match_players mp
+         JOIN players p ON p.id = mp.player_id
+         WHERE mp.match_id IN ({list}) ORDER BY mp.match_id, mp.rowid"
+    ))?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, Player { id: r.get(2)?, name: r.get(3)? }))
+    })?;
+    for row in rows {
+        let (mid, team, player) = row?;
+        let entry = out.entry(mid).or_default();
+        match team {
+            1 => entry.0.push(player),
+            2 => entry.1.push(player),
+            _ => {}
+        }
+    }
+    Ok(out)
 }
 
 pub fn get_matches_for_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Vec<Match>> {
@@ -590,10 +661,11 @@ pub fn get_matches_for_session(conn: &rusqlite::Connection, session_id: i64) -> 
         ))
     })?.collect::<Result<Vec<_>>>()?;
 
+    let mut sides = match_sides(conn, &rows.iter().map(|r| r.0).collect::<Vec<_>>())?;
+
     let mut out = Vec::new();
     for (id, session_id, t1, t2, w, entered_by_id, entered_by_name) in rows {
-        let team1 = players_in_match(conn, id, 1)?;
-        let team2 = players_in_match(conn, id, 2)?;
+        let (team1, team2) = sides.remove(&id).unwrap_or_default();
         out.push(Match { id, session_id, team1_score: t1, team2_score: t2, winner: w, team1, team2, entered_by_id, entered_by_name });
     }
     Ok(out)
@@ -636,18 +708,6 @@ pub fn update_match(
         "UPDATE matches SET team1_score = ?1, team2_score = ?2, winner = ?3 WHERE id = ?4",
         (team1_score, team2_score, winner, match_id),
     )
-}
-
-pub fn players_in_match(conn: &rusqlite::Connection, match_id: i64, team: i64) -> Result<Vec<Player>> {
-    let mut stmt = conn.prepare(
-        "SELECT p.id, p.name FROM match_players mp
-         JOIN players p ON p.id = mp.player_id
-         WHERE mp.match_id = ?1 AND mp.team = ?2 ORDER BY mp.rowid",
-    )?;
-    let players = stmt.query_map((match_id, team), |row| {
-        Ok(Player { id: row.get(0)?, name: row.get(1)? })
-    })?.collect::<Result<Vec<_>>>()?;
-    Ok(players)
 }
 
 /// Replace a match's teams. An empty side is left unchanged.

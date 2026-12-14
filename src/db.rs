@@ -89,10 +89,36 @@ pub fn migrate(path: &str) -> Result<()> {
     migrate_add_player_position(&conn)?;
     migrate_add_events(&conn)?;
     migrate_add_api_key_event(&conn)?;
+    ensure_indexes(&conn)?;
     if !had_lineup_table {
         crate::lineup::backfill(&conn)?;
     }
     Ok(())
+}
+
+/// Secondary indexes for the lookups the app does on every page (sessions by
+/// date or tournament, a session's matches, a player's matches and ratings,
+/// an event's fixtures). Runs after every migration: the legacy table
+/// rebuilds drop a table's indexes, and some indexed columns are added by
+/// migrations. Idempotent; on an existing DB the first start builds them.
+fn ensure_indexes(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        r#"
+        -- Superseded: the primary key (match_id, player_id) already serves
+        -- match lookups, and the composite index below serves player ones.
+        DROP INDEX IF EXISTS idx_match_ratings_match;
+        DROP INDEX IF EXISTS idx_match_ratings_player;
+        CREATE INDEX IF NOT EXISTS idx_match_ratings_player_match ON match_ratings(player_id, match_id);
+
+        CREATE INDEX IF NOT EXISTS idx_matches_session ON matches(session_id);
+        CREATE INDEX IF NOT EXISTS idx_match_players_player ON match_players(player_id);
+        CREATE INDEX IF NOT EXISTS idx_session_players_player ON session_players(player_id);
+        CREATE INDEX IF NOT EXISTS idx_sessions_started_at ON sessions(started_at);
+        CREATE INDEX IF NOT EXISTS idx_sessions_tournament ON sessions(tournament_id);
+        CREATE INDEX IF NOT EXISTS idx_event_fixtures_event ON event_fixtures(competition_id);
+        CREATE INDEX IF NOT EXISTS idx_event_fixtures_session ON event_fixtures(session_id);
+        "#,
+    )
 }
 
 /// Open the connection used by `migrate`, with foreign keys explicitly OFF.
@@ -198,10 +224,7 @@ fn init_schema(conn: &Connection) -> Result<()> {
             FOREIGN KEY (match_id)  REFERENCES matches(id) ON DELETE CASCADE,
             FOREIGN KEY (player_id) REFERENCES players(id)
         );
-        
-        CREATE INDEX IF NOT EXISTS idx_match_ratings_player ON match_ratings(player_id);
-        
-        CREATE INDEX IF NOT EXISTS idx_match_ratings_match ON match_ratings(match_id);
+
 
         -- Seasons and tournaments. Seasons are back-to-back periods: a season
         -- runs from its starts_at until the next season's starts_at. Tournaments
@@ -606,6 +629,29 @@ mod events_tests {
 #[cfg(test)]
 mod backup_tests {
     use super::*;
+
+    #[test]
+    fn migrate_creates_the_secondary_indexes_and_drops_superseded_ones() {
+        let (path, conn) = open_temp("indexes");
+        // An older DB still has the superseded index: migrate removes it.
+        conn.execute_batch("CREATE INDEX idx_match_ratings_match ON match_ratings(match_id)").unwrap();
+        drop(conn);
+        migrate(path.to_str().unwrap()).unwrap();
+        let conn = open(path.to_str().unwrap()).unwrap();
+        let has = |name: &str| -> bool {
+            conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1", [name], |r| r.get::<_, i64>(0))
+                .unwrap() == 1
+        };
+        for name in ["idx_match_ratings_player_match", "idx_matches_session", "idx_match_players_player",
+                     "idx_session_players_player", "idx_sessions_started_at", "idx_sessions_tournament",
+                     "idx_event_fixtures_event", "idx_event_fixtures_session"] {
+            assert!(has(name), "missing {name}");
+        }
+        assert!(!has("idx_match_ratings_match"));
+        assert!(!has("idx_match_ratings_player"));
+        drop(conn);
+        let _ = fs::remove_file(path);
+    }
 
     #[test]
     fn only_an_explicit_yes_disables_backups() {

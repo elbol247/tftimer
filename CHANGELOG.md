@@ -19,6 +19,10 @@ All notable changes to tftimer are recorded here. The format follows
   written the server refuses to start instead of migrating without a
   backup. `TFTIMER_DISABLE_BACKUP` now only turns backups off when set to
   `1`, `true` or `yes`.
+- Faster pages: player detail, leaderboards, Elo ratings, session lists and
+  the daily summary run far fewer database queries, and new indexes speed
+  up lookups. The first start after updating builds the indexes (a moment
+  on a large database).
 
 ### Fixed
 - Team leaderboard: the date range filter (This Month, Last 30 Days, …) now
@@ -40,6 +44,10 @@ All notable changes to tftimer are recorded here. The format follows
 - Two API keys with the same name could be created by simultaneous requests.
 - Server errors (500/503) no longer show internal database messages to the
   client; the details are written to the server log instead.
+- Daily summary: a pair entered in a different order on different matches
+  ("Tomas & Valer" and "Valer & Tomas") is now one team, not two.
+- Daily summary API: an invalid `date` is rejected with a 400 instead of
+  returning an empty day.
 
 ### Removed
 - `run-dev.sh` and `run-stable.sh`: run locally with `cargo run`.

@@ -304,6 +304,15 @@ pub fn split_team_change(team_ratings: &[f64], opp_avg: f64, team_total: f64) ->
     weights.iter().map(|w| team_total * w / sum).collect()
 }
 
+/// SQL for a `rated` CTE: every `match_ratings` row with the player's rating
+/// before that match (`rating_before`, NULL for their first rated match).
+/// Use as `WITH {RATED_WITH_BEFORE_CTE} SELECT ... FROM rated ...`.
+pub(crate) const RATED_WITH_BEFORE_CTE: &str = "rated AS (
+    SELECT player_id, match_id, rating,
+           LAG(rating) OVER (PARTITION BY player_id ORDER BY match_id) AS rating_before
+    FROM match_ratings
+)";
+
 /// Standard Elo expected score of a team rated `a` against a team rated `b`.
 pub(crate) fn expected_score(a: f64, b: f64) -> f64 {
     1.0 / (1.0 + 10.0f64.powf((b - a) / 400.0))
@@ -318,18 +327,18 @@ pub fn get_elo_ratings(conn: &Connection) -> Result<Vec<EloRating>> {
     let mut stmt = conn.prepare(
         "SELECT p.id, p.name,
                 COALESCE(latest.rating, ?1) AS rating,
-                COALESCE(cnt.matches, 0) AS matches
+                COALESCE(latest.matches, 0) AS matches
          FROM players p
          LEFT JOIN (
-             SELECT mr.player_id, mr.rating
-             FROM match_ratings mr
-             WHERE mr.match_id = (
-                 SELECT MAX(mr2.match_id) FROM match_ratings mr2 WHERE mr2.player_id = mr.player_id
-             )
+             -- One pass over (player_id, match_id): each player's newest
+             -- snapshot and their number of rated matches.
+             SELECT player_id, rating, matches FROM (
+                 SELECT player_id, rating,
+                        ROW_NUMBER() OVER (PARTITION BY player_id ORDER BY match_id DESC) AS rn,
+                        COUNT(*) OVER (PARTITION BY player_id) AS matches
+                 FROM match_ratings
+             ) WHERE rn = 1
          ) latest ON latest.player_id = p.id
-         LEFT JOIN (
-             SELECT player_id, COUNT(*) AS matches FROM match_ratings GROUP BY player_id
-         ) cnt ON cnt.player_id = p.id
          ORDER BY p.id"
     )?;
     let ratings = stmt
@@ -439,16 +448,14 @@ fn predict_with(
 /// carried-over rating from earlier sessions.
 pub fn get_match_ratings_for_session(conn: &Connection, session_id: i64) -> Result<MatchRatings> {
     let mut stmt = conn.prepare(
-        "WITH rated AS (
-             SELECT player_id, match_id, rating,
-                    LAG(rating) OVER (PARTITION BY player_id ORDER BY match_id) AS rating_before
-             FROM match_ratings
-         )
+        &format!(
+            "WITH {RATED_WITH_BEFORE_CTE}
          SELECT r.match_id, p.id, p.name, r.rating, r.rating_before
          FROM rated r
          JOIN players p ON p.id = r.player_id
          WHERE r.match_id IN (SELECT id FROM matches WHERE session_id = ?1)
-         ORDER BY r.match_id, p.id",
+         ORDER BY r.match_id, p.id"
+        ),
     )?;
     let rows = stmt
         .query_map([session_id], |row| {
