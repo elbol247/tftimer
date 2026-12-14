@@ -7,6 +7,8 @@ All notable changes to tftimer are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-14
+
 ### Added
 - Record who played attack and who played defence. New sessions are set up
   in a grid: tap A or D next to a player on Team 1's side (left) or Team 2's
@@ -216,7 +218,8 @@ First stable release.
 Earlier versions (0.1.1 – 0.7.0) predate this changelog; see the
 `release/*` tags and the git history.
 
-[Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.4.0...HEAD
+[Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.5.0...HEAD
+[1.5.0]: https://github.com/elbol247/tftimer/compare/release/1.4.0...release/1.5.0
 [1.4.0]: https://github.com/elbol247/tftimer/compare/release/1.3.1...release/1.4.0
 [1.3.1]: https://github.com/elbol247/tftimer/compare/release/1.3.0...release/1.3.1
 [1.3.0]: https://github.com/elbol247/tftimer/compare/release/1.2.0...release/1.3.0
