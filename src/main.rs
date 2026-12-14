@@ -5,6 +5,7 @@
 mod api_error;
 mod auth;
 mod balance;
+mod changelog;
 mod db;
 mod competitions;
 mod competition_handlers;
@@ -147,6 +148,7 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
             .route("/review/recent", web::get().to(handlers::review_recent))
             .route("/review/matches", web::post().to(handlers::review_mark))
             .route("/version", web::get().to(handlers::version))
+            .route("/changelog", web::get().to(handlers::changelog))
             .route("/openapi.json", web::get().to(handlers::openapi_json))
             .route("/swagger-ui", web::get().to(handlers::swagger_ui))
             .route("/daily", web::get().to(handlers::daily_summary))

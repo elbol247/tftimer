@@ -92,6 +92,12 @@ function formatTimestamp(text) {
     return d ? d.toLocaleString() : String(text == null ? '' : text);
 }
 
+// A release date "2026-12-14" -> "14 Dec 2026" (in the browser's language).
+function formatReleaseDate(ymd) {
+    const d = new Date(`${ymd}T00:00:00`);
+    return isNaN(d) ? ymd : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
 // toFixed that shows a dash instead of throwing/NaN for null, undefined or non-numbers.
 function fixed(value, digits) {
     const n = typeof value === 'number' ? value : (value == null || value === '' ? NaN : Number(value));
@@ -184,10 +190,15 @@ const app = {
     _detailToken: 0,            // Bumped whenever the session modal opens or closes
 
     // Show the running server's version next to the title.
+    // The version this page was loaded with (see checkForUpdate in changelog.js).
+    version: null,
+
     async loadVersion() {
         try {
-            const { version } = await api('/version');
-            document.getElementById('app-version').textContent = `v${version}`;
+            const { version, released } = await api('/version');
+            this.version = version;
+            const date = released ? ` · ${formatReleaseDate(released)}` : '';
+            document.getElementById('app-version').textContent = `v${version}${date}`;
         } catch (err) {
             console.error('Failed to load version:', err);
         }

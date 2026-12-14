@@ -14,7 +14,7 @@ use super::*;
         crate::competition_handlers::update_competition,
         crate::competition_handlers::delete_competition,
         crate::competition_handlers::set_session_tournament,
-        set_session_lineup, set_session_started_at, version,
+        set_session_lineup, set_session_started_at, version, changelog,
         balance_teams, get_balance_weights, put_balance_weights, delete_balance_weights,
         auth_me, list_keys, create_key, reissue_key, revoke_key, review_recent, review_mark,
     ),
@@ -30,7 +30,8 @@ use super::*;
         crate::competition_handlers::CreateCompetition,
         crate::competition_handlers::UpdateCompetition,
         crate::competition_handlers::SetSessionTournament,
-        LineupView, SetLineup, SetStartedAt, VersionInfo,
+        LineupView, SetLineup, SetStartedAt, VersionInfo, ChangelogResponse,
+        crate::changelog::Release, crate::changelog::Section,
         crate::auth::AuthUser, crate::auth::ApiKeyRow, crate::auth::Role, EnteredBy,
         CreateKey, CreateKeyResponse, ReissueKeyResponse, RevokeKeyResponse,
         MarkReviewed, MarkReviewedResponse, crate::review::RecentEntry,
@@ -69,6 +70,9 @@ impl utoipa::Modify for BearerAuth {
 pub struct VersionInfo {
     /// The running server's version, from Cargo.toml.
     pub version: String,
+    /// Its release date (YYYY-MM-DD) from the changelog; null for a build
+    /// that isn't a release yet.
+    pub released: Option<String>,
 }
 
 #[utoipa::path(
@@ -77,7 +81,26 @@ pub struct VersionInfo {
     responses((status = 200, description = "Server version", body = VersionInfo))
 )]
 pub async fn version() -> HttpResponse {
-    HttpResponse::Ok().json(VersionInfo { version: env!("CARGO_PKG_VERSION").to_string() })
+    let version = env!("CARGO_PKG_VERSION");
+    HttpResponse::Ok().json(VersionInfo {
+        version: version.to_string(),
+        released: crate::changelog::release_date(version).map(str::to_string),
+    })
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ChangelogResponse {
+    /// Released versions, newest first. Item text is Markdown (`code`, **bold**).
+    pub releases: Vec<crate::changelog::Release>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/changelog",
+    responses((status = 200, description = "Release notes of this build, newest first", body = ChangelogResponse))
+)]
+pub async fn changelog() -> HttpResponse {
+    HttpResponse::Ok().json(ChangelogResponse { releases: crate::changelog::releases().to_vec() })
 }
 
 pub async fn openapi_json() -> impl Responder {
@@ -132,6 +155,26 @@ mod test_version {
         let body = actix_web::body::to_bytes(resp.into_body()).await.unwrap();
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            v["released"].as_str(),
+            crate::changelog::release_date(env!("CARGO_PKG_VERSION"))
+        );
+    }
+
+    #[actix_web::test]
+    async fn changelog_is_public_and_lists_releases() {
+        let app = crate::auth::test_app().await;
+        let res = actix_web::test::call_service(
+            &app,
+            actix_web::test::TestRequest::get().uri("/changelog").to_request(),
+        )
+        .await;
+        assert_eq!(res.status(), 200, "no API key needed");
+        let v: serde_json::Value = actix_web::test::read_body_json(res).await;
+        let releases = v["releases"].as_array().unwrap();
+        assert!(!releases.is_empty());
+        assert!(releases[0]["version"].is_string());
+        assert!(releases[0]["sections"][0]["items"].as_array().is_some_and(|i| !i.is_empty()));
     }
 
     #[actix_web::test]

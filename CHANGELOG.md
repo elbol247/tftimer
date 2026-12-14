@@ -7,6 +7,18 @@ All notable changes to tftimer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- "What's new": click the version next to the title to see the release
+  notes. The version now also shows its release date.
+- When tftimer is updated while the page is open, a banner offers to reload
+  it, so an open tab (e.g. the event page on a phone) doesn't keep running
+  the old version.
+- Event page: results entered on another phone or laptop show up on their
+  own (every 25 seconds, and as soon as you switch back to the tab), without
+  ever overwriting a score you are typing.
+- Event page: a score that failed to save shows a Retry button.
+- Editing a match now has a Cancel button.
+
 ### Changed
 - Self-hosting: without `TFTIMER_DB` the server now uses `data/tftimer.db`
   (was `data/dev/tftimer.db`) and creates the directory if needed. The
@@ -29,13 +41,6 @@ All notable changes to tftimer are recorded here. The format follows
   `tftimer:rollback`). Local changes in the server checkout no longer get
   a release marked failed: the run logs what is in the way and retries.
   A release tag moved on GitHub no longer breaks every later run.
-
-### Added
-- Event page: results entered on another phone or laptop show up on their
-  own (every 25 seconds, and as soon as you switch back to the tab), without
-  ever overwriting a score you are typing.
-- Event page: a score that failed to save shows a Retry button.
-- Editing a match now has a Cancel button.
 
 ### Fixed
 - Team leaderboard: the date range filter (This Month, Last 30 Days, …) now

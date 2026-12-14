@@ -11,6 +11,8 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs \
     && rm -rf src target/release/deps/tftimer* target/release/tftimer* target/release/.fingerprint/tftimer-*
 
 COPY src ./src
+# Compiled into the binary (include_str!) and served at /changelog.
+COPY CHANGELOG.md ./
 RUN touch src/main.rs && cargo build --release --locked
 
 # ---- runtime ----

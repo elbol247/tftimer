@@ -8,7 +8,7 @@
 </head>
 <body>
     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-        <h1>⚽ tftimer <span id="app-version" style="font-size: 14px; font-weight: normal; color: #999;"></span></h1>
+        <h1>⚽ tftimer <button type="button" id="app-version" class="version-btn" title="What's new" onclick="app.showChangelog()"></button></h1>
         <div class="auth-bar">
             <form id="auth-signin" class="auth-bar" onsubmit="app.signIn(event)">
                 <input type="password" id="auth-key-input" placeholder="API key" aria-label="API key" autocomplete="off">
@@ -22,6 +22,13 @@
         </div>
     </div>
     
+    <!-- Shown when the server was updated while this page was open -->
+    <div id="update-banner" class="update-banner hidden" role="status">
+        <span id="update-banner-text"></span>
+        <button type="button" class="primary" onclick="app.reloadForUpdate()">Reload</button>
+        <button type="button" class="secondary" onclick="app.showChangelog()">What's new</button>
+    </div>
+
     <!-- Global Stats at the top -->
     <div class="card">
         <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
@@ -480,6 +487,16 @@
         <div id="player-match-list" class="match-list"></div>
     </dialog>
 
+    <!-- Release notes ("What's new") -->
+    <dialog id="changelog-modal" class="modal changelog-modal" aria-labelledby="changelog-modal-title" tabindex="-1">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px;">
+            <h2 id="changelog-modal-title">What's new</h2>
+            <button type="button" class="modal-close" aria-label="Close" onclick="app.closeChangelog()">&times;</button>
+        </div>
+        <div id="changelog-error" class="error hidden"></div>
+        <div id="changelog-body"></div>
+    </dialog>
+
     <script src="/static/js/core.js"></script>
     <script src="/static/js/sessions.js"></script>
     <script src="/static/js/players.js"></script>
@@ -488,6 +505,7 @@
     <script src="/static/js/events.js"></script>
     <script src="/static/js/teams.js"></script>
     <script src="/static/js/admin.js"></script>
+    <script src="/static/js/changelog.js"></script>
     <script>app.init();</script>
 </body>
 </html>
