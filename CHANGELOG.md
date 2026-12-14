@@ -7,6 +7,8 @@ All notable changes to tftimer are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-14
+
 ### Changed
 - The web UI is now split into separate files instead of one large
   `frontend.html`: `frontend/index.html`, `frontend/app.css` and one script
@@ -119,7 +121,8 @@ First stable release.
 Earlier versions (0.1.1 – 0.7.0) predate this changelog; see the
 `release/*` tags and the git history.
 
-[Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.3.0...HEAD
+[Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.3.1...HEAD
+[1.3.1]: https://github.com/elbol247/tftimer/compare/release/1.3.0...release/1.3.1
 [1.3.0]: https://github.com/elbol247/tftimer/compare/release/1.2.0...release/1.3.0
 [1.2.0]: https://github.com/elbol247/tftimer/compare/release/1.1.0...release/1.2.0
 [1.1.0]: https://github.com/elbol247/tftimer/compare/release/1.0.0...release/1.1.0
