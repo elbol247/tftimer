@@ -6,12 +6,8 @@ Object.assign(app, {
         if (submitBtn && submitBtn.disabled) return;
         document.getElementById('create-error').classList.add('hidden');
 
-        const team1Input = document.getElementById('team1-input').value;
-        const team2Input = document.getElementById('team2-input').value;
         const durationInput = document.getElementById('duration-input').value;
-
-        const team1 = team1Input.split(',').map(s => s.trim()).filter(s => s.length > 0);
-        const team2 = team2Input.split(',').map(s => s.trim()).filter(s => s.length > 0);
+        const { team1, team2 } = this.readPositionGrid('create-grid');
 
         if (team1.length === 0 || team2.length === 0) {
             this.showError('create-error', 'Both teams need at least one player.');
@@ -28,8 +24,7 @@ Object.assign(app, {
             const created = await api('/sessions', jsonOpts('POST', payload));
 
             this.showSuccess('create-success', 'Session created successfully!');
-            document.getElementById('team1-input').value = '';
-            document.getElementById('team2-input').value = '';
+            this.renderPositionGrid('create-grid', this.createGridNames());
             document.getElementById('duration-input').value = '';
             document.getElementById('session-tournament').value = '';
 
@@ -43,6 +38,7 @@ Object.assign(app, {
             this.showError('create-error', err.message);
         } finally {
             if (submitBtn) submitBtn.disabled = false;
+            this.refreshPickerButtons('create-grid');
         }
     },
 
@@ -90,15 +86,28 @@ Object.assign(app, {
             this.populateSessionsPlayerFilter(this.players);
             this.populateTeamPlayerFilter(this.players);
 
-            const container = document.getElementById('existing-players-container');
-            container.innerHTML = this.players.length === 0
-                ? '<p style="color: #666; margin: 0;">No players yet. Create a session to add players!</p>'
-                : this.renderPlayers(this.players);
+            // The new-session grid follows the list but keeps what is picked.
+            if (this.pickers && this.pickers['create-grid']) this.setPositionGridNames('create-grid', this.createGridNames());
+            else this.renderPositionGrid('create-grid', this.createGridNames());
         } catch (err) {
             console.error('Failed to load players:', err);
-            const container = document.getElementById('existing-players-container');
-            container.innerHTML = `<p style="color: #dc3545; margin: 0;">Failed to load players: ${esc(err.message)}</p>`;
+            this.showError('create-error', 'Failed to load players: ' + err.message);
         }
+    },
+
+    // Players for the new-session grid: most recently played first.
+    createGridNames() {
+        return (this.players || []).slice().sort((a, b) =>
+            (b.last_played || '').localeCompare(a.last_played || '') || a.name.localeCompare(b.name)
+        ).map(p => p.name);
+    },
+
+    // Everyone in the open session: starting teams, lineup and matches.
+    sessionPlayerNames(session) {
+        const lineup = this.lineupOf(session);
+        return [lineup.team1, lineup.team2, session.team1, session.team2,
+            ...(this.currentSessionMatches || []).flatMap(m => [m.team1, m.team2])]
+            .flat().map(p => p.name);
     },
 
     populateSessionsPlayerFilter(players) {
@@ -136,80 +145,6 @@ Object.assign(app, {
         if (currentSelection && Array.from(dropdown.options).some(opt => opt.value === currentSelection)) {
             dropdown.value = currentSelection;
         }
-    },
-
-    renderPlayers(players) {
-        // Collect all unique players from sessions and stats
-        const playerNames = new Set();
-
-        // Add players from sessions
-        this.sessions.forEach(session => {
-            session.team1.forEach(p => playerNames.add(p.name));
-            session.team2.forEach(p => playerNames.add(p.name));
-        });
-
-        // Add players from the players endpoint
-        players.forEach(p => playerNames.add(p.name));
-
-        const uniquePlayers = Array.from(playerNames).sort();
-
-        // Get currently selected players from inputs
-        const team1Players = document.getElementById('team1-input').value
-            .split(',').map(s => s.trim()).filter(s => s.length > 0);
-        const team2Players = document.getElementById('team2-input').value
-            .split(',').map(s => s.trim()).filter(s => s.length > 0);
-
-        if (uniquePlayers.length === 0) {
-            return '<p style="color: #666; margin: 0;">No players yet. Create a session to add players!</p>';
-        }
-
-        return `<div class="player-list" style="flex-direction: column; gap: 8px;">
-                ${uniquePlayers.map(player => {
-                const inTeam1 = team1Players.includes(player);
-                const inTeam2 = team2Players.includes(player);
-
-                // Membership shows as text ("1"/"2"), not just colour.
-                const badges =
-                    (inTeam1 ? '<span class="team-badge t1" title="In Team 1">1</span>' : '') +
-                    (inTeam2 ? '<span class="team-badge t2" title="In Team 2">2</span>' : '');
-                const name = esc(player);
-
-                // Name travels in data-name; handlers are delegated (see init).
-                return '<span class="player-chip pickable" data-name="' + name + '" title="Click to add to Team 1 | Right-click to add to Team 2">' +
-                    badges + '<span>' + name + '</span>' +
-                    '<button type="button" class="chip-add" data-team="1" aria-label="Add ' + name + ' to Team 1">+1</button>' +
-                    '<button type="button" class="chip-add" data-team="2" aria-label="Add ' + name + ' to Team 2">+2</button>' +
-                '</span>';
-            }).join('')}
-            </div>`;
-    },
-
-    addPlayerToTeam(team, playerName) {
-        const input = document.getElementById(`team${team}-input`);
-        const players = input.value.split(',').map(s => s.trim()).filter(s => s.length > 0);
-
-        if (!players.includes(playerName)) {
-            players.push(playerName);
-            input.value = players.join(', ');
-        }
-
-        // Refresh the player list to show the team badges
-        this.updatePlayerList();
-    },
-
-    // The list was re-rendered; give the pressed +1/+2 button its focus back.
-    focusChipButton(playerName, team) {
-        const chip = [...document.querySelectorAll('#existing-players-container .player-chip[data-name]')]
-            .find(c => c.dataset.name === playerName);
-        const btn = chip && chip.querySelector(`.chip-add[data-team="${team}"]`);
-        if (btn) btn.focus();
-    },
-
-    updatePlayerList() {
-        // Re-render the player list to update checkmarks, from the cached
-        // /players response (renderPlayers also adds the session players).
-        const container = document.getElementById('existing-players-container');
-        container.innerHTML = this.renderPlayers(this.players);
     },
 
     renderSessionCard(session) {
@@ -483,7 +418,7 @@ Object.assign(app, {
         // Adding: no teams, so the server uses the session's current lineup.
         // Editing: the teams as arranged in the picker.
         const { team1, team2 } = modal.dataset.editingMatchId
-            ? this.readTeamPicker('match-teams')
+            ? this.readPositionGrid('match-teams')
             : { team1: [], team2: [] };
 
         // Build score object: both scores or neither.
@@ -629,8 +564,8 @@ Object.assign(app, {
 
         // Populate the form with match data
         document.getElementById('match-form-title').textContent = `Edit Match #${matchId}`;
-        document.getElementById('match-teams-label').textContent = 'Teams (click a player to move them to the other side)';
-        this.renderTeamPicker('match-teams', match.team1, match.team2);
+        document.getElementById('match-teams-label').textContent = 'Teams and positions';
+        this.renderPositionGrid('match-teams', this.sessionPlayerNames(this.currentSession), match.team1, match.team2);
 
         // Keep whatever score the match has, field by field.
         const existing = match.score || {};
@@ -677,12 +612,12 @@ Object.assign(app, {
                 const before = (r.rating_before !== undefined && r.rating_before !== null)
                     ? Number(r.rating_before) : after;
                 const delta = after - before;
-                return `${esc(p.name)} <span style="color: #888; font-weight: 400; font-size: 12px;">`
+                return `${this.positionIcon(p.position)}${esc(p.name)} <span style="color: #888; font-weight: 400; font-size: 12px;">`
                     + `${fixed(before, 2)} → ${fixed(after, 2)} `
                     + eloDeltaHtml(delta, true)
                     + `</span>`;
             }
-            return esc(p.name);
+            return `${this.positionIcon(p.position)}${esc(p.name)}`;
         };
 
         let scoreHtml = '';
@@ -746,11 +681,11 @@ Object.assign(app, {
                 <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; gap: 10px;">
                     <div style="flex: 1;">
                         <div style="font-size: 12px; color: #999; margin-bottom: 8px; font-weight: 500;">🟦 Team 1</div>
-                        ${match.team1.map(p => `<div style="color: #333; font-size: 14px; margin-bottom: 4px;">${nameWithRating(p)}</div>`).join('')}
+                        ${this.byPosition(match.team1).map(p => `<div style="color: #333; font-size: 14px; margin-bottom: 4px;">${nameWithRating(p)}</div>`).join('')}
                     </div>
                     <div style="flex: 1; text-align: right;">
                         <div style="font-size: 12px; color: #999; margin-bottom: 8px; font-weight: 500;">🟥 Team 2</div>
-                        ${match.team2.map(p => `<div style="color: #333; font-size: 14px; margin-bottom: 4px;">${nameWithRating(p)}</div>`).join('')}
+                        ${this.byPosition(match.team2).map(p => `<div style="color: #333; font-size: 14px; margin-bottom: 4px;">${nameWithRating(p)}</div>`).join('')}
                     </div>
                 </div>
                 
@@ -779,10 +714,6 @@ Object.assign(app, {
 
     lineupOf(session) {
         return session.lineup || { team1: session.team1, team2: session.team2 };
-    },
-
-    teamNames(players) {
-        return players.map(p => esc(p.name)).join(', ');
     },
 
     renderLineupBlock(session) {
@@ -854,7 +785,7 @@ Object.assign(app, {
                         <button type="button" onclick="app.cancelLineupEdit()">Cancel</button>
                     </div>
                 </div>`;
-        this.renderTeamPicker('lineup-picker', lineup.team1, lineup.team2);
+        this.renderPositionGrid('lineup-picker', this.sessionPlayerNames(this.currentSession), lineup.team1, lineup.team2);
     },
 
     cancelLineupEdit() {
@@ -863,7 +794,7 @@ Object.assign(app, {
     },
 
     async saveLineup() {
-        const teams = this.readTeamPicker('lineup-picker');
+        const teams = this.readPositionGrid('lineup-picker');
         if (teams.team1.length === 0 || teams.team2.length === 0) return;
         const saveBtn = document.querySelector('[data-picker-save="lineup-picker"]');
         if (saveBtn && saveBtn.disabled) return;
@@ -886,6 +817,7 @@ Object.assign(app, {
     showMatchFormAddMode() {
         const modal = document.getElementById('session-modal');
         delete modal.dataset.editingMatchId;
+        if (this.pickers) delete this.pickers['match-teams'];
         const lineup = this.lineupOf(this.currentSession);
         document.getElementById('match-form-title').textContent = 'Add Match';
         document.getElementById('match-teams-label').textContent = 'Teams (current lineup — change it in the Overview tab)';
@@ -904,55 +836,6 @@ Object.assign(app, {
         ['match-score-team1', 'match-score-team2', 'match-winner'].forEach(id => { document.getElementById(id).value = ''; });
         this.clearMessage('match-error');
         this.showMatchFormAddMode();
-    },
-
-    // Two-column team editor: click a chip to move it to the other team.
-    // State lives in this.pickers[containerId]; read it with readTeamPicker.
-    renderTeamPicker(containerId, team1Players, team2Players) {
-        this.pickers = this.pickers || {};
-        this.pickers[containerId] = {
-            team1: team1Players.map(p => p.name),
-            team2: team2Players.map(p => p.name)
-        };
-        this.drawTeamPicker(containerId);
-    },
-
-    drawTeamPicker(containerId) {
-        const state = this.pickers[containerId];
-        const col = (team, cls, label) => `
-                <div class="team-picker-col ${cls}">
-                    <div style="font-size: 12px; color: #666; margin-bottom: 6px;">${label}</div>
-                    ${state[team].map((name, i) =>
-                    `<button type="button" class="player-chip" title="Move to the other team" data-picker-move="${containerId}" data-team="${team}" data-index="${i}">${esc(name)}</button>`
-                ).join('') || '<span style="font-size: 12px; color: #c62828;">needs at least one player</span>'}
-                </div>`;
-        const el = document.getElementById(containerId);
-        if (!el) return;
-        el.innerHTML = `<div class="team-picker">${col('team1', 't1', 'Team 1')}${col('team2', 't2', 'Team 2')}</div>`;
-        this.refreshPickerButtons(containerId);
-    },
-
-    // Enable the picker's save button(s) only while both teams have a player.
-    refreshPickerButtons(containerId) {
-        const state = this.pickers && this.pickers[containerId];
-        if (!state) return;
-        const valid = state.team1.length > 0 && state.team2.length > 0;
-        document.querySelectorAll(`[data-picker-save="${containerId}"]`).forEach(btn => { btn.disabled = !valid; });
-    },
-
-    movePickerPlayer(containerId, from, index) {
-        const state = this.pickers[containerId];
-        const to = from === 'team1' ? 'team2' : 'team1';
-        state[to].push(...state[from].splice(index, 1));
-        this.drawTeamPicker(containerId);
-        // The pressed chip was re-created in the other column; keep keyboard focus on it.
-        const moved = document.querySelectorAll(`[data-picker-move="${containerId}"][data-team="${to}"]`);
-        if (moved.length) moved[moved.length - 1].focus();
-    },
-
-    readTeamPicker(containerId) {
-        const state = this.pickers[containerId];
-        return { team1: [...state.team1], team2: [...state.team2] };
     },
 
     // Inline editor for the session start time (admin only).

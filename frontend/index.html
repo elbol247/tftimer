@@ -70,15 +70,9 @@
         <div id="create-success" class="success hidden"></div>
         <form onsubmit="app.createSession(event)">
             <div class="form-row">
-                <div>
-                    <label for="team1-input">Team 1 Players (comma-separated)</label>
-                    <input type="text" id="team1-input" placeholder="e.g., Alice, Bob, Charlie">
-                </div>
-            </div>
-            <div class="form-row">
-                <div>
-                    <label for="team2-input">Team 2 Players (comma-separated)</label>
-                    <input type="text" id="team2-input" placeholder="e.g., Dave, Eve, Frank">
+                <div style="flex: 1;">
+                    <label id="create-grid-label">Teams: tap A (attack) or D (defence) on Team 1's side or Team 2's</label>
+                    <div id="create-grid" role="group" aria-labelledby="create-grid-label"></div>
                 </div>
             </div>
             <div class="form-row">
@@ -96,21 +90,10 @@
                 </div>
             </div>
             <div class="form-row">
-                <button type="submit" class="primary">Start Session</button>
+                <button type="submit" class="primary" data-picker-save="create-grid">Start Session</button>
             </div>
         </form>
 
-        <!-- Existing Players List Card (inside create card to hide with it) -->
-        <div style="margin-top: 20px; padding-top: 20px; border-top: 1px solid #eee;">
-            <h2 style="margin-top: 0; font-size: 16px; color: #666;">Existing Players</h2>
-            <div id="existing-players-container" style="min-height: 100px; padding: 10px 0;">
-                <p style="color: #666; margin: 0;">Loading players...</p>
-            </div>
-            <div style="font-size: 11px; color: #999; margin-top: 5px;">
-                <div>Click a name (or press <strong>+1</strong>) to add to Team 1; right-click (or press <strong>+2</strong>) to add to Team 2.</div>
-                <div><span class="team-badge t1">1</span> in Team 1 &nbsp; <span class="team-badge t2">2</span> in Team 2</div>
-            </div>
-        </div>
     </div>
 
     <!-- Sessions List -->
@@ -499,6 +482,7 @@
 
     <script src="/static/js/core.js"></script>
     <script src="/static/js/sessions.js"></script>
+    <script src="/static/js/position-grid.js"></script>
     <script src="/static/js/players.js"></script>
     <script src="/static/js/stats.js"></script>
     <script src="/static/js/competitions.js"></script>

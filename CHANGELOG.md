@@ -7,6 +7,22 @@ All notable changes to tftimer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Record who played attack and who played defence. New sessions are set up
+  in a grid: tap A or D next to a player on Team 1's side (left) or Team 2's
+  (right). The same grid changes the lineup and edits a match. New matches
+  take their positions from the current lineup, and the lineup and match
+  cards show ⚔ attacker and 🛡 defender. Positions are optional; older
+  matches and event matches have none.
+- API: team entries can be `{"name": "Alice", "position": "attack"}` (or
+  `"defence"`) as well as plain names, and team members in sessions,
+  lineups and matches include `position` (`null` when unknown). `/players`
+  includes `last_played`.
+
+### Changed
+- The new-session form uses the A/D grid instead of comma-separated name
+  fields and the "Existing players" list.
+
 ## [1.4.0] - 2026-12-14
 
 ### Added

@@ -298,24 +298,7 @@ const app = {
             sel.innerHTML = RANGE_OPTIONS.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
         });
         this.show('create');
-        // Delegated listeners (names come from data-name, never inline JS).
-        // Player chips: click on the chip = Team 1, right-click = Team 2,
-        // and the explicit +1 / +2 buttons work for touch and keyboard.
-        const chips = document.getElementById('existing-players-container');
-        chips.addEventListener('click', e => {
-            const chip = e.target.closest('.player-chip[data-name]');
-            if (!chip) return;
-            const btn = e.target.closest('.chip-add');
-            const team = btn ? Number(btn.dataset.team) : 1;
-            this.addPlayerToTeam(team, chip.dataset.name);
-            if (btn) this.focusChipButton(chip.dataset.name, team);
-        });
-        chips.addEventListener('contextmenu', e => {
-            const chip = e.target.closest('.player-chip[data-name]');
-            if (!chip) return;
-            e.preventDefault();
-            this.addPlayerToTeam(2, chip.dataset.name);
-        });
+        this.initPositionGrids();
         // Session cards are role="button": click, Enter and Space open them.
         const sessionList = document.getElementById('sessions-list');
         const openCard = e => {
@@ -330,10 +313,8 @@ const app = {
                 openCard(e);
             }
         });
-        // Team pickers re-render their buttons, so one document listener.
+        // Player names anywhere open the player detail.
         document.addEventListener('click', e => {
-            const chip = e.target.closest('[data-picker-move]');
-            if (chip) this.movePickerPlayer(chip.dataset.pickerMove, chip.dataset.team, Number(chip.dataset.index));
             const player = e.target.closest('[data-player-id]');
             if (player) this.showPlayerDetail(Number(player.dataset.playerId), e);
         });
