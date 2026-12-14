@@ -116,6 +116,39 @@ pub fn collect(
     Ok((names(team1), names(team2), positions))
 }
 
+/// Clients that don't know about positions resend teams as plain names. A
+/// side sent without any position that names exactly the players already on
+/// that side (`current`) keeps their stored positions instead of losing them.
+pub fn keep_unchanged_side(
+    names: &[String],
+    positions: &mut PositionsByName,
+    current: &[crate::models::Player],
+    current_positions: &PositionsById,
+) {
+    if names.is_empty() || names.iter().any(|n| positions.contains_key(&name_key(n))) {
+        return;
+    }
+    let given: std::collections::HashSet<String> = names.iter().map(|n| name_key(n)).collect();
+    let now: std::collections::HashSet<String> = current.iter().map(|p| name_key(&p.name)).collect();
+    if given != now {
+        return;
+    }
+    for p in current {
+        if let Some(pos) = current_positions.get(&p.id) {
+            positions.insert(name_key(&p.name), *pos);
+        }
+    }
+}
+
+/// Positions only apply to a team of exactly two: forget them for any other.
+pub fn drop_unpaired(team: &[String], positions: &mut PositionsByName) {
+    if team.len() != 2 {
+        for name in team {
+            positions.remove(&name_key(name));
+        }
+    }
+}
+
 /// Stored positions per `key_col` value (session or match id) from a table
 /// with `player_id` and `position` columns (`session_players`,
 /// `session_lineup`, `match_players`). Keys without any position are absent.

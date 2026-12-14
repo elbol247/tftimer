@@ -485,7 +485,8 @@ mod permission_tests {
         })).await;
         assert_eq!(s, 200, "{v}");
         assert_eq!(position_of(&v["team2"], "Dan"), "attack");
-        assert_eq!(position_of(&v["team1"], "Alice"), Value::Null);
+        // Team 1 resent as plain names with the same players keeps its positions.
+        assert_eq!(position_of(&v["team1"], "Alice"), "defence");
         let _ = std::fs::remove_file(path);
     }
 

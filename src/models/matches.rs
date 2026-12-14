@@ -1,7 +1,7 @@
 //! Matches: insert, update, delete, teams and entry attribution.
 
 use super::*;
-use crate::play_position::{name_key, positions_by, PositionsById, PositionsByName};
+use crate::play_position::{drop_unpaired, keep_unchanged_side, name_key, positions_by, PositionsById, PositionsByName};
 use rusqlite::Result;
 
 /// Insert a match into a session.
@@ -46,6 +46,10 @@ pub fn insert_match_with_positions(
 
     // Positions of lineup players, by name key, for sides taken from it.
     let lineup_ids = crate::lineup::lineup_positions(tx, session_id)?;
+    let mut positions = positions.clone();
+    keep_unchanged_side(team1, &mut positions, &lineup.0, &lineup_ids);
+    keep_unchanged_side(team2, &mut positions, &lineup.1, &lineup_ids);
+    let positions = &positions;
     let from_lineup: PositionsByName = lineup.0.iter().chain(&lineup.1)
         .filter_map(|p| lineup_ids.get(&p.id).map(|pos| (name_key(&p.name), *pos)))
         .collect();
@@ -58,6 +62,8 @@ pub fn insert_match_with_positions(
             }
         }
     }
+    drop_unpaired(&resolved_team1, &mut effective);
+    drop_unpaired(&resolved_team2, &mut effective);
 
     tx.execute(
         "INSERT INTO matches (session_id, team1_score, team2_score, winner) VALUES (?1, ?2, ?3, ?4)",
@@ -260,6 +266,13 @@ pub fn replace_match_teams_with_positions(
     team2: &[String],
     positions: &PositionsByName,
 ) -> Result<()> {
+    let (current1, current2) = match_sides(conn, &[match_id])?.remove(&match_id).unwrap_or_default();
+    let current_positions = match_positions(conn, &[match_id])?.remove(&match_id).unwrap_or_default();
+    let mut positions = positions.clone();
+    keep_unchanged_side(team1, &mut positions, &current1, &current_positions);
+    keep_unchanged_side(team2, &mut positions, &current2, &current_positions);
+    drop_unpaired(team1, &mut positions);
+    drop_unpaired(team2, &mut positions);
     let mut placed = Vec::new();
     for (team, names) in [(1i64, team1), (2, team2)] {
         if names.is_empty() {
@@ -284,6 +297,14 @@ pub fn replace_match_teams_with_positions(
             (match_id, player_id, team, position),
         )?;
     }
+    // A side left with one player (or 3+) after the move has no positions.
+    conn.execute(
+        "UPDATE match_players SET position = NULL
+         WHERE match_id = ?1 AND position IS NOT NULL
+           AND (SELECT COUNT(*) FROM match_players o
+                WHERE o.match_id = ?1 AND o.team = match_players.team) <> 2",
+        [match_id],
+    )?;
     Ok(())
 }
 
@@ -364,6 +385,43 @@ mod match_team_tests {
         let want = vec![("A".to_string(), PlayPosition::Defence), ("B".to_string(), PlayPosition::Attack)];
         assert_eq!(by_name(&conn, &match_positions(&conn, &[mid]).unwrap()[&mid]), want);
         assert_eq!(by_name(&conn, &crate::lineup::lineup_positions(&conn, sid).unwrap()), want);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn plain_side_with_same_players_keeps_lineup_positions() {
+        let (path, mut conn) = crate::db::open_temp("playpos_plain_same");
+        let sid = paired_session(&mut conn);
+        // An older client resends the lineup's players as plain names.
+        let mid = insert_match(&conn, sid, &s(&["b", "A"]), &s(&["C", "D"]), Some(10), Some(5), Some(1)).unwrap();
+        let want = vec![("A".to_string(), PlayPosition::Attack), ("B".to_string(), PlayPosition::Defence)];
+        assert_eq!(by_name(&conn, &match_positions(&conn, &[mid]).unwrap()[&mid]), want);
+        assert_eq!(by_name(&conn, &crate::lineup::lineup_positions(&conn, sid).unwrap()), want);
+        // Same for editing the match with plain names.
+        replace_match_teams_with_positions(&conn, mid, &s(&["A", "B"]), &s(&["C", "D"]), &PositionsByName::new()).unwrap();
+        assert_eq!(by_name(&conn, &match_positions(&conn, &[mid]).unwrap()[&mid]), want);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn solo_side_drops_position() {
+        let (path, mut conn) = crate::db::open_temp("playpos_solo");
+        let sid = paired_session(&mut conn);
+        // A is named on team 2, so team 1 (from the lineup) is B alone.
+        let mid = insert_match_with_positions(
+            &conn, sid, &[], &s(&["A", "E"]), Some(10), Some(5), Some(1),
+            &pos(&[("A", PlayPosition::Defence), ("E", PlayPosition::Attack)]),
+        )
+        .unwrap();
+        let want = vec![("A".to_string(), PlayPosition::Defence), ("E".to_string(), PlayPosition::Attack)];
+        assert_eq!(by_name(&conn, &match_positions(&conn, &[mid]).unwrap()[&mid]), want);
+        assert_eq!(by_name(&conn, &crate::lineup::lineup_positions(&conn, sid).unwrap()), want);
+        // Editing: pulling A (attack) onto team 2 leaves B alone on team 1.
+        let m2 = insert_match(&conn, sid, &s(&["A", "B"]), &s(&["C", "D"]), Some(1), Some(10), Some(2)).unwrap();
+        replace_match_teams_with_positions(&conn, m2, &[], &s(&["C", "D", "A"]), &PositionsByName::new()).unwrap();
+        assert!(match_positions(&conn, &[m2]).unwrap().get(&m2).is_none_or(|m| m.is_empty()));
         drop(conn);
         let _ = std::fs::remove_file(path);
     }

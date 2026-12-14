@@ -372,13 +372,18 @@ fn session_detail(id: i64) -> Result<SessionDetail, ApiError> {
 pub async fn set_session_lineup(_user: AuthUser, path: web::Path<i64>, data: web::Json<SetLineup>) -> Result<HttpResponse, ApiError> {
     let session_id = path.into_inner();
     let body = data.into_inner();
-    let (team1, team2, positions) = split_teams(&body.team1, &body.team2)?;
+    let (team1, team2, mut positions) = split_teams(&body.team1, &body.team2)?;
     validate_lineup(&team1, &team2)?;
     let mut conn = connect()?;
     if !crate::db::session_exists(&conn, session_id).ctx("Failed to look up session")? {
         return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
     }
     super::events::guard_event_session(&conn, session_id)?;
+    // Plain names for an unchanged side keep that side's positions.
+    let lineup = crate::lineup::get_lineup(&conn, session_id).ctx("Failed to load lineup")?;
+    let lineup_positions = crate::lineup::lineup_positions(&conn, session_id).ctx("Failed to load lineup")?;
+    crate::play_position::keep_unchanged_side(&team1, &mut positions, &lineup.0, &lineup_positions);
+    crate::play_position::keep_unchanged_side(&team2, &mut positions, &lineup.1, &lineup_positions);
     // No Elo impact: the lineup is only the default for future matches.
     conn.transaction()
         .and_then(|tx| {

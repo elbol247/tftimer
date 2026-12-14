@@ -52,7 +52,8 @@ Object.assign(app, {
     },
 
     // Tap a slot: set it, clear it (tapping your own), or take it over (the
-    // previous holder leaves the team). A name holds at most one slot.
+    // previous holder leaves the team). A name holds at most one slot, and a
+    // team has at most two players.
     pressGridSlot(containerId, name, team, pos) {
         const state = this.pickers[containerId];
         const holder = state.slots[team][pos];
@@ -62,6 +63,10 @@ Object.assign(app, {
             this.removeFromGrid(state, name);
             if (holder) this.removeFromGrid(state, holder);
             state.slots[team][pos] = name;
+            // At most two per team: members with no known position (old
+            // matches) make room, oldest first.
+            const size = () => ['attack', 'defence'].filter(p => state.slots[team][p]).length + state.extra[team].length;
+            while (size() > 2 && state.extra[team].length) state.extra[team].shift();
         }
         this.drawPositionGrid(containerId);
         const again = [...document.querySelectorAll(`#${containerId} [data-grid-slot]`)]

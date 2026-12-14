@@ -125,6 +125,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .pg-rows { max-height: 55vh; overflow-y: auto; border: 1px solid #eee; border-radius: 6px; }
 .pg-row { display: grid; grid-template-columns: 84px 1fr 84px; align-items: center; padding: 3px 4px; border-bottom: 1px solid #f1f1f1; }
 .pg-row:last-child { border-bottom: none; }
+.pg-row[hidden] { display: none; } /* filtered out by the search box */
 .pg-row.picked { background: #fafafa; }
 .pg-row.picked .pg-name { font-weight: 600; }
 .pg-name { text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; }
