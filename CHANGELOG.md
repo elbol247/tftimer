@@ -23,6 +23,12 @@ All notable changes to tftimer are recorded here. The format follows
   the daily summary run far fewer database queries, and new indexes speed
   up lookups. The first start after updating builds the indexes (a moment
   on a large database).
+- Self-hosting, auto-update: a failed deploy now rolls back even on the
+  first automatic run (it remembers what was checked out), and does so
+  without a rebuild by restarting the previous image (kept as
+  `tftimer:rollback`). Local changes in the server checkout no longer get
+  a release marked failed: the run logs what is in the way and retries.
+  A release tag moved on GitHub no longer breaks every later run.
 
 ### Fixed
 - Team leaderboard: the date range filter (This Month, Last 30 Days, …) now
