@@ -15,6 +15,7 @@ mod events;
 mod handlers;
 mod lineup;
 mod models;
+mod play_position;
 mod position;
 mod review;
 
