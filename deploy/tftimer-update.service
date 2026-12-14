@@ -1,7 +1,8 @@
 # Deploys the newest release/x.y.z tag of tftimer (see auto-update.sh).
 # Install: see "Automatic updates" in DEPLOY.md. Replace YOUR_USER and the
-# path with the user that owns the checkout (needs docker access and the
-# GitHub deploy key) and the checkout's location.
+# path with the user that owns the checkout (needs the
+# GitHub deploy key; docker access comes from SupplementaryGroups below)
+# and the checkout's location.
 [Unit]
 Description=Deploy the newest tftimer release
 Wants=network-online.target
@@ -10,6 +11,9 @@ After=network-online.target docker.service
 [Service]
 Type=oneshot
 User=YOUR_USER
+# Docker access for this service only, so YOUR_USER needs no docker group
+# membership (and no sudo for docker) of its own.
+SupplementaryGroups=docker
 ExecStart=/home/YOUR_USER/tftimer/deploy/auto-update.sh
 # A release build compiles Rust; give it time.
 TimeoutStartSec=30min
