@@ -60,7 +60,7 @@ newest `release/{version}` tag.
 | `TFTIMER_PORT` | `8082` | Bind port (the Docker image uses 8080) |
 | `TFTIMER_DB` | `data/tftimer.db` | SQLite DB path (Docker: `/data/tftimer.db`) |
 | `TFTIMER_FRONTEND_DIR` | `frontend` | Frontend directory (Docker: `/app/frontend`) |
-| `TFTIMER_DISABLE_BACKUP` | unset | Set to skip the startup DB snapshot (`cargo run` sets it) |
+| `TFTIMER_DISABLE_BACKUP` | unset | `1`/`true`/`yes` skips the startup DB snapshot (`cargo run` sets it) |
 
 ## Database
 - SQLite file, **gitignored** (`*.db`). Production data lives in the server's
@@ -69,8 +69,10 @@ newest `release/{version}` tag.
 - The schema self-migrates at startup (`db::migrate` in `src/db.rs`):
   `init_schema` plus guarded migrations, after a timestamped snapshot
   `<db>.bak.<timestamp>` (auto-backup; never pruned automatically).
+  If the snapshot cannot be written (disk full, permissions), the server
+  refuses to start instead of migrating without one.
   `TFTIMER_DISABLE_BACKUP=1` turns the snapshot off (`cargo run` does, via
-  `.cargo/config.toml`).
+  `.cargo/config.toml`); `0` or `false` keep it on.
 
 ## API
 JSON API under `/sessions`, `/players`, `/stats`, `/elo/*`, `/competitions`, etc.

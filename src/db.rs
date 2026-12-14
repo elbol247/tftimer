@@ -8,36 +8,43 @@ use std::path::Path;
 /// existing file. This is a safety net: it guarantees a recoverable prior
 /// state exists no matter how the database gets touched.
 ///
-/// Runs exactly once per process start (not per open). Uses a global static
-/// flag to ensure only one backup is taken, even if `migrate()` is called
-/// more than once.
+/// The snapshot is written with `VACUUM INTO`, which gives a consistent copy
+/// even if a crash left a hot journal next to the file (a plain file copy
+/// would not include it). A failed snapshot is an error: `migrate` then stops
+/// and the server does not start, rather than migrating without a backup.
 ///
-/// Skipped if TFTIMER_DISABLE_BACKUP environment variable is set.
-fn backup_before_open(path: &str) {
-    // Skip backup if disabled
-    if std::env::var("TFTIMER_DISABLE_BACKUP").is_ok() {
-        return;
+/// Runs at most once per process. Skipped when `TFTIMER_DISABLE_BACKUP` is
+/// `1`, `true` or `yes` (see [`backup_disabled`]).
+fn backup_before_open(path: &str) -> std::result::Result<(), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BACKED_UP: AtomicBool = AtomicBool::new(false);
+
+    if backup_disabled(std::env::var("TFTIMER_DISABLE_BACKUP").ok().as_deref()) {
+        return Ok(());
     }
-    
-    // Skip if backup already taken in this process
-    static BACKED_UP: std::sync::Once = std::sync::Once::new();
-    
-    let src = Path::new(path);
-    if !src.exists() {
-        return;
+    if BACKED_UP.load(Ordering::SeqCst) || !Path::new(path).exists() {
+        return Ok(());
     }
-    
-    BACKED_UP.call_once(|| {
-        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        let dest = format!("{}.bak.{}", path, ts);
-        match fs::copy(src, &dest) {
-            Ok(_) => eprintln!("tftimer: backed up {} -> {}", path, dest),
-            Err(e) => eprintln!(
-                "tftimer: WARNING could not back up {} before open ({}). Proceeding without a snapshot.",
-                path, e
-            ),
-        }
-    });
+    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let dest = format!("{path}.bak.{ts}");
+    snapshot(path, &dest).map_err(|e| format!("could not back up {path} to {dest}: {e}"))?;
+    BACKED_UP.store(true, Ordering::SeqCst);
+    eprintln!("tftimer: backed up {path} -> {dest}");
+    Ok(())
+}
+
+/// Whether a `TFTIMER_DISABLE_BACKUP` value turns the snapshot off. Only an
+/// explicit yes does: `0`, `false` or an empty value keep backups on.
+fn backup_disabled(value: Option<&str>) -> bool {
+    matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("1" | "true" | "yes"))
+}
+
+/// Write a consistent copy of the database at `src` to the new file `dest`.
+fn snapshot(src: &str, dest: &str) -> Result<()> {
+    let conn = Connection::open(src)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.execute("VACUUM INTO ?1", [dest])?;
+    Ok(())
 }
 
 /// Resolve the SQLite database path.
@@ -59,7 +66,12 @@ pub fn migrate(path: &str) -> Result<()> {
             eprintln!("tftimer: WARNING could not create {} ({})", dir.display(), e);
         }
     }
-    backup_before_open(path);
+    backup_before_open(path).map_err(|e| {
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some(format!("{e}; not migrating without a backup")),
+        )
+    })?;
     let conn = open_for_migration(path)?;
     // Backfill lineups only when the table is first created.
     let had_lineup_table: bool = conn
@@ -588,5 +600,40 @@ mod events_tests {
         }
         drop(conn);
         let _ = fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_explicit_yes_disables_backups() {
+        for v in ["1", "true", "TRUE", "yes", " 1 "] {
+            assert!(backup_disabled(Some(v)), "{v}");
+        }
+        for v in ["0", "false", "no", ""] {
+            assert!(!backup_disabled(Some(v)), "{v}");
+        }
+        assert!(!backup_disabled(None));
+    }
+
+    #[test]
+    fn snapshot_is_a_readable_copy_and_refuses_to_overwrite() {
+        let (path, conn) = open_temp("snapshot");
+        conn.execute("INSERT INTO players (name) VALUES ('Keep')", []).unwrap();
+        drop(conn);
+        let src = path.to_str().unwrap();
+        let dest = format!("{src}.bak.test");
+        let _ = fs::remove_file(&dest);
+        snapshot(src, &dest).unwrap();
+        let copy = Connection::open(&dest).unwrap();
+        let n: i64 = copy.query_row("SELECT COUNT(*) FROM players WHERE name = 'Keep'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        drop(copy);
+        // VACUUM INTO never overwrites: a second snapshot to the same name fails.
+        assert!(snapshot(src, &dest).is_err());
+        let _ = fs::remove_file(&dest);
+        let _ = fs::remove_file(path);
     }
 }

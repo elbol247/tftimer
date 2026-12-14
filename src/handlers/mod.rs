@@ -51,7 +51,7 @@ pub(crate) fn validate_player_name(name: &str) -> Result<(), ApiError> {
     if trimmed.is_empty() {
         return Err(ApiError::BadRequest("Player name cannot be empty or whitespace-only".into()));
     }
-    if trimmed.len() > 50 {
+    if trimmed.chars().count() > 50 {
         return Err(ApiError::BadRequest("Player name exceeds 50 characters".into()));
     }
     Ok(())
@@ -445,15 +445,6 @@ fn models_global_stats(
     crate::models::global_stats(c, r, scope)
 }
 
-
-fn models_team_stats(
-    c: &Connection,
-    s: Option<i64>,
-    p: Option<&str>,
-    scope: Option<&crate::competitions::Scope>,
-) -> rusqlite::Result<Vec<TeamStat>> {
-    crate::models::team_stats(c, s, p, scope)
-}
 #[cfg(test)]
 mod test_validate_player_name {
     use crate::handlers::validate_player_name;
@@ -481,6 +472,13 @@ mod test_validate_player_name {
     fn test_valid_name_passes() {
         let result = validate_player_name("Alice");
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_limit_counts_characters_not_bytes() {
+        // 50 two-byte characters: 100 bytes, still within the limit.
+        assert!(validate_player_name(&"č".repeat(50)).is_ok());
+        assert!(validate_player_name(&"č".repeat(51)).is_err());
     }
 
     #[test]

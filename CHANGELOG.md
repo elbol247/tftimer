@@ -12,6 +12,23 @@ All notable changes to tftimer are recorded here. The format follows
   (was `data/dev/tftimer.db`) and creates the directory if needed. The
   Docker image sets its own path; nothing to do there.
 
+- Team leaderboard: win % is now wins ÷ (wins + losses), the same as the
+  player leaderboard; draws no longer count against a team.
+- Self-hosting: the startup database snapshot is now taken with SQLite's
+  `VACUUM INTO` (a consistent copy even after a crash), and if it cannot be
+  written the server refuses to start instead of migrating without a
+  backup. `TFTIMER_DISABLE_BACKUP` now only turns backups off when set to
+  `1`, `true` or `yes`.
+
+### Fixed
+- Team leaderboard: the date range filter (This Month, Last 30 Days, …) now
+  applies. It was shown above the table but all-time data was listed.
+- Stats API: an explicit range such as `2026-01-01..2026-03-31` now includes
+  sessions on its last day, and a malformed range is rejected with a 400
+  instead of silently showing all-time stats.
+- Player names with accented letters could hit the 50-character limit early
+  (it counted bytes, not characters).
+
 ### Removed
 - `run-dev.sh` and `run-stable.sh`: run locally with `cargo run`.
 

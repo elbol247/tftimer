@@ -10,7 +10,7 @@ use super::*;
     )
 )]
 pub async fn player_stats(query: web::Query<StatsQuery>) -> Result<HttpResponse, ApiError> {
-    let range = resolve_range(query.range.as_deref().unwrap_or(""));
+    let range = resolve_range(query.range.as_deref().unwrap_or("")).map_err(ApiError::BadRequest)?;
     let conn = connect()?;
     let scope = resolve_scope(&conn, query.competition)?;
     let mut stats = player_full_stats(&conn, range.clone(), query.player.as_deref(), scope.as_ref())
@@ -83,7 +83,7 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> Result<HttpResponse,
     )
 )]
 pub async fn global_stats(query: web::Query<StatsQuery>) -> Result<HttpResponse, ApiError> {
-    let range = resolve_range(query.range.as_deref().unwrap_or(""));
+    let range = resolve_range(query.range.as_deref().unwrap_or("")).map_err(ApiError::BadRequest)?;
     let conn = connect()?;
     let scope = resolve_scope(&conn, query.competition)?;
     let g = models_global_stats(&conn, range.clone(), scope.as_ref())
@@ -176,15 +176,13 @@ fn sort_team_stats(stats: &mut [TeamStat], by: Option<&str>) {
     )
 )]
 pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> Result<HttpResponse, ApiError> {
-    let range = resolve_range(query.range.as_deref().unwrap_or(""));
+    let range = resolve_range(query.range.as_deref().unwrap_or("")).map_err(ApiError::BadRequest)?;
     let min_matches = query.min_matches.unwrap_or(0);
     let team_player = query.team_player.as_deref();
     let conn = connect()?;
 
-    // If a range is specified, we need to get matches within that range
-    // For now, we'll ignore the range for team stats (could be added later)
     let scope = resolve_scope(&conn, query.competition)?;
-    let stats = models_team_stats(&conn, None, team_player, scope.as_ref())
+    let stats = crate::models::team_stats(&conn, None, team_player, scope.as_ref(), range.as_ref())
         .ctx("Failed to compute team stats")?;
     
     // Filter teams by minimum matches
@@ -198,7 +196,7 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> Result<HttpRes
     let rows: Vec<TeamStatRow> = stats
         .into_iter()
         .map(|s| {
-            let decided = s.wins + s.losses + s.draws;
+            let decided = s.wins + s.losses;
             let win_pct = if decided > 0 {
                 format!("{:.0}", s.win_pct * 100.0)
             } else {

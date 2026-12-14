@@ -707,36 +707,54 @@ pub struct PlayerStat {
 ///   - "this-month"          -> start of current month .. now
 ///   - "this-year"           -> start of current year .. now
 ///   - "past-30" / "past-7"  -> N days ago .. now
-///   - "2026-01-01..2026-03-31"  explicit range
+///   - "2026-01-01..2026-03-31"  explicit range, both days included
 ///   - "2026-01-01.."        -> from date .. now
-pub fn resolve_range(spec: &str) -> Option<(String, String)> {
-    use chrono::{Datelike, Duration, Local};
+///   - "..2026-03-31"        -> everything up to and including that day
+///
+/// Anything else is an error (the message names the accepted forms).
+pub fn resolve_range(spec: &str) -> std::result::Result<Option<(String, String)>, String> {
+    use chrono::{Datelike, Duration, Local, NaiveDate};
+    const FMT: &str = "%Y-%m-%d %H:%M:%S";
     let now = Local::now();
-    let end = now.format("%Y-%m-%d %H:%M:%S").to_string();
+    let end = now.format(FMT).to_string();
     let s = spec.trim().to_lowercase();
+    let invalid = || {
+        format!(
+            "Invalid range '{spec}': use all, this-month, this-year, past-N \
+             or YYYY-MM-DD..YYYY-MM-DD (either side may be empty)"
+        )
+    };
     if s.is_empty() || s == "all" {
-        return None;
+        return Ok(None);
     }
     if s == "this-month" {
         let start = now.with_day(1).unwrap().date_naive().and_hms_opt(0, 0, 0).unwrap();
-        return Some((start.format("%Y-%m-%d %H:%M:%S").to_string(), end));
+        return Ok(Some((start.format(FMT).to_string(), end)));
     }
     if s == "this-year" {
-        let start = chrono::NaiveDate::from_ymd_opt(now.year(), 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
-        return Some((start.format("%Y-%m-%d %H:%M:%S").to_string(), end));
+        let start = NaiveDate::from_ymd_opt(now.year(), 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
+        return Ok(Some((start.format(FMT).to_string(), end)));
     }
-    if let Some(days) = s.strip_prefix("past-")
-        && let Ok(n) = days.parse::<i64>()
-    {
-        let start = (now - Duration::days(n)).format("%Y-%m-%d %H:%M:%S").to_string();
-        return Some((start, end));
+    if let Some(days) = s.strip_prefix("past-") {
+        let n: i64 = days.parse().ok().filter(|n| (0..=100_000).contains(n)).ok_or_else(invalid)?;
+        let start = (now - Duration::days(n)).format(FMT).to_string();
+        return Ok(Some((start, end)));
     }
     if let Some((from, to)) = s.split_once("..") {
-        let from = if from.is_empty() { "0000-01-01 00:00:00".to_string() } else { from.trim().to_string() };
-        let to = if to.is_empty() { end } else { to.trim().to_string() };
-        return Some((from, to));
+        let day = |d: &str| NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d").map_err(|_| invalid());
+        let (from, to) = (from.trim(), to.trim());
+        if from.is_empty() && to.is_empty() {
+            return Err(invalid());
+        }
+        let from = if from.is_empty() { "0000-01-01 00:00:00".to_string() } else { format!("{} 00:00:00", day(from)?) };
+        // Stored timestamps carry a time of day: include the whole last day.
+        let to = if to.is_empty() { end } else { format!("{} 23:59:59", day(to)?) };
+        if from > to {
+            return Err(format!("Invalid range '{spec}': the start is after the end"));
+        }
+        return Ok(Some((from, to)));
     }
-    None
+    Err(invalid())
 }
 
 /// Build a `PlayerStat` per player that combines play time with match win/loss/draw
@@ -967,125 +985,57 @@ pub struct TeamStat {
 
 /// Compute team statistics for all team pairings in a session or globally.
 ///
-/// A "team" is defined by the combination of players who play together.
-/// If Alice and Bob play together on multiple matches, they form one team.
-/// If Alice plays with different partners, each partnership is tracked separately.
+/// A team is the set of players who played a match together on one side
+/// (order doesn't matter). All filters combine:
+/// - `session_id`: only that session's matches;
+/// - `filter_player_name`: only teams containing this player (unknown → empty);
+/// - `scope`: only that competition's matches, and each team's Elo is the
+///   average of its players' competition Elo (otherwise current global Elo);
+/// - `range`: only matches whose session started within `(from, to)`.
 ///
-/// If `session_id` is `Some`, only matches from that session are considered.
-/// If `session_id` is `None`, all matches across all sessions are aggregated.
-///
-/// If `filter_player_name` is `Some`, only teams containing this player are included.
-///
-/// If `scope` is `Some` (and `session_id` is `None`), only that competition's
-/// matches count and each team's Elo is the average of its players'
-/// competition Elo. `scope` is ignored when `session_id` is given.
+/// Win % is wins ÷ (wins + losses), like the player leaderboard; draws
+/// don't count either way.
 pub fn team_stats(
     conn: &rusqlite::Connection,
     session_id: Option<i64>,
     filter_player_name: Option<&str>,
     scope: Option<&crate::competitions::Scope>,
+    range: Option<&(String, String)>,
 ) -> Result<Vec<TeamStat>> {
-    let scope_sql = scope
-        .map(|sc| format!("WHERE m.session_id IN {}", sc.sql_ids()))
-        .unwrap_or_default();
-    // We need to aggregate by actual player pairings, not by team number (1 or 2)
-    // A team is defined by the set of players who play together (order doesn't matter).
-    // For matches with 2 players per team, we create a team identifier from player IDs.
-    // The key insight: we must sort/normalize player IDs so (1,2) and (2,1) are the same team.
-    // If a player filter is provided, we only include teams containing that player.
-    
-    let having_clause = if let Some(player_name) = filter_player_name {
-        // Find the player ID
-        let player_id: i64 = find_player_by_name(conn, player_name)?.map(|p| p.id).unwrap_or(0);
-        
-        if player_id == 0 {
-            return Ok(Vec::new()); // No such player, return empty result
-        }
-        
-        // Filter teams to only those containing this player using HAVING
-        // The team_players is a comma-separated list of player IDs like "1,2,3"
-        // We use INSTR to check if the player_id is in that list
-        // The placeholder depends on whether session_id is provided
-        Some((player_id, session_id.is_some()))
+    use rusqlite::types::Value;
+    let mut filters: Vec<String> = Vec::new();
+    let mut params: Vec<Value> = Vec::new();
+    if let Some(sid) = session_id {
+        filters.push("m.session_id = ?".into());
+        params.push(Value::Integer(sid));
+    }
+    if let Some(sc) = scope {
+        filters.push(format!("m.session_id IN {}", sc.sql_ids()));
+    }
+    if let Some((from, to)) = range {
+        filters.push("m.session_id IN (SELECT id FROM sessions WHERE started_at BETWEEN ? AND ?)".into());
+        params.push(Value::Text(from.clone()));
+        params.push(Value::Text(to.clone()));
+    }
+    let where_sql = if filters.is_empty() {
+        String::new()
     } else {
-        None
+        format!("WHERE {}", filters.join(" AND "))
     };
-    
-    let sql = if let Some(_sid) = session_id {
-        let having_sql = having_clause.as_ref().map(|(_player_id, has_session)| {
-            if *has_session {
-                "HAVING INSTR(',' || team_players || ',', ',' || CAST(?2 AS TEXT) || ',') > 0"
-            } else {
-                "HAVING INSTR(',' || team_players || ',', ',' || CAST(?1 AS TEXT) || ',') > 0"
-            }
-        }).unwrap_or("");
-        
-        format!(r#"WITH match_team_players AS (
-          -- For each match and team, get sorted player IDs as a team identifier
-          SELECT
-            m.id AS match_id,
-            mp.team,
-            -- Sort player IDs so (1,2) and (2,1) produce the same key
-            (
-              SELECT GROUP_CONCAT(player_id, ',')
-              FROM (
-                SELECT mp2.player_id
-                FROM match_players mp2
-                WHERE mp2.match_id = m.id AND mp2.team = mp.team
-                ORDER BY mp2.player_id
-              )
-            ) AS team_players
-          FROM matches m
-          JOIN match_players mp ON m.id = mp.match_id
-          WHERE m.session_id = ?1
-          GROUP BY m.id, mp.team
-        ),
-        team_match_stats AS (
-          SELECT
-            mtp.team_players,
-            COUNT(DISTINCT m.id) AS matches,
-            SUM(CASE WHEN m.winner = mtp.team THEN 1 ELSE 0 END) AS wins,
-            SUM(CASE WHEN m.winner IS NOT NULL AND m.winner <> mtp.team THEN 1 ELSE 0 END) AS losses,
-            SUM(CASE WHEN m.winner IS NULL THEN 1 ELSE 0 END) AS draws,
-            COALESCE(SUM(CASE WHEN mtp.team = 1 THEN m.team1_score ELSE m.team2_score END), 0) AS score_for,
-            COALESCE(SUM(CASE WHEN mtp.team = 1 THEN m.team2_score ELSE m.team1_score END), 0) AS score_against
-          FROM matches m
-          JOIN match_team_players mtp ON m.id = mtp.match_id
-          WHERE m.session_id = ?1
-          GROUP BY mtp.team_players
-          {having_sql}
-        )
-        SELECT
-          row_number() OVER (ORDER BY wins DESC) AS team_id,
-          team_players,
-          matches,
-          wins,
-          losses,
-          draws,
-          CASE WHEN (wins + losses + draws) > 0
-            THEN CAST(wins AS FLOAT) / (wins + losses + draws)
-            ELSE 0.0 END AS win_pct,
-          score_for,
-          score_against,
-          score_for - score_against AS score_diff
-        FROM team_match_stats
-        ORDER BY win_pct DESC, score_diff DESC"#, having_sql = having_sql)
+    let having_sql = match filter_player_name {
+        Some(name) => {
+            let Some(p) = find_player_by_name(conn, name)? else { return Ok(Vec::new()) };
+            params.push(Value::Integer(p.id));
+            "HAVING INSTR(',' || team_players || ',', ',' || CAST(? AS TEXT) || ',') > 0"
+        }
+        None => "",
+    };
 
-    } else {
-        let having_sql = having_clause.as_ref().map(|(_player_id, has_session)| {
-            if *has_session {
-                "HAVING INSTR(',' || team_players || ',', ',' || CAST(?2 AS TEXT) || ',') > 0"
-            } else {
-                "HAVING INSTR(',' || team_players || ',', ',' || CAST(?1 AS TEXT) || ',') > 0"
-            }
-        }).unwrap_or("");
-        
-        format!(r#"WITH match_team_players AS (
-          -- For each match and team, get sorted player IDs as a team identifier
+    let sql = format!(r#"WITH match_team_players AS (
           SELECT
             m.id AS match_id,
             mp.team,
-            -- Sort player IDs so (1,2) and (2,1) produce the same key
+            -- Sorted player ids, so (1,2) and (2,1) are the same team.
             (
               SELECT GROUP_CONCAT(player_id, ',')
               FROM (
@@ -1097,7 +1047,7 @@ pub fn team_stats(
             ) AS team_players
           FROM matches m
           JOIN match_players mp ON m.id = mp.match_id
-          {scope_sql}
+          {where_sql}
           GROUP BY m.id, mp.team
         ),
         team_match_stats AS (
@@ -1121,118 +1071,67 @@ pub fn team_stats(
           wins,
           losses,
           draws,
-          CASE WHEN (wins + losses + draws) > 0
-            THEN CAST(wins AS FLOAT) / (wins + losses + draws)
+          CASE WHEN (wins + losses) > 0
+            THEN CAST(wins AS FLOAT) / (wins + losses)
             ELSE 0.0 END AS win_pct,
           score_for,
           score_against,
           score_for - score_against AS score_diff
         FROM team_match_stats
-        ORDER BY win_pct DESC, score_diff DESC"#, having_sql = having_sql, scope_sql = scope_sql)
+        ORDER BY win_pct DESC, score_diff DESC"#);
+
+    // Names and current ratings, loaded once instead of per team member.
+    let names: std::collections::HashMap<i64, String> = list_players(conn)?
+        .into_iter()
+        .map(|p| (p.id, p.name))
+        .collect();
+    let ratings: std::collections::HashMap<i64, f64> = match scope {
+        Some(sc) => sc.ratings.clone(),
+        None => crate::elo::get_elo_ratings(conn)?
+            .into_iter()
+            .map(|r| (r.player.id, r.rating))
+            .collect(),
     };
 
     let mut stmt = conn.prepare(&sql)?;
-    let mut params: Vec<rusqlite::types::Value> = Vec::new();
-    if let Some(sid) = session_id {
-        params.push(rusqlite::types::Value::Integer(sid));
-    }
-    if let Some((player_id, _)) = having_clause {
-        params.push(rusqlite::types::Value::Integer(player_id));
-    }
-
-    // We need to fetch player names for each team
     let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
-        Ok((
-            row.get::<_, i64>(0)?,  // team_id
-            row.get::<_, String>(1)?,  // team_players (comma-separated IDs)
-            row.get::<_, i64>(2)?,  // matches
-            row.get::<_, i64>(3)?,  // wins
-            row.get::<_, i64>(4)?,  // losses
-            row.get::<_, i64>(5)?,  // draws
-            row.get::<_, f64>(6)?,  // win_pct
-            row.get::<_, i64>(7)?,  // score_for
-            row.get::<_, i64>(8)?,  // score_against
-            row.get::<_, i64>(9)?,  // score_diff
-        ))
+        Ok(TeamStat {
+            team_id: row.get(0)?,
+            team_name: row.get(1)?, // the id list for now; names below
+            matches: row.get(2)?,
+            wins: row.get(3)?,
+            losses: row.get(4)?,
+            draws: row.get(5)?,
+            win_pct: row.get(6)?,
+            total_score_for: row.get(7)?,
+            total_score_against: row.get(8)?,
+            score_diff: row.get(9)?,
+            elo_rating: crate::elo::INITIAL_RATING,
+        })
     })?;
-    
-    // Now fetch player names and Elo ratings for each team
+
     let mut result = Vec::new();
     for row in rows {
-        let (team_id, team_players, matches, wins, losses, draws, win_pct, score_for, score_against, score_diff) = row?;
-        
-        // Parse player IDs and fetch names and Elo ratings
-        let player_ids: Vec<i64> = team_players
+        let mut stat = row?;
+        let player_ids: Vec<i64> = stat
+            .team_name
             .split(',')
             .filter_map(|s| s.parse::<i64>().ok())
             .collect();
-        
-        let player_names: Vec<String> = player_ids
+        stat.team_name = player_ids
             .iter()
-            .map(|&pid| {
-                conn.query_row(
-                    "SELECT name FROM players WHERE id = ?1",
-                    [pid],
-                    |r| r.get::<_, String>(0),
-                ).unwrap_or_default()
-            })
-            .collect();
-        
-        let team_name = player_names.join(" + ");
-        
-        // Calculate team Elo rating (average of player ratings)
-        let elo_rating = if let Some(sc) = scope {
+            .map(|pid| names.get(pid).map(String::as_str).unwrap_or("?"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        if !player_ids.is_empty() {
             let sum: f64 = player_ids
                 .iter()
-                .map(|pid| sc.ratings.get(pid).copied().unwrap_or(crate::elo::INITIAL_RATING))
+                .map(|pid| ratings.get(pid).copied().unwrap_or(crate::elo::INITIAL_RATING))
                 .sum();
-            if player_ids.is_empty() { crate::elo::INITIAL_RATING } else { sum / player_ids.len() as f64 }
-        } else {
-            // Get current Elo ratings for each player
-            let mut total_rating = 0.0;
-            let mut count = 0;
-            for &pid in &player_ids {
-                if let Ok(rating) = conn.query_row(
-                    "SELECT COALESCE(latest.rating, 1200.0) 
-                     FROM players p 
-                     LEFT JOIN (
-                         SELECT mr.player_id, mr.rating
-                         FROM match_ratings mr
-                         WHERE mr.match_id = (
-                             SELECT MAX(mr2.match_id) FROM match_ratings mr2 WHERE mr2.player_id = mr.player_id
-                         )
-                     ) latest ON latest.player_id = p.id
-                     WHERE p.id = ?1",
-                    [pid],
-                    |r| r.get::<_, f64>(0)
-                ) {
-                    total_rating += rating;
-                    count += 1;
-                }
-            }
-            
-            if count > 0 {
-                total_rating / count as f64
-            } else {
-                1200.0  // Default initial rating
-            }
-        };
-        
-        result.push(TeamStat {
-            team_id,
-            team_name,
-            matches,
-            wins,
-            losses,
-            draws,
-            win_pct,
-            total_score_for: score_for,
-            total_score_against: score_against,
-            score_diff,
-            elo_rating,
-        });
+            stat.elo_rating = sum / player_ids.len() as f64;
+        }
+        result.push(stat);
     }
-    
     Ok(result)
 }
 
@@ -1354,7 +1253,7 @@ mod scope_tests {
     fn scoped_team_stats_uses_competition_elo() {
         let (path, mut conn) = db::open_temp("scope_teams");
         let f = seed(&mut conn);
-        let teams = team_stats(&conn, None, None, Some(&scope(&conn, f.s2))).unwrap();
+        let teams = team_stats(&conn, None, None, Some(&scope(&conn, f.s2)), None).unwrap();
         let bob = teams.iter().find(|t| t.team_name == "Bob").unwrap();
         assert_eq!((bob.matches, bob.wins), (1, 1));
         assert_eq!(bob.elo_rating, INITIAL_RATING + ONE_GOAL_WIN);
@@ -1374,7 +1273,7 @@ mod scope_tests {
         assert!(players.iter().all(|p| p.matches == 0));
         let g = global_stats(&conn, None, Some(&sc)).unwrap();
         assert_eq!((g.sessions, g.matches, g.avg_match_s), (0, 0, 0.0));
-        assert!(team_stats(&conn, None, None, Some(&sc)).unwrap().is_empty());
+        assert!(team_stats(&conn, None, None, Some(&sc), None).unwrap().is_empty());
         drop(conn);
         let _ = std::fs::remove_file(path);
     }
@@ -1506,11 +1405,11 @@ mod unicode_filter_tests {
             let ps = player_full_stats(&conn, None, Some(q), None).unwrap();
             assert_eq!(ps.len(), 1, "player filter {q:?}");
             assert_eq!(ps[0].player.name, "Šimon");
-            let ts = team_stats(&conn, None, Some(q), None).unwrap();
+            let ts = team_stats(&conn, None, Some(q), None, None).unwrap();
             assert_eq!(ts.len(), 1, "team filter {q:?}");
         }
         assert!(player_full_stats(&conn, None, Some("nobody"), None).unwrap().is_empty());
-        assert!(team_stats(&conn, None, Some("nobody"), None).unwrap().is_empty());
+        assert!(team_stats(&conn, None, Some("nobody"), None, None).unwrap().is_empty());
         let _ = std::fs::remove_file(path);
     }
 }
@@ -1612,4 +1511,83 @@ pub fn head_to_head(conn: &rusqlite::Connection, player_id: i64) -> Result<Vec<H
             .then_with(|| a.player.name.cmp(&b.player.name))
     });
     Ok(out)
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::*;
+    use crate::db;
+
+    #[test]
+    fn explicit_range_includes_the_whole_last_day() {
+        let r = resolve_range("2026-01-01..2026-03-31").unwrap().unwrap();
+        assert_eq!(r, ("2026-01-01 00:00:00".into(), "2026-03-31 23:59:59".into()));
+        let (from, _) = resolve_range("2026-02-01..").unwrap().unwrap();
+        assert_eq!(from, "2026-02-01 00:00:00");
+        let (from, to) = resolve_range("..2026-03-31").unwrap().unwrap();
+        assert_eq!((from.as_str(), to.as_str()), ("0000-01-01 00:00:00", "2026-03-31 23:59:59"));
+    }
+
+    #[test]
+    fn presets_and_empty_still_work() {
+        assert_eq!(resolve_range("").unwrap(), None);
+        assert_eq!(resolve_range("ALL").unwrap(), None);
+        for s in ["this-month", "this-year", "past-7", "past-0"] {
+            assert!(resolve_range(s).unwrap().is_some(), "{s}");
+        }
+    }
+
+    #[test]
+    fn malformed_ranges_are_rejected() {
+        assert_eq!(resolve_range("2026-1-5..").unwrap().unwrap().0, "2026-01-05 00:00:00");
+        for s in ["past--5", "past-x", "..", "yesterday",
+                  "2026-03-01..2026-02-01", "2026-02-30.."] {
+            assert!(resolve_range(s).is_err(), "{s}");
+        }
+    }
+
+    #[test]
+    fn team_stats_honour_the_date_range() {
+        let (path, mut conn) = db::open_temp("team_range");
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let s1 = insert_session(&mut conn, "2026-01-10 18:00:00", None,
+            &names(&["A", "B"]), &names(&["C", "D"]), None).unwrap();
+        let s2 = insert_session(&mut conn, "2026-03-31 18:00:00", None,
+            &names(&["A", "C"]), &names(&["B", "D"]), None).unwrap();
+        let tx = conn.transaction().unwrap();
+        insert_match(&tx, s1, &[], &[], Some(10), Some(5), Some(1)).unwrap();
+        insert_match(&tx, s2, &[], &[], Some(10), Some(5), Some(1)).unwrap();
+        tx.commit().unwrap();
+
+        let all = team_stats(&conn, None, None, None, None).unwrap();
+        assert_eq!(all.len(), 4);
+        let march = resolve_range("2026-03-01..2026-03-31").unwrap();
+        let teams = team_stats(&conn, None, None, None, march.as_ref()).unwrap();
+        let mut got: Vec<_> = teams.iter().map(|t| t.team_name.as_str()).collect();
+        got.sort();
+        assert_eq!(got, ["A + C", "B + D"]);
+        // Player filter and range combine.
+        let teams = team_stats(&conn, None, Some("B"), None, march.as_ref()).unwrap();
+        assert_eq!(teams.len(), 1);
+        assert_eq!(teams[0].team_name, "B + D");
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn team_win_pct_ignores_draws() {
+        let (path, mut conn) = db::open_temp("team_win_pct");
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let s = insert_session(&mut conn, "2026-01-10 18:00:00", None,
+            &names(&["A"]), &names(&["B"]), None).unwrap();
+        let tx = conn.transaction().unwrap();
+        insert_match(&tx, s, &[], &[], Some(10), Some(5), Some(1)).unwrap();
+        insert_match(&tx, s, &[], &[], Some(5), Some(5), None).unwrap();
+        tx.commit().unwrap();
+        let teams = team_stats(&conn, None, Some("A"), None, None).unwrap();
+        assert_eq!((teams[0].wins, teams[0].draws), (1, 1));
+        assert_eq!(teams[0].win_pct, 1.0);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
 }
