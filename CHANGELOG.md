@@ -7,10 +7,15 @@ All notable changes to tftimer are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-14
+
 ### Fixed
 - Self-hosting: when the auto-updater cannot reach Docker (e.g. its user is
   not in the `docker` group) it now stops before changing anything, instead
   of marking the new release as failed so that it is never retried.
+- Self-hosting: the systemd unit (`deploy/tftimer-update.service`) gets
+  Docker access itself (`SupplementaryGroups=docker`), so its user no longer
+  has to be in the `docker` group.
 
 ## [1.5.0] - 2026-12-14
 
@@ -223,7 +228,8 @@ First stable release.
 Earlier versions (0.1.1 – 0.7.0) predate this changelog; see the
 `release/*` tags and the git history.
 
-[Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.5.0...HEAD
+[Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.5.1...HEAD
+[1.5.1]: https://github.com/elbol247/tftimer/compare/release/1.5.0...release/1.5.1
 [1.5.0]: https://github.com/elbol247/tftimer/compare/release/1.4.0...release/1.5.0
 [1.4.0]: https://github.com/elbol247/tftimer/compare/release/1.3.1...release/1.4.0
 [1.3.1]: https://github.com/elbol247/tftimer/compare/release/1.3.0...release/1.3.1
