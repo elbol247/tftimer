@@ -27,12 +27,12 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=build /src/target/release/tftimer /app/tftimer
-COPY frontend.html /app/frontend.html
+COPY frontend /app/frontend
 
 ENV TFTIMER_HOST=0.0.0.0 \
     TFTIMER_PORT=8080 \
     TFTIMER_DB=/data/tftimer.db \
-    TFTIMER_FRONTEND=/app/frontend.html
+    TFTIMER_FRONTEND_DIR=/app/frontend
 
 USER tftimer
 VOLUME ["/data"]

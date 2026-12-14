@@ -69,23 +69,36 @@ async fn main() -> std::io::Result<()> {
     .await
 }
 
+/// Directory holding the frontend (`index.html`, `app.css`, `js/`):
+/// `TFTIMER_FRONTEND_DIR`, else `frontend` relative to the working directory.
+fn frontend_dir() -> String {
+    std::env::var("TFTIMER_FRONTEND_DIR").unwrap_or_else(|_| "frontend".to_string())
+}
+
 /// Every route of the app (shared by `main` and the tests).
 pub fn routes(cfg: &mut web::ServiceConfig) {
     cfg
-            // Serve the frontend HTML
+            // The frontend: index.html at `/`, its CSS and JS under `/static/`.
+            // Both are read from disk on every request, so dev edits show up
+            // on reload. `no-cache` makes browsers and Cloudflare revalidate
+            // the assets (ETag), so a release never mixes old and new files.
             .route("/", web::get().to(|| async {
-                let frontend = std::env::var("TFTIMER_FRONTEND")
-                    .unwrap_or_else(|_| "frontend.html".to_string());
-                match fs::read_to_string(&frontend) {
+                let index = std::path::Path::new(&frontend_dir()).join("index.html");
+                match fs::read_to_string(&index) {
                     Ok(content) => HttpResponse::Ok()
                         .content_type("text/html; charset=utf-8")
                         .insert_header(("Cache-Control", "no-store"))
                         .body(content),
                     Err(e) => HttpResponse::InternalServerError()
                         .content_type("text/plain")
-                        .body(format!("Failed to read frontend.html: {}", e)),
+                        .body(format!("Failed to read {}: {}", index.display(), e)),
                 }
             }))
+            .service(
+                web::scope("/static")
+                    .wrap(middleware::DefaultHeaders::new().add(("Cache-Control", "no-cache")))
+                    .service(actix_files::Files::new("", frontend_dir())),
+            )
             // API routes
             .route("/sessions", web::post().to(handlers::create_session))
             .route("/sessions", web::get().to(handlers::list_sessions))
@@ -157,6 +170,54 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
             .route("/sessions/{id}/tournament", web::put().to(competition_handlers::set_session_tournament))
             .route("/sessions/{id}/lineup", web::put().to(handlers::set_session_lineup))
             .route("/sessions/{id}/started_at", web::put().to(handlers::set_session_started_at));
+}
+
+#[cfg(test)]
+mod test_frontend {
+    use actix_web::test;
+
+    fn header(res: &actix_web::dev::ServiceResponse, name: &str) -> String {
+        res.headers().get(name).map(|v| v.to_str().unwrap().to_string()).unwrap_or_default()
+    }
+
+    #[actix_web::test]
+    async fn index_is_served_uncached() {
+        let app = crate::auth::test_app().await;
+        let res = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+        assert_eq!(res.status(), 200);
+        assert_eq!(header(&res, "cache-control"), "no-store");
+        assert!(header(&res, "content-type").starts_with("text/html"));
+    }
+
+    #[actix_web::test]
+    async fn every_asset_in_index_is_served_with_revalidation() {
+        let index = std::fs::read_to_string("frontend/index.html").unwrap();
+        let assets: Vec<&str> = index
+            .split('"')
+            .filter(|s| s.starts_with("/static/"))
+            .collect();
+        assert!(assets.contains(&"/static/app.css"));
+        assert!(assets.contains(&"/static/js/core.js"));
+        let app = crate::auth::test_app().await;
+        for uri in assets {
+            let res = test::call_service(&app, test::TestRequest::get().uri(uri).to_request()).await;
+            assert_eq!(res.status(), 200, "{uri}");
+            assert_eq!(header(&res, "cache-control"), "no-cache", "{uri}");
+            let ct = header(&res, "content-type");
+            let expected = if uri.ends_with(".css") { "text/css" } else { "text/javascript" };
+            // No charset needed: scripts and styles fall back to the page's UTF-8.
+            assert!(ct.starts_with(expected), "{uri}: {ct}");
+        }
+    }
+
+    #[actix_web::test]
+    async fn static_stays_inside_the_frontend_dir() {
+        let app = crate::auth::test_app().await;
+        for uri in ["/static/../Cargo.toml", "/static/%2e%2e/Cargo.toml", "/static/js/nope.js", "/static/"] {
+            let res = test::call_service(&app, test::TestRequest::get().uri(uri).to_request()).await;
+            assert!(res.status().is_client_error(), "{uri}: {}", res.status());
+        }
+    }
 }
 
 #[cfg(test)]

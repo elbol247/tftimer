@@ -3,7 +3,8 @@
 A small, self-hosted web app for tracking **table-football (foosball) sessions**:
 players, matches, teams, session durations, and per-match **Elo** ratings, plus
 leaderboards and statistics. It is a single Rust binary (Actix-web) that serves
-a single-page `frontend.html` and a JSON API backed by a local SQLite database.
+a single-page frontend (`frontend/`, plain HTML/CSS/JS, no build step) and a
+JSON API backed by a local SQLite database.
 
 ## Stack
 - **Rust** + **Actix-web** — HTTP server
@@ -21,7 +22,9 @@ src/models.rs      Data models + DB query helpers
 src/elo.rs         Elo rating computation (global + on-demand competition replay)
 src/competitions.rs           Seasons & tournaments: model, membership, Scope
 src/competition_handlers.rs   HTTP handlers for /competitions and session tagging
-frontend.html      Single-page UI (served at /)
+frontend/          Single-page UI: index.html (served at /), app.css and
+                   js/*.js (served under /static/); core.js first, then one
+                   file per feature adding methods to the shared `app`
 data/dev/          The development instance's DB
 run-dev.sh         Start the dev instance (port 8082)
 Dockerfile, docker-compose.yml   Production deployment (home server)
@@ -34,12 +37,12 @@ CHANGELOG.md       What changed in each release
 `release/{version}` tag. **Dev** runs from this checkout:
 
 ```bash
-./run-dev.sh             # Git Bash; serves your live frontend.html edits on :8082
+./run-dev.sh             # Git Bash; serves your live frontend/ edits on :8082
 ```
 Open <http://127.0.0.1:8082>. It uses its own database, `data/dev/tftimer.db`.
 
-Because the server reads `frontend.html` from disk on **every request** and
-opens the database on **every request**, an instance's "world" is entirely
+Because the server reads the `frontend/` files from disk on **every request**
+and opens the database on **every request**, an instance's "world" is entirely
 determined by the working directory plus the env vars it was launched with.
 
 (Until v1.0.0 a "stable" instance also ran locally via `run-stable.sh` on port
@@ -60,7 +63,7 @@ determined by the working directory plus the env vars it was launched with.
 | `TFTIMER_HOST` | `127.0.0.1` | Bind host |
 | `TFTIMER_PORT` | `8082` | Bind port (the Docker image uses 8080) |
 | `TFTIMER_DB` | `data/dev/tftimer.db` | SQLite DB path (Docker: `/data/tftimer.db`) |
-| `TFTIMER_FRONTEND` | `frontend.html` | Frontend HTML path (Docker: `/app/frontend.html`) |
+| `TFTIMER_FRONTEND_DIR` | `frontend` | Frontend directory (Docker: `/app/frontend`) |
 
 ## Database
 - SQLite file, **gitignored** (`*.db`). Production data lives in the server's

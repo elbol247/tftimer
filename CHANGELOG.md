@@ -7,6 +7,18 @@ All notable changes to tftimer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- The web UI is now split into separate files instead of one large
+  `frontend.html`: `frontend/index.html`, `frontend/app.css` and one script
+  per feature under `frontend/js/`. Nothing changes in how the app looks or
+  works. The CSS and scripts are served under `/static/` with
+  `Cache-Control: no-cache`, so after an update the browser (and Cloudflare)
+  always loads the matching new files.
+- Self-hosting: `TFTIMER_FRONTEND` (path to `frontend.html`) is replaced by
+  `TFTIMER_FRONTEND_DIR` (path to the `frontend` directory, default
+  `frontend`). The Docker image sets it itself; nothing to do unless you
+  set `TFTIMER_FRONTEND` yourself.
+
 ## [1.3.0] - 2026-12-14
 
 ### Changed

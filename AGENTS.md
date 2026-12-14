@@ -6,8 +6,8 @@ before running, building, testing, or touching the database.
 ## What this is
 `tftimer` is a Rust + Actix-web app that tracks table-football (foosball)
 sessions, matches, players, teams, and per-match Elo ratings, and serves a
-single-page `frontend.html` UI plus a JSON API. Persistence is a single local
-SQLite file (rusqlite, bundled). No external services.
+single-page UI from `frontend/` (plain HTML/CSS/JS, no build step) plus a
+JSON API. Persistence is a single local SQLite file (rusqlite, bundled). No external services.
 
 ## Stable vs Dev (read this before running anything)
 - **STABLE (production):** runs ONLY on the user's home server, in Docker
@@ -17,18 +17,25 @@ SQLite file (rusqlite, bundled). No external services.
   never try to reach it: deploying and restarting it is always the user's job.
   The user's server notes are in the gitignored `DEPLOY.md`.
 - **DEV:** `./run-dev.sh` → port **8082** on this machine, `cargo run`,
-  `DB=data/dev/tftimer.db`, `FRONTEND=./frontend.html` (live edits).
+  `DB=data/dev/tftimer.db`, frontend from `./frontend/` (live edits).
 - **Retired local stable:** until v1.0.0 stable ran on this machine
   (`./run-stable.sh`, port 8081, `data/stable/`). `data/stable/` is now an
   archive of that instance (its DB was copied to the server at cut-over). Do
   not run `run-stable.sh` and do not touch `data/stable/` (see Database rules).
 
 ## Critical invariants / gotchas
-- DB path is **cwd-relative**. The server reads `frontend.html` from disk on
-  EVERY request (`src/main.rs`) and opens the SQLite connection on EVERY request
-  (`handlers::connect`). An instance's behavior = cwd + the env vars it was
-  launched with. Editing `frontend.html` only affects servers that point at it
+- DB path is **cwd-relative**. The server reads the `frontend/` files from
+  disk on EVERY request (`src/main.rs`) and opens the SQLite connection on
+  EVERY request (`handlers::connect`). An instance's behavior = cwd + the env vars it was
+  launched with. Editing `frontend/` only affects servers that point at it
   (dev); the Docker image bakes in its own copy at build time.
+- Frontend layout: `frontend/index.html` (markup, served at `/`),
+  `frontend/app.css` and `frontend/js/*.js` (served under `/static/` with
+  `Cache-Control: no-cache`, so a release never mixes old and new files).
+  `js/core.js` holds the shared helpers and the global `app` object; each
+  feature file adds its methods with `Object.assign(app, {...})`, and the
+  inline `onclick="app.…"` handlers rely on `app` being global. A new JS
+  file needs a `<script>` tag in `index.html` before the `app.init()` one.
 - `db::migrate` (backup, `init_schema`, migrations, lineup backfill) runs ONCE
   at startup from `main`, before the port is bound; a failure exits non-zero.
   Each request still opens its own connection via `db::open`, which only sets
@@ -79,7 +86,7 @@ SQLite file (rusqlite, bundled). No external services.
 | `cargo run` / `./run-dev.sh` | ✅ Yes | Port 8082 + dev DB; prefer `./run-dev.sh` (also disables backups) |
 | Start / stop / restart dev | ✅ Yes | Stopping the task can leave `target/debug/tftimer.exe` on 8082: kill it by port |
 | Query / modify the dev DB | ✅ Yes | Do whatever you want |
-| Edit root `frontend.html` | ✅ Yes | Single source of truth for the UI |
+| Edit `frontend/` | ✅ Yes | Single source of truth for the UI |
 | Run `./run-stable.sh`, touch `data/stable/` | ❌ No | Retired archive |
 | Deploy, restart or inspect production | ❌ No | **User only**, on the home server |
 | `git push` (incl. release tags) | ❓ Ask | Push only when the user asks; a pushed `release/*` tag goes live on the server automatically within minutes |
