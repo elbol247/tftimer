@@ -343,6 +343,9 @@ pub async fn get_session(path: web::Path<i64>) -> Result<HttpResponse, ApiError>
         match_count,
         avg_match_s: avg_match_s.round() as i64,
         avg_match_time: fmt_duration(Some(avg_match_s.round() as i64)),
+        elo_season: crate::elo::session_elo_season(&conn, id)
+            .ctx("Failed to look up the session's season")?
+            .map(|c| c.name),
     }))
 }
 

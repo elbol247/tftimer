@@ -1408,6 +1408,9 @@
                 }
                 // Average match length (derived from session duration / match count)
                 avgMatchTime = data.avg_match_time || null;
+                // Ratings and win chances shown here are this season's Elo
+                // (null before the first season: global Elo).
+                session.elo_season = data.elo_season || null;
                 matchCount = data.match_count != null ? data.match_count : (session.matches ? session.matches.length : 0);
             } catch (err) {
                 console.error('Failed to load session details:', err);
@@ -1466,7 +1469,7 @@
             const deltaRows = [...sessionDeltas.values()].sort((a, b) => b.delta - a.delta);
             const sessionDeltaHtml = deltaRows.length ? `
                 <div class="session-elo-deltas">
-                    <div class="session-elo-deltas-title">📈 Elo this session</div>
+                    <div class="session-elo-deltas-title">📈 ${session.elo_season ? `${esc(session.elo_season)} Elo` : 'Elo'} this session</div>
                     ${deltaRows.map(p => `<span class="session-elo-delta">${esc(p.name)} ${eloDeltaHtml(p.delta)}</span>`).join('')}
                 </div>
             ` : '';
@@ -2731,7 +2734,7 @@
             const current = this.startRequest('prediction');
             try {
                 const pred = await api('/elo/predict', jsonOpts('POST',
-                    { team1: lineup.team1.map(p => p.id), team2: lineup.team2.map(p => p.id) }));
+                    { team1: lineup.team1.map(p => p.id), team2: lineup.team2.map(p => p.id), session_id: session.id }));
                 // Ignore a superseded request or one for a session that is no longer open.
                 if (!current() || !this.currentSession || this.currentSession.id !== session.id) return;
                 const p1 = Math.round(pred.team1_win_prob * 100);
@@ -4112,10 +4115,18 @@
                 [...seasons, ...tournaments]
                     .map(c => `<option value="${c.id}">${this.esc(this.competitionLabel(c))}</option>`)
                     .join('');
+            // Default to the current season (All Time if there is none). A
+            // picker keeps following the current season until the user picks
+            // something in it; after that their choice is kept.
+            const current = seasons.find(c => c.current);
             document.querySelectorAll('.competition-picker').forEach(sel => {
-                const keep = sel.value;
+                if (!sel.dataset.bound) {
+                    sel.dataset.bound = '1';
+                    sel.addEventListener('change', () => { sel.dataset.picked = '1'; });
+                }
+                const keep = sel.dataset.picked ? sel.value : (current ? String(current.id) : '');
                 sel.innerHTML = options;
-                if (keep && [...sel.options].some(o => o.value === keep)) sel.value = keep;
+                sel.value = [...sel.options].some(o => o.value === keep) ? keep : '';
             });
 
             const create = document.getElementById('session-tournament');

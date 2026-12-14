@@ -7,7 +7,20 @@ All notable changes to tftimer are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-14
+
 ### Changed
+- Sessions and matches now show the Elo of the season they were played in
+  instead of global Elo: per-match ratings, the "Elo this session" summary
+  (now titled with the season's name), win chances and the lineup
+  prediction. Sessions from before the first season keep showing global Elo.
+  Global Elo, the All-time stats and player details are unchanged. API:
+  `/sessions/{id}/ratings` and `/elo/ratings/{match_id}` return season Elo,
+  `/sessions/{id}` has a new `elo_season` field, and `/elo/predict` accepts
+  an optional `session_id`.
+- Stats and the Global Statistics card now open on the current season
+  instead of All Time (All Time is still in the Competition picker; when no
+  season is running they stay on All Time).
 - Self-hosting: the auto-updater builds each release with freshly pulled base
   images (Debian security fixes, current Rust), falling back to the cached
   ones if the pull fails.
@@ -94,7 +107,8 @@ First stable release.
 Earlier versions (0.1.1 – 0.7.0) predate this changelog; see the
 `release/*` tags and the git history.
 
-[Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.2.0...HEAD
+[Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.3.0...HEAD
+[1.3.0]: https://github.com/elbol247/tftimer/compare/release/1.2.0...release/1.3.0
 [1.2.0]: https://github.com/elbol247/tftimer/compare/release/1.1.0...release/1.2.0
 [1.1.0]: https://github.com/elbol247/tftimer/compare/release/1.0.0...release/1.1.0
 [1.0.0]: https://github.com/elbol247/tftimer/releases/tag/release/1.0.0

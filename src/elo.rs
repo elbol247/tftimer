@@ -233,13 +233,14 @@ pub fn competition_ratings(conn: &Connection, session_ids: &[i64]) -> Result<Vec
 }
 
 /// Team 1's pre-match win probability for every rated match in a session,
-/// keyed by match id: the Elo expected score of team 1's average
+/// keyed by match id, from the Elo the session shows ([`session_match_ratings`]):
+/// the Elo expected score of team 1's average
 /// `rating_before` against team 2's, the same formula the replay uses.
 /// Stored snapshots are rounded to 2 decimals, so this can differ from the
 /// replay's own expectation in the far decimals only. Unrated matches (one
 /// side empty) are absent.
 pub fn session_win_probabilities(conn: &Connection, session_id: i64) -> Result<HashMap<i64, f64>> {
-    let ratings = get_match_ratings_for_session(conn, session_id)?;
+    let ratings = session_match_ratings(conn, session_id)?;
     let mut stmt = conn.prepare(
         "SELECT mp.match_id, mp.player_id, mp.team FROM match_players mp
          JOIN matches m ON m.id = mp.match_id WHERE m.session_id = ?1",
@@ -363,11 +364,34 @@ pub enum Prediction {
     Invalid(String),
 }
 
-/// Predict match outcome based on current ratings.
-pub fn predict_match(
+/// Predict match outcome based on current global ratings.
+pub fn predict_match(conn: &Connection, team1_players: &[i64], team2_players: &[i64]) -> Result<Prediction> {
+    predict_with(conn, team1_players, team2_players, None)
+}
+
+/// Predict a match played in `session_id`, with the Elo that session shows
+/// (see [`session_elo_season`]): the season's current ratings, or global ones
+/// for a session before the first season.
+pub fn predict_for_session(
+    conn: &Connection,
+    session_id: i64,
+    team1_players: &[i64],
+    team2_players: &[i64],
+) -> Result<Prediction> {
+    let Some(season) = session_elo_season(conn, session_id)? else {
+        return predict_match(conn, team1_players, team2_players);
+    };
+    let ids = crate::competitions::session_ids(conn, &season)?;
+    let scoped: HashMap<i64, f64> =
+        competition_ratings(conn, &ids)?.into_iter().map(|r| (r.player.id, r.rating)).collect();
+    predict_with(conn, team1_players, team2_players, Some(&scoped))
+}
+
+fn predict_with(
     conn: &Connection,
     team1_players: &[i64],
     team2_players: &[i64],
+    scoped: Option<&HashMap<i64, f64>>,
 ) -> Result<Prediction> {
     if team1_players.is_empty() || team2_players.is_empty() {
         return Ok(Prediction::Invalid("Both teams must have at least one player".into()));
@@ -375,10 +399,17 @@ pub fn predict_match(
 
     // get_elo_ratings lists every player (unrated ones at the initial rating),
     // so an id missing from this map is not a player at all.
-    let rating_map: HashMap<i64, f64> = get_elo_ratings(conn)?
+    let mut rating_map: HashMap<i64, f64> = get_elo_ratings(conn)?
         .iter()
         .map(|r| (r.player.id, r.rating))
         .collect();
+    // Scoped ratings replace the global ones; a player without a match in the
+    // scope is at the initial rating there.
+    if let Some(scoped) = scoped {
+        for (id, r) in rating_map.iter_mut() {
+            *r = scoped.get(id).copied().unwrap_or(INITIAL_RATING);
+        }
+    }
 
     let mut unknown: Vec<i64> = team1_players
         .iter()
@@ -395,47 +426,6 @@ pub fn predict_match(
     let avg = |team: &[i64]| team.iter().map(|id| rating_map[id]).sum::<f64>() / team.len() as f64;
     let p1 = expected_score(avg(team1_players), avg(team2_players));
     Ok(Prediction::Probabilities(p1, 1.0 - p1))
-}
-
-/// Get rating snapshots for a specific match, including each player's rating
-/// at the *start* of the match (`rating_before`) so the per-match Elo change
-/// can be displayed. `rating_before` is derived with SQL `LAG` over a player's
-/// entire match history (across sessions); it equals the initial rating for a
-/// player's very first match. The CTE computes the window over all rows before
-/// the `match_id` filter is applied, otherwise the first match in view would
-/// lose the carried-over rating from earlier sessions.
-pub fn get_match_rating_snapshots(conn: &Connection, match_id: i64) -> Result<Vec<MatchRating>> {
-    let mut stmt = conn.prepare(
-        "WITH rated AS (
-             SELECT player_id, match_id, rating,
-                    LAG(rating) OVER (PARTITION BY player_id ORDER BY match_id) AS rating_before
-             FROM match_ratings
-         )
-         SELECT p.id, p.name, r.rating, r.rating_before
-         FROM rated r
-         JOIN players p ON p.id = r.player_id
-         WHERE r.match_id = ?1
-         ORDER BY p.id",
-    )?;
-    let rows = stmt
-        .query_map([match_id], |row| {
-            Ok((
-                Player { id: row.get(0)?, name: row.get(1)? },
-                row.get::<_, f64>(2)?,
-                row.get::<_, Option<f64>>(3)?,
-            ))
-        })?
-        .collect::<Result<Vec<(Player, f64, Option<f64>)>>>()?;
-
-    Ok(rows
-        .into_iter()
-        .map(|(player, rating, before)| MatchRating {
-            match_id,
-            player,
-            rating,
-            rating_before: before.unwrap_or(INITIAL_RATING),
-        })
-        .collect())
 }
 
 /// Get all match ratings for a session
@@ -482,6 +472,54 @@ pub fn get_match_ratings_for_session(conn: &Connection, session_id: i64) -> Resu
     }
 
     Ok(ratings)
+}
+
+/// The season whose Elo a session shows: the one it falls in (the latest
+/// season starting at or before the session). `None` for a session before
+/// the first season (or an unknown one); those show global Elo.
+pub fn session_elo_season(conn: &Connection, session_id: i64) -> Result<Option<crate::competitions::Competition>> {
+    crate::competitions::season_of_session(conn, session_id, &crate::competitions::now_string())
+}
+
+/// Per-match ratings (before/after) for a session, in the Elo the session
+/// shows: its season's Elo, replayed on demand from that season's matches
+/// with everyone starting at the initial rating, or the stored global
+/// snapshots ([`get_match_ratings_for_session`]) for a session before the
+/// first season. Rounded to 2 decimals like the stored snapshots.
+pub fn session_match_ratings(conn: &Connection, session_id: i64) -> Result<MatchRatings> {
+    let Some(season) = session_elo_season(conn, session_id)? else {
+        return get_match_ratings_for_session(conn, session_id);
+    };
+    let ids = crate::competitions::session_ids(conn, &season)?;
+    let matches = load_replay_matches(conn, Some(&ids))?;
+    let wanted: std::collections::HashSet<i64> = conn
+        .prepare("SELECT id FROM matches WHERE session_id = ?1")?
+        .query_map([session_id], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    let players: HashMap<i64, Player> =
+        crate::models::list_players(conn)?.into_iter().map(|p| (p.id, p)).collect();
+    let round2 = |r: f64| (r * 100.0).round() / 100.0;
+
+    let mut last: HashMap<i64, f64> = HashMap::new();
+    let mut out: MatchRatings = HashMap::new();
+    replay(&matches, |match_id, player_id, rating| {
+        let before = last.insert(player_id, rating).unwrap_or(INITIAL_RATING);
+        if !wanted.contains(&match_id) {
+            return;
+        }
+        if let Some(player) = players.get(&player_id) {
+            out.entry(match_id).or_default().push(MatchRating {
+                match_id,
+                player: player.clone(),
+                rating: round2(rating),
+                rating_before: round2(before),
+            });
+        }
+    });
+    for v in out.values_mut() {
+        v.sort_by_key(|r| r.player.id);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -557,7 +595,7 @@ mod tests {
         let (path, mut conn) = db::open_temp("elo_snap");
         seed_1v1(&conn, &[(10, 9, Some(1)), (10, 9, Some(1))]);
         recalculate_and_save_ratings(&mut conn).unwrap();
-        let snaps = get_match_rating_snapshots(&conn, 2).unwrap();
+        let snaps = get_match_ratings_for_session(&conn, 1).unwrap().remove(&2).unwrap();
         let alice = snaps.iter().find(|s| s.player.id == 1).unwrap();
         assert_eq!(alice.rating_before, INITIAL_RATING + K_FACTOR / 2.0);
         assert!(alice.rating > alice.rating_before);
@@ -676,6 +714,56 @@ mod tests {
         assert!(probs[&2] > 0.5);
         // A match with an empty side is not rated, so it has no probability.
         assert!(!probs.contains_key(&3));
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Sessions 1 (Jan, two Alice wins) and 2 (Feb, one 10-9 Alice win), with
+    /// a season starting between them. Global ratings are recalculated.
+    fn seed_with_season(conn: &mut Connection) {
+        seed_1v1(conn, &[(10, 0, Some(1)), (10, 0, Some(1))]);
+        conn.execute("INSERT INTO sessions (started_at, duration_s) VALUES ('2026-02-01 00:00:00', 600)", []).unwrap();
+        conn.execute("INSERT INTO matches (id, session_id, team1_score, team2_score, winner) VALUES (3, 2, 10, 9, 1)", []).unwrap();
+        conn.execute("INSERT INTO match_players VALUES (3, 1, 1), (3, 2, 2)", []).unwrap();
+        crate::competitions::create(conn, crate::competitions::Kind::Season, "S1", "2026-01-15").unwrap();
+        recalculate_and_save_ratings(conn).unwrap();
+    }
+
+    #[test]
+    fn session_ratings_use_the_sessions_season() {
+        let (path, mut conn) = db::open_temp("elo_session_season");
+        seed_with_season(&mut conn);
+
+        let r = &session_match_ratings(&conn, 2).unwrap()[&3];
+        let alice = r.iter().find(|m| m.player.id == 1).unwrap();
+        assert_eq!(alice.rating_before, INITIAL_RATING, "season Elo starts fresh");
+        assert_eq!(alice.rating, INITIAL_RATING + K_FACTOR / 2.0);
+        assert!((session_win_probabilities(&conn, 2).unwrap()[&3] - 0.5).abs() < 1e-12);
+        match predict_for_session(&conn, 2, &[1], &[2]).unwrap() {
+            Prediction::Probabilities(p1, _) => assert!(p1 > 0.5, "season Elo after match 3 favours Alice"),
+            Prediction::Invalid(m) => panic!("unexpected: {m}"),
+        }
+
+        // Global snapshots are untouched: Alice entered match 3 well above 1200.
+        let g = &get_match_ratings_for_session(&conn, 2).unwrap()[&3];
+        assert!(g.iter().find(|m| m.player.id == 1).unwrap().rating_before > INITIAL_RATING + K_FACTOR);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn session_before_first_season_keeps_global_ratings() {
+        let (path, mut conn) = db::open_temp("elo_session_preseason");
+        seed_with_season(&mut conn);
+        let key = |m: &MatchRatings| {
+            let mut v: Vec<(i64, i64, f64, f64)> = m.values().flatten()
+                .map(|r| (r.match_id, r.player.id, r.rating, r.rating_before)).collect();
+            v.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+            v
+        };
+        assert_eq!(key(&session_match_ratings(&conn, 1).unwrap()), key(&get_match_ratings_for_session(&conn, 1).unwrap()));
+        assert!(session_elo_season(&conn, 1).unwrap().is_none());
+        assert_eq!(session_elo_season(&conn, 2).unwrap().map(|c| c.name), Some("S1".to_string()));
         drop(conn);
         let _ = std::fs::remove_file(path);
     }

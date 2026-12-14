@@ -227,6 +227,25 @@ pub fn session_ids(conn: &Connection, c: &Competition) -> rusqlite::Result<Vec<i
     }
 }
 
+/// The season session `session_id` falls in: the latest season starting at or
+/// before the session's start (the membership rule of [`session_ids`]).
+/// `None` for a session before the first season, or an unknown session.
+pub fn season_of_session(conn: &Connection, session_id: i64, now: &str) -> rusqlite::Result<Option<Competition>> {
+    let id: Option<i64> = conn
+        .query_row(
+            "SELECT c.id FROM competitions c JOIN sessions s ON s.id = ?1
+             WHERE c.kind = 'season' AND c.starts_at <= s.started_at
+             ORDER BY c.starts_at DESC LIMIT 1",
+            [session_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match id {
+        Some(id) => get(conn, id, now),
+        None => Ok(None),
+    }
+}
+
 /// Ok if `id` is a tournament (and active, if required).
 pub fn check_tournament(conn: &Connection, id: i64, require_active: bool) -> Result<(), CompetitionError> {
     let c = get(conn, id, &now_string())?.ok_or(CompetitionError::NotFound)?;

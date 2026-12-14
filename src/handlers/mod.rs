@@ -285,6 +285,9 @@ pub struct SessionDetail {
     pub match_count: i64,
     pub avg_match_s: i64,
     pub avg_match_time: String,
+    /// Season whose Elo the session's ratings and win probabilities use;
+    /// null for a session before the first season (global Elo).
+    pub elo_season: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

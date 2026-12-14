@@ -55,7 +55,10 @@ SQLite file (rusqlite, bundled). No external services.
   competition's matches through `elo::replay` (the same core as global Elo);
   it is never stored. Only global Elo lives in `match_ratings`. Season
   membership is derived from `sessions.started_at`; tournament membership is
-  `sessions.tournament_id`. Within a team, `elo::replay` splits the team's Elo
+  `sessions.tournament_id`. Session and match Elo (`/sessions/{id}/ratings`,
+  win chances, `/elo/predict` with `session_id`) is the session's season Elo
+  (`elo::session_match_ratings`), global only before the first season.
+  Within a team, `elo::replay` splits the team's Elo
   change between teammates by their individual odds (`elo::split_team_change`).
 
 ## Database rules

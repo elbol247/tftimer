@@ -28,7 +28,10 @@ sessions. The app does **not** run the tournament (no brackets, fixtures, or
 - Tournament formats: brackets, fixtures, seeding, elimination, a declared
   winner beyond whoever tops the leaderboard.
 - Per-match season/tournament Elo deltas on the session screen (the session
-  screen keeps showing global Elo changes only).
+  screen keeps showing global Elo changes only). *Superseded 2026-12-14:*
+  the session screen (per-match ratings, win chances, lineup prediction)
+  now shows the Elo of the season the session falls in, computed on demand
+  (`elo::session_match_ratings`); global before the first season.
 - Scoping the player detail modal and the Daily summary (stay global).
 - Teams registered to a tournament; tournament membership is per session.
 
@@ -157,6 +160,8 @@ gain an optional `competition=<id>` query param:
 - **Competition picker** on the Stats tab (player and team stats) and the
   Global Statistics card: a dropdown "All time / <seasons…> / <tournaments…>",
   defaulting to **All time** so the existing view is unchanged by default.
+  *Superseded 2026-12-14:* the pickers default to the current season (All
+  time when there is none) until the user picks something.
   It sits next to the existing Range dropdown.
 - **Create Session**: optional "Tournament" dropdown listing active
   tournaments, default "None".
