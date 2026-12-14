@@ -7,6 +7,8 @@ All notable changes to tftimer are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-14
+
 ### Added
 - "What's new": click the version next to the title to see the release
   notes. The version now also shows its release date.
@@ -198,7 +200,8 @@ First stable release.
 Earlier versions (0.1.1 – 0.7.0) predate this changelog; see the
 `release/*` tags and the git history.
 
-[Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.3.1...HEAD
+[Unreleased]: https://github.com/elbol247/tftimer/compare/release/1.4.0...HEAD
+[1.4.0]: https://github.com/elbol247/tftimer/compare/release/1.3.1...release/1.4.0
 [1.3.1]: https://github.com/elbol247/tftimer/compare/release/1.3.0...release/1.3.1
 [1.3.0]: https://github.com/elbol247/tftimer/compare/release/1.2.0...release/1.3.0
 [1.2.0]: https://github.com/elbol247/tftimer/compare/release/1.1.0...release/1.2.0
