@@ -765,7 +765,7 @@ mod tests {
         let key = |m: &MatchRatings| {
             let mut v: Vec<(i64, i64, f64, f64)> = m.values().flatten()
                 .map(|r| (r.match_id, r.player.id, r.rating, r.rating_before)).collect();
-            v.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+            v.sort_by_key(|a| (a.0, a.1));
             v
         };
         assert_eq!(key(&session_match_ratings(&conn, 1).unwrap()), key(&get_match_ratings_for_session(&conn, 1).unwrap()));

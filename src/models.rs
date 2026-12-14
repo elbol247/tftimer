@@ -576,6 +576,9 @@ pub fn list_sessions_page(conn: &rusqlite::Connection, f: &SessionFilter) -> Res
     Ok((out, total))
 }
 
+/// Team 1 and team 2 players, by session or match id.
+pub type Sides = (Vec<Player>, Vec<Player>);
+
 /// Team 1 and team 2 players per session from `session_players` or
 /// `session_lineup` (both have session_id, player_id, team), each side
 /// ordered by player id like `db::get_session_teams` and `lineup::get_lineup`.
@@ -583,8 +586,8 @@ fn sides_by_session(
     conn: &rusqlite::Connection,
     table: &str,
     ids: &[i64],
-) -> Result<std::collections::HashMap<i64, (Vec<Player>, Vec<Player>)>> {
-    let mut out: std::collections::HashMap<i64, (Vec<Player>, Vec<Player>)> = std::collections::HashMap::new();
+) -> Result<std::collections::HashMap<i64, Sides>> {
+    let mut out: std::collections::HashMap<i64, Sides> = std::collections::HashMap::new();
     if ids.is_empty() {
         return Ok(out);
     }
@@ -616,8 +619,8 @@ fn sides_by_session(
 pub fn match_sides(
     conn: &rusqlite::Connection,
     match_ids: &[i64],
-) -> Result<std::collections::HashMap<i64, (Vec<Player>, Vec<Player>)>> {
-    let mut out: std::collections::HashMap<i64, (Vec<Player>, Vec<Player>)> = std::collections::HashMap::new();
+) -> Result<std::collections::HashMap<i64, Sides>> {
+    let mut out: std::collections::HashMap<i64, Sides> = std::collections::HashMap::new();
     if match_ids.is_empty() {
         return Ok(out);
     }

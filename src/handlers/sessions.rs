@@ -301,14 +301,13 @@ pub async fn list_sessions(query: web::Query<ListSessionsQuery>) -> Result<HttpR
         return Err(ApiError::BadRequest("offset cannot be negative.".into()));
     }
     let filter = crate::models::SessionFilter { player_id: q.player_id, limit: q.limit, offset: q.offset.unwrap_or(0) };
-    let conn = connect()?;
-    let (sessions, total) = crate::models::list_sessions_page(&conn, &filter).ctx("Failed to list sessions")?;
-    Ok(HttpResponse::Ok().insert_header(("X-Total-Count", total.to_string())).json(
-        sessions
-            .iter()
-            .map(session_view)
-            .collect::<Vec<SessionView>>(),
-    ))
+    let (sessions, total) = blocking(move || {
+        let conn = connect()?;
+        let (sessions, total) = crate::models::list_sessions_page(&conn, &filter).ctx("Failed to list sessions")?;
+        Ok((sessions.iter().map(session_view).collect::<Vec<SessionView>>(), total))
+    })
+    .await?;
+    Ok(HttpResponse::Ok().insert_header(("X-Total-Count", total.to_string())).json(sessions))
 }
 
 #[utoipa::path(
@@ -323,11 +322,16 @@ pub async fn list_sessions(query: web::Query<ListSessionsQuery>) -> Result<HttpR
 )]
 pub async fn get_session(path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
     let id = path.into_inner();
+    let detail = blocking(move || session_detail(id)).await?;
+    Ok(HttpResponse::Ok().json(detail))
+}
+
+fn session_detail(id: i64) -> Result<SessionDetail, ApiError> {
     let conn = connect()?;
     let s = get_session_model(&conn, id)
         .ctx("Failed to get session")?
         .ok_or_else(|| ApiError::NotFound(format!("Session #{id} not found.")))?;
-    let matches = get_matches_for_session(&conn, id).unwrap_or_default();
+    let matches = get_matches_for_session(&conn, id).ctx("Failed to load matches")?;
     let match_count = matches.len() as i64;
     let win_probs = crate::elo::session_win_probabilities(&conn, id).ctx("Failed to compute win probabilities")?;
     // Average match length is derived from the session duration
@@ -337,7 +341,7 @@ pub async fn get_session(path: web::Path<i64>) -> Result<HttpResponse, ApiError>
         (Some(dur), n) if n > 0 => dur as f64 / n as f64,
         _ => 0.0,
     };
-    Ok(HttpResponse::Ok().json(SessionDetail {
+    Ok(SessionDetail {
         session: session_view(&s),
         matches: matches.iter().map(|m| match_view(m, win_probs.get(&m.id).copied())).collect(),
         match_count,
@@ -346,7 +350,7 @@ pub async fn get_session(path: web::Path<i64>) -> Result<HttpResponse, ApiError>
         elo_season: crate::elo::session_elo_season(&conn, id)
             .ctx("Failed to look up the session's season")?
             .map(|c| c.name),
-    }))
+    })
 }
 
 

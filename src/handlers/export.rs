@@ -124,8 +124,7 @@ pub async fn export_matches(query: web::Query<ExportQuery>) -> Result<HttpRespon
     if format != "csv" && format != "json" {
         return Err(ApiError::BadRequest("format must be 'csv' or 'json'.".into()));
     }
-    let conn = connect()?;
-    let rows = export_rows(&conn).ctx("Failed to export matches")?;
+    let rows = blocking(|| export_rows(&connect()?).ctx("Failed to export matches")).await?;
     let file = format!("tftimer-matches-{}.{format}", Local::now().format("%Y-%m-%d"));
     let mut resp = HttpResponse::Ok();
     resp.insert_header(("Content-Disposition", format!("attachment; filename=\"{file}\"")));

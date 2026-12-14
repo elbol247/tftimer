@@ -61,11 +61,10 @@ pub fn db_path() -> String {
 /// them to ON): the legacy migrations rebuild tables via
 /// DROP TABLE, which with foreign keys enabled would cascade-delete rows.
 pub fn migrate(path: &str) -> Result<()> {
-    if let Some(dir) = Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()) {
-        if let Err(e) = fs::create_dir_all(dir) {
+    if let Some(dir) = Path::new(path).parent().filter(|d| !d.as_os_str().is_empty())
+        && let Err(e) = fs::create_dir_all(dir) {
             eprintln!("tftimer: WARNING could not create {} ({})", dir.display(), e);
         }
-    }
     backup_before_open(path).map_err(|e| {
         rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),

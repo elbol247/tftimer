@@ -29,8 +29,7 @@ pub async fn list_events() -> Result<HttpResponse, ApiError> {
 /// `GET /events/{id}`
 pub async fn get_event(path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
     let id = path.into_inner();
-    let conn = connect()?;
-    let view = store::load_event(&conn, id, &competitions::now_string())?.ok_or_else(|| event_missing(id))?;
+    let view = blocking(move || load_view(&connect()?, id)).await?;
     Ok(HttpResponse::Ok().json(view))
 }
 
@@ -69,8 +68,12 @@ pub struct FixtureScore {
 }
 
 fn fresh_view(conn: &Connection, id: i64) -> Result<HttpResponse, ApiError> {
-    let view = store::load_event(conn, id, &competitions::now_string())?.ok_or_else(|| event_missing(id))?;
-    Ok(HttpResponse::Ok().json(view))
+    Ok(HttpResponse::Ok().json(load_view(conn, id)?))
+}
+
+/// The event as the page shows it; 404 if it doesn't exist.
+fn load_view(conn: &Connection, id: i64) -> Result<store::EventView, ApiError> {
+    store::load_event(conn, id, &competitions::now_string())?.ok_or_else(|| event_missing(id))
 }
 
 /// Fixture writes: an admin, or a key scoped to exactly this event.
@@ -87,9 +90,13 @@ fn require_admin_or_event_key(user: &AuthUser, event: i64) -> Result<(), ApiErro
 pub async fn start_fixture(user: AuthUser, path: web::Path<(i64, i64)>) -> Result<HttpResponse, ApiError> {
     let (id, fid) = path.into_inner();
     require_admin_or_event_key(&user, id)?;
-    let mut conn = connect()?;
-    store::ensure_session(&mut conn, id, fid, user.id, &competitions::now_string())?;
-    fresh_view(&conn, id)
+    let view = blocking(move || {
+        let mut conn = connect()?;
+        store::ensure_session(&mut conn, id, fid, user.id, &competitions::now_string())?;
+        load_view(&conn, id)
+    })
+    .await?;
+    Ok(HttpResponse::Ok().json(view))
 }
 
 /// `PUT /events/{id}/fixtures/{fid}/score` (admin or this event's key): enter or change a score.
@@ -101,9 +108,13 @@ pub async fn put_fixture_score(
     let (id, fid) = path.into_inner();
     require_admin_or_event_key(&user, id)?;
     let body = body.into_inner();
-    let mut conn = connect()?;
-    store::score_fixture(&mut conn, id, fid, user.id, (body.a, body.b), body.game, &competitions::now_string())?;
-    fresh_view(&conn, id)
+    let view = blocking(move || {
+        let mut conn = connect()?;
+        store::score_fixture(&mut conn, id, fid, user.id, (body.a, body.b), body.game, &competitions::now_string())?;
+        load_view(&conn, id)
+    })
+    .await?;
+    Ok(HttpResponse::Ok().json(view))
 }
 
 /// `DELETE /events/{id}/fixtures/{fid}` (admin or this event's key): delete the fixture's session
@@ -111,9 +122,13 @@ pub async fn put_fixture_score(
 pub async fn delete_fixture(user: AuthUser, path: web::Path<(i64, i64)>) -> Result<HttpResponse, ApiError> {
     let (id, fid) = path.into_inner();
     require_admin_or_event_key(&user, id)?;
-    let mut conn = connect()?;
-    store::delete_fixture_result(&mut conn, id, fid)?;
-    fresh_view(&conn, id)
+    let view = blocking(move || {
+        let mut conn = connect()?;
+        store::delete_fixture_result(&mut conn, id, fid)?;
+        load_view(&conn, id)
+    })
+    .await?;
+    Ok(HttpResponse::Ok().json(view))
 }
 
 /// `POST /events/{id}/key` (admin): an event-scoped key for a shared scoring

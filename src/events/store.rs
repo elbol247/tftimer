@@ -764,11 +764,10 @@ pub fn score_fixture(
             (TieState::Decided { .. }, _) => true,
             _ => false,
         };
-        if flips {
-            if let Some(seq) = started_later_tie(conn, event)? {
+        if flips
+            && let Some(seq) = started_later_tie(conn, event)? {
                 return Err(semi_locked(seq));
             }
-        }
         flips
     } else {
         false
@@ -792,11 +791,10 @@ pub fn score_fixture(
         if rr && playoff_exists(tx, event)? {
             return Err(EventError::Conflict(RR_LOCKED.into()));
         }
-        if semi_flips {
-            if let Some(seq) = started_later_tie(tx, event)? {
+        if semi_flips
+            && let Some(seq) = started_later_tie(tx, event)? {
                 return Err(semi_locked(seq));
             }
-        }
         // Re-read inside the transaction: the view above may be stale.
         let existing: Option<i64> = tx
             .query_row(
@@ -850,22 +848,20 @@ pub fn delete_fixture_result(conn: &mut Connection, event: i64, fixture: i64) ->
         return Err(EventError::Conflict(RR_LOCKED.into()));
     }
     if let Some(session) = session {
-        if stage == "semi" {
-            if let Some(seq) = started_later_tie(conn, event)? {
+        if stage == "semi"
+            && let Some(seq) = started_later_tie(conn, event)? {
                 return Err(semi_locked(seq));
             }
-        }
         crate::handlers::write_and_rerate(conn, |tx| {
             // Repeat the checks under the write lock (see score_fixture).
             event_open(tx, event)?;
             if stage == "rr" && playoff_exists(tx, event)? {
                 return Err(EventError::Conflict(RR_LOCKED.into()));
             }
-            if stage == "semi" {
-                if let Some(seq) = started_later_tie(tx, event)? {
+            if stage == "semi"
+                && let Some(seq) = started_later_tie(tx, event)? {
                     return Err(semi_locked(seq));
                 }
-            }
             models::delete_session(tx, session, true)?;
             if stage == "third" || stage == "final" {
                 // Sides fixed when the tie started are resolved from the semis again.
@@ -1065,9 +1061,8 @@ pub fn replan(conn: &Connection, event: i64) -> Result<(), EventError> {
     )?;
     let late: Vec<i64> = {
         let mut stmt =
-            conn.prepare("SELECT id FROM event_teams WHERE competition_id = ?1 AND status = 'active' AND late = 1")?;
-        let v = stmt.query_map([event], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        v
+            conn.prepare("SELECT id FROM event_teams WHERE competition_id = ?1 AND status = 'active' AND late = 1")?;
+        stmt.query_map([event], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?
     };
     let hist_pairs: Vec<(i64, i64)> = history.iter().map(|h| (h.2, h.3)).collect();
     let pend_pairs: Vec<(i64, i64)> = pending.iter().map(|p| (p.2, p.3)).collect();
@@ -1137,9 +1132,8 @@ pub fn add_team(conn: &mut Connection, event: i64, names: &[String; 2]) -> Resul
     let others: Vec<i64> = {
         let mut stmt = tx.prepare(
             "SELECT id FROM event_teams WHERE competition_id = ?1 AND status = 'active' AND id <> ?2 ORDER BY number",
-        )?;
-        let v = stmt.query_map(params![event, team], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        v
+        )?;
+        stmt.query_map(params![event, team], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?
     };
     let max_seq: i64 =
         tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM event_fixtures WHERE competition_id = ?1", [event], |r| r.get(0))?;

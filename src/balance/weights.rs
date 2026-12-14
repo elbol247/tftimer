@@ -34,11 +34,10 @@ impl WeightsPatch {
     /// Every given value must be finite and within `0..=MAX_WEIGHT`.
     pub fn validate(&self) -> Result<(), String> {
         for (name, v) in self.fields() {
-            if let Some(v) = v {
-                if !valid(v) {
+            if let Some(v) = v
+                && !valid(v) {
                     return Err(format!("{name} must be a number from 0 to {MAX_WEIGHT}."));
                 }
-            }
         }
         Ok(())
     }

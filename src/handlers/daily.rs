@@ -9,8 +9,6 @@ pub async fn daily_summary(path: web::Query<DailySummaryQuery>) -> Result<HttpRe
             .map_err(|_| ApiError::BadRequest(format!("Invalid date '{d}': use YYYY-MM-DD.")))?,
     };
 
-    let conn = connect()?;
-
-    let summary = get_daily_summary(&conn, date).ctx("Failed to get daily summary")?;
+    let summary = blocking(move || get_daily_summary(&connect()?, date).ctx("Failed to get daily summary")).await?;
     Ok(HttpResponse::Ok().json(summary))
 }

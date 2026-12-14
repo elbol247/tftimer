@@ -24,34 +24,38 @@ pub async fn create_match(
     // Teams are optional - if not specified, the session defaults are used.
     validate_match_input(&body.team1, &body.team2, &body.score, body.winner)?;
 
-    let mut conn = connect()?;
+    let (id, body) = blocking(move || {
+        let mut conn = connect()?;
 
-    if !crate::db::session_exists(&conn, session_id).ctx("Failed to look up session")? {
-        return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
-    }
+        if !crate::db::session_exists(&conn, session_id).ctx("Failed to look up session")? {
+            return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
+        }
 
-    super::events::guard_event_session(&conn, session_id)?;
+        super::events::guard_event_session(&conn, session_id)?;
 
-    // A side left out comes from the current lineup; refuse if that would
-    // leave a team with nobody on it.
-    let lineup = crate::lineup::get_lineup(&conn, session_id).ctx("Failed to load lineup")?;
-    if crate::lineup::resolve_teams(&lineup, &body.team1, &body.team2).is_none() {
-        return Err(ApiError::BadRequest(
-            "A team would have no players. Send both teams, or fix the session's lineup.".into(),
-        ));
-    }
+        // A side left out comes from the current lineup; refuse if that would
+        // leave a team with nobody on it.
+        let lineup = crate::lineup::get_lineup(&conn, session_id).ctx("Failed to load lineup")?;
+        if crate::lineup::resolve_teams(&lineup, &body.team1, &body.team2).is_none() {
+            return Err(ApiError::BadRequest(
+                "A team would have no players. Send both teams, or fix the session's lineup.".into(),
+            ));
+        }
 
-    let (t1s, t2s) = match &body.score {
-        Some(s) => (s.team1, s.team2),
-        None => (None, None),
-    };
+        let (t1s, t2s) = match &body.score {
+            Some(s) => (s.team1, s.team2),
+            None => (None, None),
+        };
 
-    let id = write_and_rerate(&mut conn, |tx| {
-        let id = crate::models::insert_match(tx, session_id, &body.team1, &body.team2, t1s, t2s, body.winner)?;
-        crate::models::set_match_entry(tx, id, user.id, user.is_admin())?;
-        Ok::<_, rusqlite::Error>(id)
+        let id = write_and_rerate(&mut conn, |tx| {
+            let id = crate::models::insert_match(tx, session_id, &body.team1, &body.team2, t1s, t2s, body.winner)?;
+            crate::models::set_match_entry(tx, id, user.id, user.is_admin())?;
+            Ok::<_, rusqlite::Error>(id)
+        })
+        .ctx("Failed to create match")?;
+        Ok((id, body))
     })
-    .ctx("Failed to create match")?;
+    .await?;
     Ok(HttpResponse::Created().json(CreateMatchResponse {
         id,
         session_id,
@@ -182,14 +186,15 @@ pub async fn delete_match(
     path: web::Path<(i64, i64)>,
 ) -> Result<HttpResponse, ApiError> {
     let (session_id, match_id) = path.into_inner();
-    let mut conn = connect()?;
-
-    check_match_in_session(&conn, session_id, match_id)?;
-    super::events::guard_event_session(&conn, session_id)?;
-    require_can_modify(&conn, &user, match_id)?;
-
-    let deleted = write_and_rerate(&mut conn, |tx| crate::models::delete_match(tx, match_id))
-        .ctx("Failed to delete match")?;
+    let deleted = blocking(move || {
+        let mut conn = connect()?;
+        check_match_in_session(&conn, session_id, match_id)?;
+        super::events::guard_event_session(&conn, session_id)?;
+        require_can_modify(&conn, &user, match_id)?;
+        write_and_rerate(&mut conn, |tx| crate::models::delete_match(tx, match_id))
+            .ctx("Failed to delete match")
+    })
+    .await?;
     Ok(HttpResponse::Ok().json(serde_json::json!({
         "success": true,
         "deleted": deleted
@@ -224,38 +229,42 @@ pub async fn update_match(
 
     validate_match_input(&body.team1, &body.team2, &body.score, body.winner)?;
 
-    let mut conn = connect()?;
+    let view = blocking(move || {
+        let mut conn = connect()?;
 
-    check_match_in_session(&conn, session_id, match_id)?;
-    super::events::guard_event_session(&conn, session_id)?;
-    require_can_modify(&conn, &user, match_id)?;
+        check_match_in_session(&conn, session_id, match_id)?;
+        super::events::guard_event_session(&conn, session_id)?;
+        require_can_modify(&conn, &user, match_id)?;
 
-    let (t1s, t2s) = match &body.score {
-        Some(s) => (s.team1, s.team2),
-        None => (None, None),
-    };
+        let (t1s, t2s) = match &body.score {
+            Some(s) => (s.team1, s.team2),
+            None => (None, None),
+        };
 
-    // Scores/winner are always overwritten (omitted = NULL = draw/unknown);
-    // a team's roster is only replaced when that team is provided.
-    write_and_rerate(&mut conn, |tx| {
-        crate::models::update_match(tx, match_id, t1s, t2s, body.winner)?;
-        if !user.is_admin() {
-            crate::models::clear_match_review(tx, match_id)?;
-        }
-        crate::models::replace_match_teams(tx, match_id, &body.team1, &body.team2)
+        // Scores/winner are always overwritten (omitted = NULL = draw/unknown);
+        // a team's roster is only replaced when that team is provided.
+        write_and_rerate(&mut conn, |tx| {
+            crate::models::update_match(tx, match_id, t1s, t2s, body.winner)?;
+            if !user.is_admin() {
+                crate::models::clear_match_review(tx, match_id)?;
+            }
+            crate::models::replace_match_teams(tx, match_id, &body.team1, &body.team2)
+        })
+        .ctx("Failed to update match")?;
+
+        let matches = crate::models::get_matches_for_session(&conn, session_id)
+            .ctx("Match updated but could not be reloaded")?;
+        let m = matches.into_iter().find(|m| m.id == match_id).ok_or_else(|| {
+            ApiError::NotFound(format!("Match #{match_id} does not exist in session #{session_id}."))
+        })?;
+        let win_prob = crate::elo::session_win_probabilities(&conn, session_id)
+            .ctx("Match updated but could not be reloaded")?
+            .get(&match_id)
+            .copied();
+        Ok(match_view(&m, win_prob))
     })
-    .ctx("Failed to update match")?;
-
-    let matches = crate::models::get_matches_for_session(&conn, session_id)
-        .ctx("Match updated but could not be reloaded")?;
-    let m = matches.into_iter().find(|m| m.id == match_id).ok_or_else(|| {
-        ApiError::NotFound(format!("Match #{match_id} does not exist in session #{session_id}."))
-    })?;
-    let win_prob = crate::elo::session_win_probabilities(&conn, session_id)
-        .ctx("Match updated but could not be reloaded")?
-        .get(&match_id)
-        .copied();
-    Ok(HttpResponse::Ok().json(match_view(&m, win_prob)))
+    .await?;
+    Ok(HttpResponse::Ok().json(view))
 }
 
 

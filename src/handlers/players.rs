@@ -82,11 +82,14 @@ pub async fn set_player_position(
 )]
 pub async fn head_to_head(path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
     let id = path.into_inner();
-    let conn = connect()?;
-    if models::get_player(&conn, id).ctx("Failed to look up player")?.is_none() {
-        return Err(ApiError::NotFound(format!("Player #{id} not found.")));
-    }
-    let rows = models::head_to_head(&conn, id).ctx("Failed to load head-to-head")?;
+    let rows = blocking(move || {
+        let conn = connect()?;
+        if models::get_player(&conn, id).ctx("Failed to look up player")?.is_none() {
+            return Err(ApiError::NotFound(format!("Player #{id} not found.")));
+        }
+        models::head_to_head(&conn, id).ctx("Failed to load head-to-head")
+    })
+    .await?;
     Ok(HttpResponse::Ok().json(rows))
 }
 
@@ -233,27 +236,21 @@ pub struct PlayerMatchView {
 )]
 pub async fn get_player(path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
     let player_id = path.into_inner();
-    let conn = connect()?;
+    let detail = blocking(move || player_detail(player_id)).await?;
+    Ok(HttpResponse::Ok().json(detail))
+}
 
-    // Get player info
-    let player: Option<Player> = conn.query_row(
-        "SELECT id, name FROM players WHERE id = ?1",
-        [player_id],
-        |row| Ok(Player {
-            id: row.get(0).unwrap_or(0),
-            name: row.get(1).unwrap_or_default(),
-        }),
-    ).ok();
-    
-    let Some(player) = player else {
-        return Err(ApiError::NotFound(format!("Player #{player_id} not found.")));
-    };
-    
-    // Calculate player stats
+fn player_detail(player_id: i64) -> Result<PlayerDetailView, ApiError> {
+    let conn = connect()?;
+    let player = models::get_player(&conn, player_id)
+        .ctx("Failed to look up player")?
+        .ok_or_else(|| ApiError::NotFound(format!("Player #{player_id} not found.")))?;
+
     let stats = player_full_stats(&conn, None, Some(&player.name), None)
-        .ok()
-        .and_then(|s| s.first().cloned());
-    
+        .ctx("Failed to compute stats")?
+        .into_iter()
+        .next();
+
     let (total_sessions, total_play_time, total_matches, wins, losses, draws, win_pct) = if let Some(s) = &stats {
         (s.sessions, fmt_duration(Some(s.total_s)), s.matches, s.wins, s.losses, s.draws,
          if s.wins + s.losses > 0 {
@@ -264,10 +261,10 @@ pub async fn get_player(path: web::Path<i64>) -> Result<HttpResponse, ApiError> 
     } else {
         (0, "0s".to_string(), 0, 0, 0, 0, "-".to_string())
     };
-    
-    // Get current Elo rating
-    let current_elo = crate::elo::get_elo_ratings(&conn).unwrap_or_default()
-        .iter()
+
+    let current_elo = crate::elo::get_elo_ratings(&conn)
+        .ctx("Failed to read ratings")?
+        .into_iter()
         .find(|r| r.player.id == player_id)
         .map(|r| r.rating);
 
@@ -275,7 +272,7 @@ pub async fn get_player(path: web::Path<i64>) -> Result<HttpResponse, ApiError> 
         player_match_history(&conn, player_id).ctx("Failed to load match history")?;
 
     let position = models::player_positions(&conn).ctx("Failed to load position")?.get(&player.id).copied();
-    Ok(HttpResponse::Ok().json(PlayerDetailView {
+    Ok(PlayerDetailView {
         player,
         position,
         total_sessions,
@@ -287,7 +284,7 @@ pub async fn get_player(path: web::Path<i64>) -> Result<HttpResponse, ApiError> 
         win_pct,
         current_elo,
         matches: matches_with_ratings,
-    }))
+    })
 }
 
 /// (match_id, session_id, team1_score, team2_score, winner, team, started_at)

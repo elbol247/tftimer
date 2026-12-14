@@ -341,9 +341,16 @@ pub async fn gate(
     let protected = requires_key(req.method(), req.path());
     let (user, missing) = match parse_authorization(&req) {
         Presented::Key(key) => {
-            let looked_up = crate::handlers::connect()
-                .map_err(|e| e.to_string())
-                .and_then(|conn| resolve_key(&conn, key).map_err(|e| e.to_string()));
+            // Off the async worker: the lookup may wait on the SQLite lock.
+            let key = key.to_string();
+            let looked_up = actix_web::web::block(move || {
+                crate::handlers::connect()
+                    .map_err(|e| e.to_string())
+                    .and_then(|conn| resolve_key(&conn, &key).map_err(|e| e.to_string()))
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
             match looked_up {
                 Ok(user) => (user, false),
                 Err(_) if !protected => (None, false),

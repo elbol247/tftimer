@@ -45,6 +45,18 @@ pub(crate) fn connect() -> Result<Connection, ApiError> {
         .map_err(|e| ApiError::Unavailable(format!("Database unavailable: {e}")))
 }
 
+/// Run synchronous database work on actix's blocking thread pool, so a slow
+/// query, an Elo replay or a wait for the SQLite write lock doesn't stall
+/// every other request on the same async worker. `work` returns the response
+/// data (not the `HttpResponse`, which can't cross threads).
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    web::block(work)
+        .await
+        .map_err(|e| ApiError::Internal(format!("Request worker failed: {e}")))?
+}
+
 /// Validate a player name: non-empty, <= 50 chars after trimming.
 pub(crate) fn validate_player_name(name: &str) -> Result<(), ApiError> {
     let trimmed = name.trim();

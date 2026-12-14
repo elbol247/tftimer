@@ -15,15 +15,14 @@ use rusqlite::OptionalExtension;
 )]
 pub async fn get_session_ratings(path: web::Path<i64>) -> Result<HttpResponse, ApiError> {
     let session_id = path.into_inner();
-    let conn = connect()?;
-
-    // Verify session exists
-    if !crate::db::session_exists(&conn, session_id).unwrap_or(false) {
-        return Err(ApiError::NotFound(format!("Session #{session_id} not found.")));
-    }
-
-    let ratings = crate::elo::session_match_ratings(&conn, session_id)
-        .ctx("Failed to get match ratings")?;
+    let ratings = blocking(move || {
+        let conn = connect()?;
+        if !crate::db::session_exists(&conn, session_id).ctx("Failed to look up session")? {
+            return Err(ApiError::NotFound(format!("Session #{session_id} not found.")));
+        }
+        crate::elo::session_match_ratings(&conn, session_id).ctx("Failed to get match ratings")
+    })
+    .await?;
     Ok(HttpResponse::Ok().json(ratings))
 }
 
@@ -40,15 +39,18 @@ pub async fn get_session_ratings(path: web::Path<i64>) -> Result<HttpResponse, A
     )
 )]
 pub async fn elo_ratings_handler(query: web::Query<EloRatingsQuery>) -> Result<HttpResponse, ApiError> {
-    let conn = connect()?;
-    let scope = resolve_scope(&conn, query.competition)?;
-    let result = crate::elo::get_elo_stats(&conn).and_then(|mut stats| {
+    let competition = query.competition;
+    let stats = blocking(move || {
+        let conn = connect()?;
+        let scope = resolve_scope(&conn, competition)?;
+        let mut stats = crate::elo::get_elo_stats(&conn).ctx("Failed to read ratings")?;
         if let Some(sc) = &scope {
-            stats.ratings = crate::elo::competition_ratings(&conn, &sc.session_ids)?;
+            stats.ratings = crate::elo::competition_ratings(&conn, &sc.session_ids)
+                .ctx("Failed to compute competition ratings")?;
         }
         Ok(stats)
-    });
-    let stats = result.map_err(|e| ApiError::Internal(format!("Error: {e}")))?;
+    })
+    .await?;
     Ok(HttpResponse::Ok().json(stats))
 }
 
@@ -65,9 +67,12 @@ pub async fn elo_ratings_handler(query: web::Query<EloRatingsQuery>) -> Result<H
 )]
 pub async fn recalculate_ratings(user: AuthUser) -> Result<HttpResponse, ApiError> {
     user.require_admin()?;
-    let mut conn = connect()?;
-    crate::elo::recalculate_and_save_ratings(&mut conn).ctx("Failed to recalculate ratings")?;
-    let stats = crate::elo::get_elo_stats(&conn).ctx("Failed to read ratings")?;
+    let stats = blocking(|| {
+        let mut conn = connect()?;
+        crate::elo::recalculate_and_save_ratings(&mut conn).ctx("Failed to recalculate ratings")?;
+        crate::elo::get_elo_stats(&conn).ctx("Failed to read ratings")
+    })
+    .await?;
     Ok(HttpResponse::Ok().json(stats))
 }
 
@@ -86,19 +91,20 @@ pub async fn recalculate_ratings(user: AuthUser) -> Result<HttpResponse, ApiErro
 pub async fn elo_match_ratings_handler(
     path: web::Path<i64>,
 ) -> Result<HttpResponse, ApiError> {
-    let conn = connect()?;
     let match_id = path.into_inner();
-    
-    let session_id: i64 = conn
-        .query_row("SELECT session_id FROM matches WHERE id = ?1", [match_id], |r| r.get(0))
-        .optional()
-        .ctx("Failed to look up match")?
-        .ok_or_else(|| ApiError::NotFound(format!("Match {match_id} not found")))?;
-
-    let ratings = crate::elo::session_match_ratings(&conn, session_id)
-        .map_err(|e| ApiError::Internal(format!("Error: {e}")))?
-        .remove(&match_id)
-        .unwrap_or_default();
+    let ratings = blocking(move || {
+        let conn = connect()?;
+        let session_id: i64 = conn
+            .query_row("SELECT session_id FROM matches WHERE id = ?1", [match_id], |r| r.get(0))
+            .optional()
+            .ctx("Failed to look up match")?
+            .ok_or_else(|| ApiError::NotFound(format!("Match {match_id} not found")))?;
+        Ok(crate::elo::session_match_ratings(&conn, session_id)
+            .ctx("Failed to get match ratings")?
+            .remove(&match_id)
+            .unwrap_or_default())
+    })
+    .await?;
     Ok(HttpResponse::Ok().json(MatchRatingsResponse {
         match_id,
         ratings: ratings.into_iter().map(|r| models::MatchRating {
@@ -124,18 +130,21 @@ pub async fn elo_match_ratings_handler(
 pub async fn elo_predict_handler(
     web::Json(predict_req): web::Json<EloPredictRequest>,
 ) -> Result<HttpResponse, ApiError> {
-    let conn = connect()?;
-    let prediction = match predict_req.session_id {
-        None => crate::elo::predict_match(&conn, &predict_req.team1, &predict_req.team2),
-        Some(sid) => {
-            if !crate::db::session_exists(&conn, sid).unwrap_or(false) {
-                return Err(ApiError::NotFound(format!("Session #{sid} not found.")));
+    let prediction = blocking(move || {
+        let conn = connect()?;
+        match predict_req.session_id {
+            None => crate::elo::predict_match(&conn, &predict_req.team1, &predict_req.team2),
+            Some(sid) => {
+                if !crate::db::session_exists(&conn, sid).ctx("Failed to look up session")? {
+                    return Err(ApiError::NotFound(format!("Session #{sid} not found.")));
+                }
+                crate::elo::predict_for_session(&conn, sid, &predict_req.team1, &predict_req.team2)
             }
-            crate::elo::predict_for_session(&conn, sid, &predict_req.team1, &predict_req.team2)
         }
-    };
-    match prediction.ctx("Prediction failed")?
-    {
+        .ctx("Prediction failed")
+    })
+    .await?;
+    match prediction {
         crate::elo::Prediction::Probabilities(prob_t1, prob_t2) => Ok(HttpResponse::Ok().json(EloPrediction {
             team1_win_prob: prob_t1,
             team2_win_prob: prob_t2,

@@ -10,6 +10,12 @@ use super::*;
     )
 )]
 pub async fn player_stats(query: web::Query<StatsQuery>) -> Result<HttpResponse, ApiError> {
+    let query = query.into_inner();
+    let resp = blocking(move || player_stats_response(&query)).await?;
+    Ok(HttpResponse::Ok().json(resp))
+}
+
+fn player_stats_response(query: &StatsQuery) -> Result<PlayerStatsResponse, ApiError> {
     let range = resolve_range(query.range.as_deref().unwrap_or("")).map_err(ApiError::BadRequest)?;
     let conn = connect()?;
     let scope = resolve_scope(&conn, query.competition)?;
@@ -65,12 +71,12 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> Result<HttpResponse,
         .map(|(f, t)| format!("{f} .. {t}"))
         .unwrap_or_default();
 
-    Ok(HttpResponse::Ok().json(PlayerStatsResponse {
+    Ok(PlayerStatsResponse {
         range: label,
         count: rows.len(),
         players: rows,
         competition: scope.map(|sc| sc.competition),
-    }))
+    })
 }
 
 #[utoipa::path(
@@ -83,6 +89,12 @@ pub async fn player_stats(query: web::Query<StatsQuery>) -> Result<HttpResponse,
     )
 )]
 pub async fn global_stats(query: web::Query<StatsQuery>) -> Result<HttpResponse, ApiError> {
+    let query = query.into_inner();
+    let resp = blocking(move || global_stats_response(&query)).await?;
+    Ok(HttpResponse::Ok().json(resp))
+}
+
+fn global_stats_response(query: &StatsQuery) -> Result<GlobalStatsResponse, ApiError> {
     let range = resolve_range(query.range.as_deref().unwrap_or("")).map_err(ApiError::BadRequest)?;
     let conn = connect()?;
     let scope = resolve_scope(&conn, query.competition)?;
@@ -92,7 +104,7 @@ pub async fn global_stats(query: web::Query<StatsQuery>) -> Result<HttpResponse,
         .as_ref()
         .map(|(f, t)| format!("{f} .. {t}"))
         .unwrap_or_default();
-    Ok(HttpResponse::Ok().json(GlobalStatsResponse {
+    Ok(GlobalStatsResponse {
         competition: scope.map(|sc| sc.competition),
         range: label,
         sessions: g.sessions,
@@ -106,7 +118,7 @@ pub async fn global_stats(query: web::Query<StatsQuery>) -> Result<HttpResponse,
         avg_match_time: fmt_duration(Some(g.avg_match_s.round() as i64)),
         longest_session_s: g.longest_session_s,
         longest_session_time: fmt_duration(Some(g.longest_session_s)),
-    }))
+    })
 }
 
 /// Goals for divided by goals against; `None` when nothing was conceded
@@ -176,6 +188,12 @@ fn sort_team_stats(stats: &mut [TeamStat], by: Option<&str>) {
     )
 )]
 pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> Result<HttpResponse, ApiError> {
+    let query = query.into_inner();
+    let resp = blocking(move || team_stats_handler_response(&query)).await?;
+    Ok(HttpResponse::Ok().json(resp))
+}
+
+fn team_stats_handler_response(query: &StatsQuery) -> Result<TeamStatsResponse, ApiError> {
     let range = resolve_range(query.range.as_deref().unwrap_or("")).map_err(ApiError::BadRequest)?;
     let min_matches = query.min_matches.unwrap_or(0);
     let team_player = query.team_player.as_deref();
@@ -223,12 +241,12 @@ pub async fn team_stats_handler(query: web::Query<StatsQuery>) -> Result<HttpRes
         .map(|(f, t)| format!("{f} .. {t}"))
         .unwrap_or_default();
 
-    Ok(HttpResponse::Ok().json(TeamStatsResponse {
+    Ok(TeamStatsResponse {
         range: label,
         count: rows.len(),
         teams: rows,
         competition: scope.map(|sc| sc.competition),
-    }))
+    })
 }
 
 

@@ -1,3 +1,7 @@
+// Tests that go through `handlers::connect()` hold `db::test_env_db`'s lock
+// across awaits on purpose: it serializes them on the shared TFTIMER_DB.
+#![cfg_attr(test, allow(clippy::await_holding_lock))]
+
 mod api_error;
 mod auth;
 mod balance;
