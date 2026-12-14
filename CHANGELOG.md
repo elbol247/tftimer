@@ -7,6 +7,14 @@ All notable changes to tftimer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Self-hosting: without `TFTIMER_DB` the server now uses `data/tftimer.db`
+  (was `data/dev/tftimer.db`) and creates the directory if needed. The
+  Docker image sets its own path; nothing to do there.
+
+### Removed
+- `run-dev.sh` and `run-stable.sh`: run locally with `cargo run`.
+
 ## [1.3.1] - 2026-12-14
 
 ### Changed

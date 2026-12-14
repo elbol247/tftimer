@@ -25,54 +25,52 @@ src/competition_handlers.rs   HTTP handlers for /competitions and session taggin
 frontend/          Single-page UI: index.html (served at /), app.css and
                    js/*.js (served under /static/); core.js first, then one
                    file per feature adding methods to the shared `app`
-data/dev/          The development instance's DB
-run-dev.sh         Start the dev instance (port 8082)
+data/              Local (dev) database, gitignored
+.cargo/config.toml Local dev env for cargo run/test (no DB snapshots)
 Dockerfile, docker-compose.yml   Production deployment (home server)
 CHANGELOG.md       What changed in each release
 ```
 
-## Production and dev
-**Production** runs in Docker on a home server (`Dockerfile`,
-`docker-compose.yml`; data in the `tftimer-data` volume), built from a
-`release/{version}` tag. **Dev** runs from this checkout:
+## Running
+Running it locally is development; tagged releases run in production.
 
 ```bash
-./run-dev.sh             # Git Bash; serves your live frontend/ edits on :8082
+cargo run                # http://127.0.0.1:8082, DB data/tftimer.db
 ```
-Open <http://127.0.0.1:8082>. It uses its own database, `data/dev/tftimer.db`.
+The server reads the `frontend/` files from disk on **every request**, so
+frontend edits show up on reload without a restart.
 
-Because the server reads the `frontend/` files from disk on **every request**
-and opens the database on **every request**, an instance's "world" is entirely
-determined by the working directory plus the env vars it was launched with.
-
-(Until v1.0.0 a "stable" instance also ran locally via `run-stable.sh` on port
-8081 with `data/stable/`; that setup is retired.)
+**Production** runs in Docker on a home server (`Dockerfile`,
+`docker-compose.yml`; data in the `tftimer-data` volume), built from the
+newest `release/{version}` tag.
 
 ### Releasing
 1. Bump the version in `Cargo.toml`, cut the `[Unreleased]` section of
    `CHANGELOG.md` into the new version, commit `v{version} - <summary>`.
 2. `git tag release/{version}` and `git push origin master release/{version}`.
-3. On the server: `git fetch --tags && git checkout release/{version} &&
-   docker compose up -d --build` (add `--profile tunnel` when using the
-   Cloudflare Tunnel). The container backs up the DB and runs migrations on
-   start.
+3. The server picks up the new tag by itself (`deploy/auto-update.sh`, run by
+   a systemd timer): it builds the image, restarts the container and rolls
+   back if it does not become healthy. The container backs up the DB and
+   runs migrations on start.
 
 ## Configuration (environment variables)
 | Variable | Default | Purpose |
 |---|---|---|
 | `TFTIMER_HOST` | `127.0.0.1` | Bind host |
 | `TFTIMER_PORT` | `8082` | Bind port (the Docker image uses 8080) |
-| `TFTIMER_DB` | `data/dev/tftimer.db` | SQLite DB path (Docker: `/data/tftimer.db`) |
+| `TFTIMER_DB` | `data/tftimer.db` | SQLite DB path (Docker: `/data/tftimer.db`) |
 | `TFTIMER_FRONTEND_DIR` | `frontend` | Frontend directory (Docker: `/app/frontend`) |
+| `TFTIMER_DISABLE_BACKUP` | unset | Set to skip the startup DB snapshot (`cargo run` sets it) |
 
 ## Database
 - SQLite file, **gitignored** (`*.db`). Production data lives in the server's
-  Docker volume; dev uses `data/dev/tftimer.db` (the default when
+  Docker volume; locally it is `data/tftimer.db` (the default when
   `TFTIMER_DB` is unset).
 - The schema self-migrates at startup (`db::migrate` in `src/db.rs`):
   `init_schema` plus guarded migrations, after a timestamped snapshot
   `<db>.bak.<timestamp>` (auto-backup; never pruned automatically).
-  `TFTIMER_DISABLE_BACKUP=1` turns the snapshot off (dev does).
+  `TFTIMER_DISABLE_BACKUP=1` turns the snapshot off (`cargo run` does, via
+  `.cargo/config.toml`).
 
 ## API
 JSON API under `/sessions`, `/players`, `/stats`, `/elo/*`, `/competitions`, etc.
@@ -115,4 +113,4 @@ cargo build               # debug binary at target/debug/tftimer
 cargo test
 ```
 > Tests seed throwaway databases in the OS temp dir via `db::open_temp`; they
-> never touch `data/dev`, `data/stable` or a root `tftimer.db`.
+> never touch `data/`.

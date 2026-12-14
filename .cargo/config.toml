@@ -1,0 +1,5 @@
+# Local development defaults, applied to `cargo run` and `cargo test` only.
+# The Docker image runs the binary directly and does not see these.
+[env]
+# No startup snapshot of the dev DB on every `cargo run`; production keeps them.
+TFTIMER_DISABLE_BACKUP = "1"

@@ -42,10 +42,10 @@ fn backup_before_open(path: &str) {
 
 /// Resolve the SQLite database path.
 ///
-/// Honors `TFTIMER_DB` so a stable deployment and a dev instance can each use
-/// their own database file instead of the shared `tftimer.db` in the cwd.
+/// `TFTIMER_DB` if set (the Docker image uses `/data/tftimer.db`), else
+/// `data/tftimer.db` relative to the working directory (local dev).
 pub fn db_path() -> String {
-    std::env::var("TFTIMER_DB").unwrap_or_else(|_| "data/dev/tftimer.db".to_string())
+    std::env::var("TFTIMER_DB").unwrap_or_else(|_| "data/tftimer.db".to_string())
 }
 
 /// One-time startup setup: backup, schema, migrations and the first-time
@@ -54,6 +54,11 @@ pub fn db_path() -> String {
 /// them to ON): the legacy migrations rebuild tables via
 /// DROP TABLE, which with foreign keys enabled would cascade-delete rows.
 pub fn migrate(path: &str) -> Result<()> {
+    if let Some(dir) = Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()) {
+        if let Err(e) = fs::create_dir_all(dir) {
+            eprintln!("tftimer: WARNING could not create {} ({})", dir.display(), e);
+        }
+    }
     backup_before_open(path);
     let conn = open_for_migration(path)?;
     // Backfill lineups only when the table is first created.
