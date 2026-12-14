@@ -18,7 +18,7 @@ src/main.rs        App wiring, routes, config env vars, DB tests
 src/handlers/      HTTP handlers (split by area) + DB connection (connect())
 src/api_error.rs   ApiError type: error bodies are always {"error": ...}
 src/db.rs          SQLite open + schema init/migrations + auto-backup
-src/models.rs      Data models + DB query helpers
+src/models/        Data models + DB query helpers (players, sessions, matches, stats)
 src/elo.rs         Elo rating computation (global + on-demand competition replay)
 src/competitions.rs           Seasons & tournaments: model, membership, Scope
 src/competition_handlers.rs   HTTP handlers for /competitions and session tagging
