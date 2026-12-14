@@ -4,12 +4,22 @@ Object.assign(app, {
     // ------------------------------------------------------------------
     // Events (one-evening tournaments with fixed teams)
     // ------------------------------------------------------------------
-    ev: { view: null, id: null, drafts: {}, rows: {}, timers: {}, queue: Promise.resolve(), panel: null, pd: {}, armed: null, flash: {}, key: null, manual: null },
+    // saves: debounced score saves not sent yet (key -> function), see evSchedule.
+    // retry: the last failed write per row (key -> {label, fn}), see evRun.
+    // busy / writes: writes queued or running / ever started, see evRefresh.
+    ev: { view: null, id: null, drafts: {}, rows: {}, timers: {}, saves: {}, retry: {}, busy: 0, writes: 0, queue: Promise.resolve(), panel: null, pd: {}, armed: null, flash: {}, key: null, manual: null },
     evForm: null,
     EV_MAX_TEAMS: 12,
+    EV_REFRESH_MS: 25000,
 
     evFresh(view) {
-        return { view, id: view ? view.id : null, drafts: {}, rows: {}, timers: {}, queue: Promise.resolve(), panel: null, pd: {}, armed: null, flash: {}, key: null, manual: null };
+        return { view, id: view ? view.id : null, drafts: {}, rows: {}, timers: {}, saves: {}, retry: {}, busy: 0, writes: 0, queue: Promise.resolve(), panel: null, pd: {}, armed: null, flash: {}, key: null, manual: null };
+    },
+
+    // Replace the event state; scores typed into the old one are sent first.
+    evReplace(view) {
+        this.evFlush();
+        this.ev = this.evFresh(view);
     },
 
     // Admin keys write everything; an event key only this event's fixtures.
@@ -24,11 +34,13 @@ Object.assign(app, {
 
     async loadEventsView() {
         this.clearMessage('events-error');
-        this.ev = this.evFresh(null);
+        this.evReplace(null);
         this.evShowPane('list');
         const box = document.getElementById('events-list');
+        const current = this.startRequest('events');
         try {
             const list = await api('/events');
+            if (!current()) return;
             const sorted = list.slice().sort((a, b) => (a.closed_at ? 1 : 0) - (b.closed_at ? 1 : 0));
             box.innerHTML = sorted.length ? sorted.map(e => `
                     <div class="ev-list-item">
@@ -40,6 +52,7 @@ Object.assign(app, {
                             <div class="ev-bar"><i style="width: ${e.total ? Math.round(e.played / e.total * 100) : 0}%"></i></div></div>
                     </div>`).join('') : '<p class="teams-muted">No events yet.</p>';
         } catch (err) {
+            if (!current()) return;
             box.innerHTML = '';
             this.showError('events-error', 'Failed to load events: ' + err.message);
         }
@@ -47,12 +60,16 @@ Object.assign(app, {
 
     async evOpen(id) {
         this.clearMessage('events-error');
+        const current = this.startRequest('events');
+        let view;
         try {
-            this.ev = this.evFresh(await api(`/events/${id}`));
+            view = await api(`/events/${id}`);
         } catch (err) {
-            this.showError('events-error', 'Failed to load the event: ' + err.message);
+            if (current()) this.showError('events-error', 'Failed to load the event: ' + err.message);
             return;
         }
+        if (!current()) return;
+        this.evReplace(view);
         this.evShowPane('detail');
         this.evRender();
     },
@@ -124,7 +141,8 @@ Object.assign(app, {
             const view = f.editId
                 ? await api(`/events/${f.editId}/teams`, jsonOpts('PUT', { teams }))
                 : await api('/events', jsonOpts('POST', { name, teams }));
-            this.ev = this.evFresh(view);
+            this.startRequest('events');  // a list or event load still in flight must not replace this
+            this.evReplace(view);
             this.evShowPane('detail');
             this.evRender();
         } catch (err) {
@@ -175,6 +193,7 @@ Object.assign(app, {
         const po = v.fixtures.filter(f => f.stage !== 'rr' && f.status !== 'dropped').sort((a, b) => a.seq - b.seq);
         const rrDone = live.length > 0 && open.length === 0;
 
+        const retryBtn = key => ev.retry[key] ? `<button type="button" class="secondary no-print" onclick="app.evRetry('${key}')">Retry</button>` : '';
         const armBtn = (key, label, armed, onclick) => `<button type="button" class="${ev.armed === key ? 'danger' : 'secondary'}" onclick="${onclick}">${ev.armed === key ? armed : label}</button>`;
         const teamsHtml = v.teams.map(t => {
             const trow = ev.rows['t' + t.id];
@@ -223,7 +242,7 @@ Object.assign(app, {
                 }
                 if (row && row.kind === 'wait') meta += `<span>${esc(row.text)}</span>`;
                 else {
-                    if (row && row.kind === 'bad') meta += `<span class="ev-bad">${esc(row.text)}</span>`;
+                    if (row && row.kind === 'bad') meta += `<span class="ev-bad">${esc(row.text)}</span>${retryBtn(f.id)}`;
                     if (f.result) {
                         meta += '<span class="ev-ok no-print">Saved ✓</span>';
                         if (rrOpen) meta += `<button type="button" class="${arm ? 'danger' : 'secondary'}" onclick="app.evDelete(${f.id})">${arm ? 'Really delete?' : 'Delete'}</button>`;
@@ -264,7 +283,7 @@ Object.assign(app, {
             if (!known) meta += '<span class="no-print">Waiting for the semi-finals</span>';
             if (row && row.kind === 'wait') meta += `<span>${esc(row.text)}</span>`;
             else {
-                if (row && row.kind === 'bad') meta += `<span class="ev-bad">${esc(row.text)}</span>`;
+                if (row && row.kind === 'bad') meta += `<span class="ev-bad">${esc(row.text)}</span>${retryBtn(f.id)}`;
                 if (decided) meta += '<span class="ev-ok no-print">Decided ✓</span>';
                 if (f.session_id && canScore) meta += `<button type="button" class="${arm ? 'danger' : 'secondary'}" onclick="app.evDelete(${f.id})">${arm ? 'Really delete?' : 'Delete'}</button>`;
                 else if (!f.session_id && known && canScore) meta += `<button type="button" class="secondary" onclick="app.evStart(${f.id})">Start</button>`;
@@ -541,22 +560,10 @@ Object.assign(app, {
     },
     evCopyResults() { this.evCopy('results', this.evResultsText(this.ev.view)); },
 
-    // Clipboard API first, then a hidden textarea; if both fail the text is shown selected.
+    // If copying fails the results text is shown selected.
     async evCopy(name, text) {
         const ev = this.ev;
-        let ok = false;
-        try { await navigator.clipboard.writeText(text); ok = true; } catch (_) {
-            try {
-                const ta = document.createElement('textarea');
-                ta.value = text;
-                ta.setAttribute('readonly', '');
-                ta.style.cssText = 'position: fixed; opacity: 0;';
-                document.body.appendChild(ta);
-                ta.select();
-                ok = document.execCommand('copy');
-                ta.remove();
-            } catch (_2) { ok = false; }
-        }
+        const ok = await copyText(text);
         if (this.ev !== ev) return;
         if (ok) ev.flash[name] = 'Copied';
         else { ev.flash[name] = 'Copy did not work'; if (name === 'results') ev.manual = text; }
@@ -565,10 +572,15 @@ Object.assign(app, {
     },
 
     // Writes run one after another so a slow reply never overwrites a newer one.
-    evRun(fid, label, fn) {
-        const ev = this.ev;
+    // A failed write is kept in ev.retry for the row's Retry button; api()
+    // times out a hung request, and the final catch keeps the queue alive even
+    // if a redraw throws.
+    evRun(fid, label, fn, ev = this.ev) {
         ev.rows[fid] = { kind: 'wait', text: label };
-        this.evRender();
+        delete ev.retry[fid];
+        ev.busy++;
+        ev.writes++;
+        if (this.ev === ev) this.evRender();
         ev.queue = ev.queue.then(async () => {
             try {
                 const view = await fn();
@@ -578,9 +590,75 @@ Object.assign(app, {
             } catch (err) {
                 if (this.ev !== ev) return;
                 ev.rows[fid] = { kind: 'bad', text: err.message };
+                ev.retry[fid] = { label, fn };
+            } finally {
+                ev.busy--;
             }
             this.evRender();
+        }).catch(err => {
+            console.error('Failed to update the event page:', err);
+            if (this.ev === ev) this.showError('events-error', `Failed to update the event page: ${err.message}. Open the event again to see the current state.`);
         });
+    },
+
+    evRetry(fid) {
+        const r = this.ev.retry[fid];
+        if (r) this.evRun(fid, r.label, r.fn);
+    },
+
+    // Debounced score saves: each runs ~900 ms after the last keystroke, or at
+    // once from evFlush (page hidden or closed, leaving the event).
+    evSchedule(ev, key, save) {
+        clearTimeout(ev.timers[key]);
+        ev.saves[key] = save;
+        ev.timers[key] = setTimeout(() => this.evFlushKey(ev, key), 900);
+    },
+    evUnschedule(ev, key) {
+        clearTimeout(ev.timers[key]);
+        delete ev.timers[key];
+        delete ev.saves[key];
+    },
+    evFlushKey(ev, key) {
+        const save = ev.saves[key];
+        this.evUnschedule(ev, key);
+        if (save) save();
+    },
+    evFlush() {
+        const ev = this.ev;
+        if (ev && ev.saves) Object.keys(ev.saves).forEach(k => this.evFlushKey(ev, k));
+    },
+
+    // Pick up what other devices entered: every EV_REFRESH_MS while an event
+    // is on screen, and when the page becomes visible again. Skipped (and a
+    // late answer dropped) while anything here is being typed, waiting to be
+    // saved or saving, so it never overwrites local input.
+    evBusyHere(ev) {
+        const act = document.activeElement;
+        let typing = !!act && document.getElementById('events-detail').contains(act) && act.matches('input, select, textarea');
+        if (typing && act.classList.contains('ev-sq')) {
+            // A score box only counts while it holds an unsaved draft.
+            const m = /^ev-[ab]-(\d+)(?:-g(\d+))?$/.exec(act.id);
+            typing = !m || (m[2] ? `${m[1]}g${m[2]}` : m[1]) in ev.drafts;
+        }
+        return typing || ev.busy > 0 || Object.keys(ev.saves).length > 0 || !!ev.panel || !!ev.manual;
+    },
+    async evRefresh() {
+        const ev = this.ev;
+        if (!ev.view || document.hidden || this.currentView !== 'events'
+            || document.getElementById('events-detail-view').classList.contains('hidden')
+            || this.evBusyHere(ev)) return;
+        const writes = ev.writes;
+        const current = this.startRequest('ev-refresh');
+        let view;
+        try {
+            view = await api(`/events/${ev.id}`);
+        } catch (err) {
+            console.error('Failed to refresh the event:', err);  // the next tick tries again
+            return;
+        }
+        if (!current() || this.ev !== ev || ev.writes !== writes || this.evBusyHere(ev)) return;
+        ev.view = view;
+        this.evRender();
     },
 
     evStart(fid) {
@@ -598,22 +676,21 @@ Object.assign(app, {
         const ev = this.ev;
         const a = document.getElementById(`ev-a-${fid}`), b = document.getElementById(`ev-b-${fid}`);
         ev.drafts[fid] = { a: a.value, b: b.value };
-        clearTimeout(ev.timers[fid]);
-        delete ev.timers[fid];
+        this.evUnschedule(ev, fid);
         const x = this.evScoreValue(a), y = this.evScoreValue(b);
         if (x === null || y === null) return;
-        ev.timers[fid] = setTimeout(() => {
-            delete ev.timers[fid];
+        this.evSchedule(ev, fid, () => {
             const f = ev.view.fixtures.find(q => q.id === fid);
-            if (f && f.result && f.result[0] === x && f.result[1] === y) { delete ev.drafts[fid]; delete ev.rows[fid]; this.evRender(); return; }
+            if (f && f.result && f.result[0] === x && f.result[1] === y) { delete ev.drafts[fid]; delete ev.rows[fid]; if (this.ev === ev) this.evRender(); return; }
             this.evRun(fid, 'Saving…', async () => {
-                const view = await api(`/events/${ev.id}/fixtures/${fid}/score`, jsonOpts('PUT', { a: x, b: y }));
+                // keepalive: a save flushed as the page closes still reaches the server.
+                const view = await api(`/events/${ev.id}/fixtures/${fid}/score`, Object.assign(jsonOpts('PUT', { a: x, b: y }), { keepalive: true }));
                 const d = ev.drafts[fid];
                 // Keep the draft if more was typed while this save was in flight.
                 if (d && Number(d.a) === x && Number(d.b) === y && d.a !== '' && d.b !== '') delete ev.drafts[fid];
                 return view;
-            });
-        }, 900);
+            }, ev);
+        });
     },
 
     // Debounced save of one play-off game (same rules as evEdit, plus the game number).
@@ -622,22 +699,20 @@ Object.assign(app, {
         const key = `${fid}g${k}`;
         const a = document.getElementById(`ev-a-${fid}-g${k}`), b = document.getElementById(`ev-b-${fid}-g${k}`);
         ev.drafts[key] = { a: a.value, b: b.value };
-        clearTimeout(ev.timers[key]);
-        delete ev.timers[key];
+        this.evUnschedule(ev, key);
         const x = this.evScoreValue(a), y = this.evScoreValue(b);
         if (x === null || y === null) return;
-        ev.timers[key] = setTimeout(() => {
-            delete ev.timers[key];
+        this.evSchedule(ev, key, () => {
             const f = ev.view.fixtures.find(q => q.id === fid);
             const g = f && f.games[k - 1];
-            if (g && g.a === x && g.b === y) { delete ev.drafts[key]; delete ev.rows[fid]; this.evRender(); return; }
+            if (g && g.a === x && g.b === y) { delete ev.drafts[key]; delete ev.rows[fid]; if (this.ev === ev) this.evRender(); return; }
             this.evRun(fid, 'Saving…', async () => {
-                const view = await api(`/events/${ev.id}/fixtures/${fid}/score`, jsonOpts('PUT', { game: k, a: x, b: y }));
+                const view = await api(`/events/${ev.id}/fixtures/${fid}/score`, Object.assign(jsonOpts('PUT', { game: k, a: x, b: y }), { keepalive: true }));
                 const d = ev.drafts[key];
                 if (d && Number(d.a) === x && Number(d.b) === y && d.a !== '' && d.b !== '') delete ev.drafts[key];
                 return view;
-            });
-        }, 900);
+            }, ev);
+        });
     },
 
     // Two clicks: the first arms the button, the second deletes.
@@ -654,10 +729,9 @@ Object.assign(app, {
             return;
         }
         delete ev.drafts[fid];
-        clearTimeout(ev.timers[fid]);
-        delete ev.timers[fid];
-        for (const k of Object.keys(ev.drafts).concat(Object.keys(ev.timers))) {
-            if (k.startsWith(`${fid}g`)) { delete ev.drafts[k]; clearTimeout(ev.timers[k]); delete ev.timers[k]; }
+        this.evUnschedule(ev, fid);
+        for (const k of Object.keys(ev.drafts).concat(Object.keys(ev.saves))) {
+            if (k.startsWith(`${fid}g`)) { delete ev.drafts[k]; this.evUnschedule(ev, k); }
         }
         this.evRun(fid, 'Deleting…', () => api(`/events/${ev.id}/fixtures/${fid}`, { method: 'DELETE' }));
     },
@@ -669,3 +743,13 @@ window.addEventListener('beforeprint', () => {
     if (d && !d.classList.contains('hidden') && !document.getElementById('events').classList.contains('hidden')) document.body.classList.add('ev-printing');
 });
 window.addEventListener('afterprint', () => document.body.classList.remove('ev-printing'));
+
+// Typed scores are sent at once when the page is hidden or closed; an open
+// event is refreshed now and then, and as soon as the page is visible again.
+const evRefreshQuietly = () => app.evRefresh().catch(err => console.error('Failed to refresh the event:', err));
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) app.evFlush();
+    else evRefreshQuietly();
+});
+window.addEventListener('pagehide', () => app.evFlush());
+setInterval(evRefreshQuietly, app.EV_REFRESH_MS);

@@ -30,6 +30,13 @@ All notable changes to tftimer are recorded here. The format follows
   a release marked failed: the run logs what is in the way and retries.
   A release tag moved on GitHub no longer breaks every later run.
 
+### Added
+- Event page: results entered on another phone or laptop show up on their
+  own (every 25 seconds, and as soon as you switch back to the tab), without
+  ever overwriting a score you are typing.
+- Event page: a score that failed to save shows a Retry button.
+- Editing a match now has a Cancel button.
+
 ### Fixed
 - Team leaderboard: the date range filter (This Month, Last 30 Days, …) now
   applies. It was shown above the table but all-time data was listed.
@@ -48,6 +55,20 @@ All notable changes to tftimer are recorded here. The format follows
   the Seasons & Tournaments API while the event is open; close or reopen the
   event instead.
 - Two API keys with the same name could be created by simultaneous requests.
+- Event page: a score typed just before switching apps, locking the phone
+  or leaving the page is now saved instead of being lost.
+- A request that gets no answer (bad Wi-Fi) now fails after 15 seconds with
+  a clear message instead of leaving "Saving…" up forever.
+- If the server can't be reached when the page loads, you are no longer
+  shown as signed out: the page says so and offers Retry.
+- Double-clicking Create on an API key, season or tournament no longer
+  creates two.
+- Adding a match no longer clears a score typed in while it was saving.
+- The session and player windows now keep keyboard focus inside them, dim
+  the page behind and close with Esc reliably.
+- Copy buttons in Admin and Teams now also work where the browser blocks
+  the clipboard API.
+- A saved Teams draft from an older version no longer breaks the Teams page.
 - Server errors (500/503) no longer show internal database messages to the
   client; the details are written to the server log instead.
 - Daily summary: a pair entered in a different order on different matches

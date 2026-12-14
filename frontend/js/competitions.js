@@ -7,7 +7,7 @@ Object.assign(app, {
 
     competitionBanner(data) {
         if (!data.competition) return '';
-        return `<p style="color: #666; margin-bottom: 5px;">Showing: <strong>${this.esc(this.competitionLabel(data.competition))}</strong> — Elo here starts at 1200 for this competition only.</p>`;
+        return `<p style="color: #666; margin-bottom: 5px;">Showing: <strong>${esc(this.competitionLabel(data.competition))}</strong> — Elo here starts at 1200 for this competition only.</p>`;
     },
 
     async loadCompetitions() {
@@ -26,7 +26,7 @@ Object.assign(app, {
         const tournaments = this.competitions.filter(c => c.kind === 'tournament');
         const options = '<option value="">All Time</option>' +
             [...seasons, ...tournaments]
-                .map(c => `<option value="${c.id}">${this.esc(this.competitionLabel(c))}</option>`)
+                .map(c => `<option value="${c.id}">${esc(this.competitionLabel(c))}</option>`)
                 .join('');
         // Default to the current season (All Time if there is none). A
         // picker keeps following the current season until the user picks
@@ -46,7 +46,7 @@ Object.assign(app, {
         const keep = create.value;
         create.innerHTML = '<option value="">None</option>' + tournaments
             .filter(t => !t.ended_at)
-            .map(t => `<option value="${t.id}">${this.esc(t.name)}</option>`)
+            .map(t => `<option value="${t.id}">${esc(t.name)}</option>`)
             .join('');
         if (keep && [...create.options].some(o => o.value === keep)) create.value = keep;
     },
@@ -56,7 +56,7 @@ Object.assign(app, {
         const tournaments = this.competitions.filter(c => c.kind === 'tournament');
         const ordered = [...tournaments.filter(t => !t.ended_at), ...tournaments.filter(t => t.ended_at)];
         return `<option value="" ${selectedId ? '' : 'selected'}>None</option>` + ordered
-            .map(t => `<option value="${t.id}" ${t.id === selectedId ? 'selected' : ''}>${this.esc(t.name)}${t.ended_at ? ' (finished)' : ''}</option>`)
+            .map(t => `<option value="${t.id}" ${t.id === selectedId ? 'selected' : ''}>${esc(t.name)}${t.ended_at ? ' (finished)' : ''}</option>`)
             .join('');
     },
 
@@ -82,7 +82,7 @@ Object.assign(app, {
                 : '';
             return `<tr>
                     <td>${c.kind === 'season' ? 'Season' : 'Tournament'}</td>
-                    <td style="font-weight: 500;">${this.esc(c.name)}</td>
+                    <td style="font-weight: 500;">${esc(c.name)}</td>
                     <td>${esc(c.starts_at.slice(0, 10))}</td>
                     <td>${status}</td>
                     <td class="admin-only" style="white-space: nowrap;">
@@ -100,6 +100,8 @@ Object.assign(app, {
 
     async createCompetition(e, kind) {
         e.preventDefault();
+        const submitBtn = e.target.querySelector('button[type="submit"]');
+        if (submitBtn && submitBtn.disabled) return;
         document.getElementById('competitions-error').classList.add('hidden');
         const name = document.getElementById(`new-${kind}-name`).value.trim();
         const start = document.getElementById(`new-${kind}-start`).value;
@@ -109,6 +111,7 @@ Object.assign(app, {
         }
         const payload = { kind, name };
         if (start) payload.starts_at = start;
+        if (submitBtn) submitBtn.disabled = true;
         try {
             await api('/competitions', jsonOpts('POST', payload));
             document.getElementById(`new-${kind}-name`).value = '';
@@ -116,6 +119,8 @@ Object.assign(app, {
             await this.loadCompetitionsView();
         } catch (err) {
             this.showError('competitions-error', err.message);
+        } finally {
+            if (submitBtn) submitBtn.disabled = false;
         }
     },
 

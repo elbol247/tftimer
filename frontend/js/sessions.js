@@ -86,17 +86,14 @@ Object.assign(app, {
             const players = await api('/players');
             this.players = players || [];
 
-            const container = document.getElementById('existing-players-container');
-            if (this.players.length === 0) {
-                container.innerHTML = '<p style="color: #666; margin: 0;">No players yet. Create a session to add players!</p>';
-                return;
-            }
-
-            container.innerHTML = this.renderPlayers(players);
+            // The filters follow the list, also when it became empty.
             this.populateSessionsPlayerFilter(this.players);
+            this.populateTeamPlayerFilter(this.players);
 
-            // Populate team player filter dropdown
-            this.populateTeamPlayerFilter(players);
+            const container = document.getElementById('existing-players-container');
+            container.innerHTML = this.players.length === 0
+                ? '<p style="color: #666; margin: 0;">No players yet. Create a session to add players!</p>'
+                : this.renderPlayers(this.players);
         } catch (err) {
             console.error('Failed to load players:', err);
             const container = document.getElementById('existing-players-container');
@@ -163,13 +160,8 @@ Object.assign(app, {
             .split(',').map(s => s.trim()).filter(s => s.length > 0);
 
         if (uniquePlayers.length === 0) {
-            // Also clear the team player filter dropdown
-            this.populateTeamPlayerFilter([]);
             return '<p style="color: #666; margin: 0;">No players yet. Create a session to add players!</p>';
         }
-
-        // Populate the team player filter dropdown
-        this.populateTeamPlayerFilter(uniquePlayers.map(name => ({ name }))); // Convert to player-like format
 
         return `<div class="player-list" style="flex-direction: column; gap: 8px;">
                 ${uniquePlayers.map(player => {
@@ -233,7 +225,7 @@ Object.assign(app, {
                     <span>📅 ${started}</span>
                     <span>⏱️ ${duration}</span>
                     <span>${session.match_count} ${session.match_count === 1 ? 'match' : 'matches'}</span>
-                    ${session.tournament_name ? `<span>🏆 ${this.esc(session.tournament_name)}</span>` : ''}
+                    ${session.tournament_name ? `<span>🏆 ${esc(session.tournament_name)}</span>` : ''}
                 </div>
                 <div class="player-list">
                     <span class="player-chip" style="background: #e3f2fd;">Team 1: ${team1Str}</span>
@@ -247,7 +239,7 @@ Object.assign(app, {
     // caller's own (visible) element.
     async showSessionDetail(id, errorId) {
         const token = ++this._detailToken;
-        const modalOpen = !document.getElementById('session-modal').classList.contains('hidden');
+        const modalOpen = this.isModalOpen('session-modal');
         const failTo = errorId || (modalOpen ? 'match-error' : 'sessions-error');
         // Fetch full session details with matches from the server
         let session;
@@ -542,10 +534,10 @@ Object.assign(app, {
             // Show success
             this.showSuccess('match-success', editingMatchId ? 'Match updated successfully!' : 'Match added successfully!');
 
-            // Clear form
-            document.getElementById('match-score-team1').value = '';
-            document.getElementById('match-score-team2').value = '';
-            document.getElementById('match-winner').value = '';
+            // Clear the form, unless something new was typed while saving.
+            const fields = [['match-score-team1', scoreTeam1], ['match-score-team2', scoreTeam2], ['match-winner', winnerInput]]
+                .map(([id, sent]) => [document.getElementById(id), sent]);
+            if (fields.every(([el, sent]) => el.value === sent)) fields.forEach(([el]) => { el.value = ''; });
 
             // Sessions and all stats changed with the match.
             await this.refreshAll();
@@ -652,6 +644,8 @@ Object.assign(app, {
         // Change the form title to indicate we're editing
         const submitBtn = modal.querySelector('#match-form-container form button[type="submit"]');
         submitBtn.textContent = 'Update Match';
+
+        document.getElementById('match-edit-cancel').classList.remove('hidden');
 
         // Store the match ID for submission
         modal.dataset.editingMatchId = matchId;
@@ -788,7 +782,7 @@ Object.assign(app, {
     },
 
     teamNames(players) {
-        return players.map(p => this.esc(p.name)).join(', ');
+        return players.map(p => esc(p.name)).join(', ');
     },
 
     renderLineupBlock(session) {
@@ -902,6 +896,14 @@ Object.assign(app, {
             submitBtn.textContent = 'Add Match';
             submitBtn.disabled = false;
         }
+        document.getElementById('match-edit-cancel').classList.add('hidden');
+    },
+
+    // Leave edit mode without saving: empty the fields edit mode filled in.
+    cancelMatchEdit() {
+        ['match-score-team1', 'match-score-team2', 'match-winner'].forEach(id => { document.getElementById(id).value = ''; });
+        this.clearMessage('match-error');
+        this.showMatchFormAddMode();
     },
 
     // Two-column team editor: click a chip to move it to the other team.
@@ -921,7 +923,7 @@ Object.assign(app, {
                 <div class="team-picker-col ${cls}">
                     <div style="font-size: 12px; color: #666; margin-bottom: 6px;">${label}</div>
                     ${state[team].map((name, i) =>
-                    `<button type="button" class="player-chip" title="Move to the other team" data-picker-move="${containerId}" data-team="${team}" data-index="${i}">${this.esc(name)}</button>`
+                    `<button type="button" class="player-chip" title="Move to the other team" data-picker-move="${containerId}" data-team="${team}" data-index="${i}">${esc(name)}</button>`
                 ).join('') || '<span style="font-size: 12px; color: #c62828;">needs at least one player</span>'}
                 </div>`;
         const el = document.getElementById(containerId);

@@ -99,15 +99,38 @@ Object.assign(app, {
         try {
             const d = JSON.parse(localStorage.getItem(this.TEAMS_DRAFT) || 'null');
             if (d && typeof d === 'object') {
-                if (d.picked && typeof d.picked === 'object' && !Array.isArray(d.picked)) t.picked = d.picked;
-                if (Array.isArray(d.guests)) t.guests = d.guests.filter(g => g && typeof g.name === 'string');
-                if (Array.isArray(d.together)) t.together = d.together;
-                if (Array.isArray(d.apart)) t.apart = d.apart;
-                if (d.result && Array.isArray(d.result.options)) t.result = d.result;
+                const str = v => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
+                if (d.picked && typeof d.picked === 'object' && !Array.isArray(d.picked)) {
+                    Object.entries(d.picked).forEach(([id, pk]) => {
+                        if (pk && typeof pk === 'object') t.picked[id] = { adjust: str(pk.adjust), position: str(pk.position) };
+                    });
+                }
+                if (Array.isArray(d.guests)) {
+                    t.guests = d.guests.filter(g => g && typeof g.name === 'string' && Number.isFinite(g.rating))
+                        .map(g => ({ name: g.name, rating: g.rating, position: str(g.position) }));
+                }
+                const rule = r => Array.isArray(r) && r.length === 2 && r.every(x => typeof x === 'string');
+                if (Array.isArray(d.together)) t.together = d.together.filter(rule);
+                if (Array.isArray(d.apart)) t.apart = d.apart.filter(rule);
+                if (this.teamsValidResult(d.result)) t.result = d.result;
                 if (Number.isInteger(d.currentIdx)) t.currentIdx = d.currentIdx;
             }
         } catch (_) { /* unreadable draft: start empty */ }
         return t;
+    },
+
+    // A saved balancer result is drawn and re-sent as is: keep it only if it
+    // has every field renderTeamsResult, teamsText and teamsBalance use.
+    teamsValidResult(r) {
+        const num = v => typeof v === 'number' && Number.isFinite(v);
+        const member = m => m && typeof m.name === 'string' && num(m.rating) && m.ref && typeof m.ref === 'object';
+        const team = x => x && num(x.number) && num(x.rating) && num(x.expected_wins)
+            && Array.isArray(x.members) && x.members.length === (x.team7 ? 1 : 2) && x.members.every(member);
+        const option = o => o && o.closest && num(o.closest.percent) && o.most_one_sided && num(o.most_one_sided.percent)
+            && Array.isArray(o.teams) && o.teams.length > 0 && o.teams.every(team)
+            && (o.team7_borrow == null || (Array.isArray(o.team7_borrow) && o.team7_borrow.every(n => typeof n === 'string')));
+        return !!r && typeof r === 'object' && Array.isArray(r.options) && r.options.length > 0 && r.options.every(option)
+            && (r.notes == null || Array.isArray(r.notes));
     },
 
     async loadTeamsView() {
@@ -387,11 +410,7 @@ Object.assign(app, {
 
     async teamsCopy(i, btn) {
         const opt = this.teams.result.options[i];
-        try {
-            await navigator.clipboard.writeText(this.teamsText(opt, i));
-            btn.textContent = 'Copied';
-        } catch (err) {
-            this.showError('teams-error', 'Copy failed; the browser blocked clipboard access.');
-        }
+        if (await copyText(this.teamsText(opt, i))) btn.textContent = 'Copied';
+        else this.showError('teams-error', 'Copy failed; the browser blocked clipboard access.');
     },
 });

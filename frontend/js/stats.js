@@ -360,13 +360,10 @@ Object.assign(app, {
 
             alert('Elo ratings recalculated successfully!');
 
-            // Refresh stats and, if the session modal is open, its ratings.
-            const modal = document.getElementById('session-modal');
-            const open = !modal.classList.contains('hidden') && this.currentSession;
+            // Refresh everything and, if the session modal is open, its ratings.
+            const open = this.isModalOpen('session-modal') && this.currentSession;
             await Promise.all([
-                this.loadGlobalStats(),
-                this.loadStats(),
-                this.loadTeamStats(),
+                this.refreshAll(),
                 open ? this.showSessionDetail(this.currentSession.id) : null
             ]);
         } catch (err) {

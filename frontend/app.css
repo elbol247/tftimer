@@ -113,7 +113,6 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
     border-radius: 16px;
     font-size: 14px;
 }
-[role="dialog"]:focus { outline: none; }
 .team-picker { display: flex; gap: 12px; }
 .team-picker-col { flex: 1; min-height: 60px; padding: 10px; border-radius: 6px; border: 1px dashed #ccc; }
 .team-picker-col.t1 { background: #e3f2fd; }
@@ -332,6 +331,10 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 /* Buttons that look like text/links, and clickable cards */
 button.link-btn { background: none; border: none; padding: 0; font: inherit; font-weight: 500; color: #007bff; text-decoration: underline; cursor: pointer; }
+/* Modals: <dialog> opened with showModal() (top layer); placed and sized like the old fixed-position boxes */
+dialog.modal { position: fixed; top: 50%; left: 50%; right: auto; bottom: auto; margin: 0; transform: translate(-50%, -50%); border: none; border-radius: 8px; padding: 20px; background: white; color: inherit; box-shadow: 0 4px 20px rgba(0,0,0,0.3); max-width: 90%; max-height: 90vh; overflow-y: auto; }
+dialog.modal:focus { outline: none; }
+dialog.modal::backdrop { background: rgba(0, 0, 0, 0.25); }
 button.modal-close { background: none; border: none; font-size: 24px; cursor: pointer; color: #666; line-height: 1; }
 .session-card:focus-visible, button:focus-visible, .player-chip:focus-within { outline: 2px solid #007bff; outline-offset: 2px; }
 /* Player chips in the Create view: name + explicit Team 1 / Team 2 buttons */

@@ -59,17 +59,16 @@ Object.assign(app, {
                 <div style="margin-top: 8px;">Shown once — send it to ${esc(name)} now.</div>
             </div>`;
         document.getElementById('admin-key-copy').addEventListener('click', async e => {
-            try {
-                await navigator.clipboard.writeText(apiKey);
-                e.target.textContent = 'Copied';
-            } catch (err) {
-                this.showError('admin-error', 'Copy failed; select the key and copy it manually.');
-            }
+            const btn = e.currentTarget;
+            if (await copyText(apiKey)) btn.textContent = 'Copied';
+            else this.showError('admin-error', 'Copy failed; select the key and copy it manually.');
         });
     },
 
     async createKey(e) {
         e.preventDefault();
+        const submitBtn = e.target.querySelector('button[type="submit"]');
+        if (submitBtn && submitBtn.disabled) return;
         this.clearMessage('admin-error');
         const name = document.getElementById('new-key-name').value.trim();
         const role = document.getElementById('new-key-role').value;
@@ -77,6 +76,7 @@ Object.assign(app, {
         if (!name) { this.showError('admin-error', 'Please enter a name.'); return; }
         const payload = { name, role };
         if (player) payload.player_id = parseInt(player);
+        if (submitBtn) submitBtn.disabled = true;
         try {
             const res = await api('/keys', jsonOpts('POST', payload));
             document.getElementById('new-key-name').value = '';
@@ -84,6 +84,8 @@ Object.assign(app, {
             await this.loadKeys();
         } catch (err) {
             this.showError('admin-error', err.message);
+        } finally {
+            if (submitBtn) submitBtn.disabled = false;
         }
     },
 
@@ -128,7 +130,7 @@ Object.assign(app, {
             return `<tr class="${r.reviewed ? '' : 'unreviewed'}">
                     <td>${esc(formatTimestamp(r.entered_at))}</td>
                     <td>${esc(r.entered_by ? r.entered_by.name : '—')}</td>
-                    <td><button type="button" class="link-btn" onclick="app.openSessionFromAdmin(${r.session_id})">Session #${r.session_id}</button></td>
+                    <td><button type="button" class="link-btn" onclick="app.showSessionDetail(${r.session_id})">Session #${r.session_id}</button></td>
                     <td>${this.teamNames(r.team1)} vs ${this.teamNames(r.team2)}</td>
                     <td>${esc(score)}</td>
                     <td>${r.reviewed ? '✓' : `<button type="button" class="secondary" onclick="app.markReviewed(${r.match_id})">Reviewed</button>`}</td>
@@ -139,10 +141,6 @@ Object.assign(app, {
                     <thead><tr><th>When</th><th>Entered by</th><th>Session</th><th>Teams</th><th>Score</th><th>Reviewed</th></tr></thead>
                     <tbody>${rows}</tbody></table></div>`
             : '<p style="color: #666;">No recent entries.</p>';
-    },
-
-    openSessionFromAdmin(sessionId) {
-        this.showSessionDetail(sessionId);
     },
 
     async markReviewed(matchId) {

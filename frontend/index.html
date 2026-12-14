@@ -131,7 +131,7 @@
     </div>
 
     <!-- Session Detail Modal -->
-    <div id="session-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="session-modal-title" tabindex="-1" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; border-radius: 8px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); z-index: 1000; max-width: 90%; max-height: 90vh; overflow-y: auto;">
+    <dialog id="session-modal" class="modal" aria-labelledby="session-modal-title" tabindex="-1">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px;">
             <h2 id="session-modal-title">Session Details</h2>
             <button type="button" class="modal-close" aria-label="Close" onclick="app.closeSessionModal()">&times;</button>
@@ -176,6 +176,7 @@
                     </div>
                     <div class="form-row">
                         <button type="submit" class="primary" data-picker-save="match-teams">Add Match</button>
+                        <button type="button" id="match-edit-cancel" class="secondary hidden" onclick="app.cancelMatchEdit()">Cancel</button>
                     </div>
                 </form>
             </div>
@@ -193,7 +194,7 @@
                 </button>
             </div>
         </div>
-    </div>
+    </dialog>
 
     <!-- Stats -->
     <div id="stats" class="hidden">
@@ -451,7 +452,7 @@
     </div>
 
     <!-- Player Detail Modal -->
-    <div id="player-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="player-modal-title" tabindex="-1" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; border-radius: 8px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); z-index: 1000; max-width: 90%; max-height: 90vh; overflow-y: auto;">
+    <dialog id="player-modal" class="modal" aria-labelledby="player-modal-title" tabindex="-1">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px;">
             <h2 id="player-modal-title">Player Details</h2>
             <button type="button" class="modal-close" aria-label="Close" onclick="app.closePlayerModal()">&times;</button>
@@ -477,7 +478,7 @@
         <!-- Match History -->
         <h3 style="margin-bottom: 15px;">Match History</h3>
         <div id="player-match-list" class="match-list"></div>
-    </div>
+    </dialog>
 
     <script src="/static/js/core.js"></script>
     <script src="/static/js/sessions.js"></script>

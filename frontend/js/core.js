@@ -10,24 +10,43 @@ function esc(text) {
 }
 
 const KEY_STORAGE = 'tftimer.apiKey';
+const API_TIMEOUT_MS = 15000;
 
 // The one fetch helper. Returns the parsed JSON body (or the raw text if
 // the body is not JSON). On a non-2xx response throws an Error whose
 // message is the server's `error` field, else the body text, else
-// `HTTP <status>`.
+// `HTTP <status>`. A request that gets no answer within API_TIMEOUT_MS
+// is aborted and throws too.
 // With opts.withTotal, resolves to { data, total } where total is the
 // X-Total-Count response header (a number, or null when absent).
+// With opts.key, that key is sent instead of the stored one (sign-in), and
+// a 401 does not sign the browser out.
 async function api(url, opts) {
     opts = Object.assign({}, opts);
     const withTotal = opts.withTotal;
+    const explicitKey = opts.key;
     delete opts.withTotal;
-    const key = localStorage.getItem(KEY_STORAGE);
+    delete opts.key;
+    const key = explicitKey || localStorage.getItem(KEY_STORAGE);
     if (key) opts.headers = Object.assign({}, opts.headers, { Authorization: `Bearer ${key}` });
-    const res = await fetch(url, opts);
-    const text = await res.text();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), API_TIMEOUT_MS);
+    opts.signal = ctrl.signal;
+    let res, text;
+    try {
+        res = await fetch(url, opts);
+        text = await res.text();
+    } catch (err) {
+        if (err.name === 'AbortError') {
+            throw new Error(`The server did not answer within ${API_TIMEOUT_MS / 1000} s. Check the connection and try again.`);
+        }
+        throw err;
+    } finally {
+        clearTimeout(timer);
+    }
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (_) { data = null; }
-    if (res.status === 401 && key) {
+    if (res.status === 401 && key && !explicitKey) {
         localStorage.removeItem(KEY_STORAGE);
         app.me = null;
         app.applyAuth();
@@ -120,6 +139,29 @@ function tileHtml(value, label, cls) {
     return `<div class="tile ${cls || ''}"><div class="tile-value">${value}</div><div class="tile-label">${label}</div></div>`;
 }
 
+// Copy text to the clipboard: the Clipboard API first, then a hidden
+// textarea with execCommand. Resolves to true when either worked.
+async function copyText(text) {
+    try {
+        await navigator.clipboard.writeText(text);
+        return true;
+    } catch (_) {
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.cssText = 'position: fixed; opacity: 0;';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand('copy');
+            ta.remove();
+            return ok;
+        } catch (_2) {
+            return false;
+        }
+    }
+}
+
 // JSON request helper for bodies: api(url, jsonOpts('POST', payload)).
 function jsonOpts(method, payload) {
     return {
@@ -152,16 +194,33 @@ const app = {
     },
 
     // ------------------------------------------------ authentication
+    // A rejected key (401) is dropped by api(). Any other failure (network
+    // error, timeout, server down) keeps the key and offers a retry instead
+    // of looking signed out.
     async loadMe() {
         this.me = null;
+        this.clearMessage('auth-error');
+        let failure = null;
         if (localStorage.getItem(KEY_STORAGE)) {
             try {
                 this.me = await api('/auth/me');
             } catch (err) {
                 console.error('Failed to load identity:', err);
+                if (localStorage.getItem(KEY_STORAGE)) failure = err.message;
             }
         }
         this.applyAuth();
+        if (failure) {
+            document.getElementById('auth-signin').classList.add('hidden');
+            const el = document.getElementById('auth-error');
+            el.innerHTML = `Could not check your key (${esc(failure)}). <button type="button" class="secondary" onclick="app.retryAuth()">Retry</button>`;
+            el.classList.remove('hidden');
+        }
+    },
+
+    async retryAuth() {
+        await this.loadMe();
+        if (this.me) this.refreshAfterAuthChange();
     },
 
     applyAuth() {
@@ -186,11 +245,7 @@ const app = {
         errEl.classList.add('hidden');
         if (!key) return;
         try {
-            const res = await fetch('/auth/me', { headers: { Authorization: `Bearer ${key}` } });
-            const text = await res.text();
-            let data = null;
-            try { data = JSON.parse(text); } catch (_) { /* not JSON */ }
-            if (!res.ok) throw new Error((data && data.error) || text.trim() || `HTTP ${res.status}`);
+            const data = await api('/auth/me', { key });
             localStorage.setItem(KEY_STORAGE, key);
             this.me = data;
             input.value = '';
@@ -203,6 +258,7 @@ const app = {
     },
 
     signOut() {
+        this.clearMessage('auth-error');
         localStorage.removeItem(KEY_STORAGE);
         this.me = null;
         this.applyAuth();
@@ -270,11 +326,13 @@ const app = {
             const player = e.target.closest('[data-player-id]');
             if (player) this.showPlayerDetail(Number(player.dataset.playerId), e);
         });
-        // Escape closes the topmost open modal.
-        document.addEventListener('keydown', e => {
-            if (e.key !== 'Escape') return;
-            if (this.isModalOpen('player-modal')) this.closePlayerModal();
-            else if (this.isModalOpen('session-modal')) this.closeSessionModal();
+        // The modals are <dialog>s: Escape closes the topmost one natively.
+        // Run our own close (token, focus) whenever one closes that way.
+        document.getElementById('session-modal').addEventListener('close', () => {
+            if ('session-modal' in this._openers) this.closeSessionModal();
+        });
+        document.getElementById('player-modal').addEventListener('close', () => {
+            if ('player-modal' in this._openers) this.closePlayerModal();
         });
         this.loadVersion();
         await this.loadMe();
@@ -286,7 +344,10 @@ const app = {
     },
 
     show(view) {
-        if (this.ev) this.ev.key = null;
+        if (this.ev) {
+            this.ev.key = null;
+            this.evFlush();  // leaving (or reloading) the event page saves typed scores now
+        }
         document.querySelectorAll('.nav button').forEach(b => b.classList.remove('active'));
         document.querySelectorAll('.nav button').forEach(b => {
             if (b.getAttribute('onclick').includes(view)) b.classList.add('active');
@@ -315,10 +376,6 @@ const app = {
             if (!dateInput.value) dateInput.value = localDate();
             this.loadDailySummary();
         }
-    },
-
-    esc(text) {
-        return esc(text);
     },
 
     showError(id, msg) {
@@ -398,31 +455,33 @@ const app = {
     },
 
     isModalOpen(id) {
-        return !document.getElementById(id).classList.contains('hidden');
+        return document.getElementById(id).open;
     },
 
-    // Modal focus handling: remember the opener, move focus into the dialog,
-    // and give it back on close. Re-rendering an already open modal keeps focus.
+    // Modals are <dialog>s opened with showModal() (focus trap, inert page,
+    // Escape). Remember the opener, move focus into the dialog, and give it
+    // back on close. Re-rendering an already open modal keeps focus.
+    // An id is in _openers exactly while its modal is open.
     _openers: {},
     openModal(id) {
         const modal = document.getElementById(id);
-        if (!modal.classList.contains('hidden')) return;
+        if (modal.open) return;
         const opener = document.activeElement;
         this._openers[id] = opener && opener !== document.body ? {
             el: opener,
             card: opener.dataset ? opener.dataset.sessionId : undefined
         } : null;
-        modal.classList.remove('hidden');
+        modal.showModal();
         modal.focus();
     },
 
     closeModal(id) {
         const modal = document.getElementById(id);
-        const wasOpen = !modal.classList.contains('hidden');
-        modal.classList.add('hidden');
+        if (modal.open) modal.close();
+        if (!(id in this._openers)) return;
         const opener = this._openers[id];
         delete this._openers[id];
-        if (!wasOpen || !opener) return;
+        if (!opener) return;
         // The list may have been re-rendered while the modal was open.
         let el = opener.el;
         if (!el.isConnected && opener.card) {
