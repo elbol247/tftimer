@@ -217,6 +217,21 @@ pub fn list_players(conn: &rusqlite::Connection) -> Result<Vec<Player>> {
     rows.collect()
 }
 
+/// When each player last played: the latest `started_at` of a session they
+/// were on the starting teams of or played a match in.
+pub fn player_last_played(conn: &rusqlite::Connection) -> Result<std::collections::HashMap<i64, String>> {
+    let mut stmt = conn.prepare(
+        "SELECT player_id, MAX(started_at) FROM (
+             SELECT sp.player_id, s.started_at FROM session_players sp JOIN sessions s ON s.id = sp.session_id
+             UNION ALL
+             SELECT mp.player_id, s.started_at FROM match_players mp
+                 JOIN matches m ON m.id = mp.match_id JOIN sessions s ON s.id = m.session_id
+         ) GROUP BY player_id",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    rows.collect()
+}
+
 #[cfg(test)]
 mod player_name_tests {
     use super::*;

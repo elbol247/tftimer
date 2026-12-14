@@ -57,6 +57,7 @@ pub fn resolve_teams(
 /// Replace the session's current lineup. Unknown names become new players.
 /// Opens no transaction of its own: callers that need atomicity with other
 /// writes run it inside theirs.
+#[cfg(test)]
 pub fn set_lineup(conn: &Connection, session_id: i64, team1: &[String], team2: &[String]) -> Result<()> {
     set_lineup_with_positions(conn, session_id, team1, team2, &PositionsByName::new())
 }

@@ -20,11 +20,13 @@ pub async fn create_match(
 ) -> Result<HttpResponse, ApiError> {
     let session_id = path.into_inner();
     let body = data.into_inner();
+    let (team1, team2, positions) = split_teams(&body.team1, &body.team2)?;
 
     // Teams are optional - if not specified, the session defaults are used.
-    validate_match_input(&body.team1, &body.team2, &body.score, body.winner)?;
+    validate_match_input(&team1, &team2, &body.score, body.winner)?;
 
-    let (id, body) = blocking(move || {
+    let (score, winner) = (body.score.clone(), body.winner);
+    let (id, team1, team2) = blocking(move || {
         let mut conn = connect()?;
 
         if !crate::db::session_exists(&conn, session_id).ctx("Failed to look up session")? {
@@ -36,7 +38,7 @@ pub async fn create_match(
         // A side left out comes from the current lineup; refuse if that would
         // leave a team with nobody on it.
         let lineup = crate::lineup::get_lineup(&conn, session_id).ctx("Failed to load lineup")?;
-        if crate::lineup::resolve_teams(&lineup, &body.team1, &body.team2).is_none() {
+        if crate::lineup::resolve_teams(&lineup, &team1, &team2).is_none() {
             return Err(ApiError::BadRequest(
                 "A team would have no players. Send both teams, or fix the session's lineup.".into(),
             ));
@@ -48,21 +50,23 @@ pub async fn create_match(
         };
 
         let id = write_and_rerate(&mut conn, |tx| {
-            let id = crate::models::insert_match(tx, session_id, &body.team1, &body.team2, t1s, t2s, body.winner)?;
+            let id = crate::models::insert_match_with_positions(
+                tx, session_id, &team1, &team2, t1s, t2s, body.winner, &positions,
+            )?;
             crate::models::set_match_entry(tx, id, user.id, user.is_admin())?;
             Ok::<_, rusqlite::Error>(id)
         })
         .ctx("Failed to create match")?;
-        Ok((id, body))
+        Ok((id, team1, team2))
     })
     .await?;
     Ok(HttpResponse::Created().json(CreateMatchResponse {
         id,
         session_id,
-        team1: body.team1,
-        team2: body.team2,
-        score: body.score,
-        winner: body.winner,
+        team1,
+        team2,
+        score,
+        winner,
     }))
 }
 
@@ -226,8 +230,9 @@ pub async fn update_match(
 ) -> Result<HttpResponse, ApiError> {
     let (session_id, match_id) = path.into_inner();
     let body = data.into_inner();
+    let (team1, team2, positions) = split_teams(&body.team1, &body.team2)?;
 
-    validate_match_input(&body.team1, &body.team2, &body.score, body.winner)?;
+    validate_match_input(&team1, &team2, &body.score, body.winner)?;
 
     let view = blocking(move || {
         let mut conn = connect()?;
@@ -248,7 +253,7 @@ pub async fn update_match(
             if !user.is_admin() {
                 crate::models::clear_match_review(tx, match_id)?;
             }
-            crate::models::replace_match_teams(tx, match_id, &body.team1, &body.team2)
+            crate::models::replace_match_teams_with_positions(tx, match_id, &team1, &team2, &positions)
         })
         .ctx("Failed to update match")?;
 
@@ -395,6 +400,108 @@ mod permission_tests {
 
     fn cleanup(f: Fx) {
         let _ = std::fs::remove_file(f.path);
+    }
+
+    fn position_of(team: &Value, name: &str) -> Value {
+        team.as_array().unwrap().iter().find(|p| p["name"] == name).unwrap()["position"].clone()
+    }
+
+    async fn positioned_session(app: &impl actix_web::dev::Service<
+        actix_http::Request,
+        Response = ServiceResponse<BoxBody>,
+        Error = actix_web::Error,
+    >, key: &str) -> i64 {
+        let (s, v) = send(app, Method::POST, "/sessions", key, json!({
+            "team1": [{"name": "Alice", "position": "attack"}, {"name": "Bob", "position": "defence"}],
+            "team2": ["Carl", "Dan"]
+        })).await;
+        assert_eq!(s, 201, "{v}");
+        v["id"].as_i64().unwrap()
+    }
+
+    #[actix_web::test]
+    async fn create_session_with_positions_shows_them() {
+        let (_g, path) = db::test_env_db("playpos_create");
+        let app = test_app().await;
+        let conn = db::open(path.to_str().unwrap()).unwrap();
+        let (_, key) = create_key(&conn, "U", Role::User, None).unwrap();
+        let sid = positioned_session(&app, &key).await;
+        let (s, v) = send(&app, Method::GET, &format!("/sessions/{sid}"), &key, json!({})).await;
+        assert_eq!(s, 200);
+        let sess = &v["session"];
+        for team in [&sess["team1"], &sess["lineup"]["team1"]] {
+            assert_eq!(position_of(team, "Alice"), "attack");
+            assert_eq!(position_of(team, "Bob"), "defence");
+        }
+        assert_eq!(position_of(&sess["team2"], "Carl"), Value::Null);
+        assert!(sess["team2"][0].as_object().unwrap().contains_key("position"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn two_attackers_is_400() {
+        let (_g, path) = db::test_env_db("playpos_400");
+        let app = test_app().await;
+        let conn = db::open(path.to_str().unwrap()).unwrap();
+        let (_, key) = create_key(&conn, "U", Role::User, None).unwrap();
+        let (s, v) = send(&app, Method::POST, "/sessions", &key, json!({
+            "team1": [{"name": "Alice", "position": "attack"}, {"name": "Bob", "position": "attack"}],
+            "team2": ["Carl", "Dan"]
+        })).await;
+        assert_eq!(s, 400);
+        assert_eq!(v["error"], "Team 1 has two attackers.");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn blank_match_via_api_carries_positions() {
+        let (_g, path) = db::test_env_db("playpos_blank_api");
+        let app = test_app().await;
+        let conn = db::open(path.to_str().unwrap()).unwrap();
+        let (_, key) = create_key(&conn, "U", Role::User, None).unwrap();
+        let sid = positioned_session(&app, &key).await;
+        let (s, _) = send(&app, Method::POST, &format!("/sessions/{sid}/matches"), &key,
+            json!({"score": {"team1": 10, "team2": 5}})).await;
+        assert_eq!(s, 201);
+        let (_, v) = send(&app, Method::GET, &format!("/sessions/{sid}"), &key, json!({})).await;
+        let m = &v["matches"][0];
+        assert_eq!(position_of(&m["team1"], "Alice"), "attack");
+        assert_eq!(position_of(&m["team1"], "Bob"), "defence");
+        // Swapping in the lineup is what the next match uses.
+        let (s, _) = send(&app, Method::PUT, &format!("/sessions/{sid}/lineup"), &key, json!({
+            "team1": [{"name": "Alice", "position": "defence"}, {"name": "Bob", "position": "attack"}],
+            "team2": ["Carl", "Dan"]
+        })).await;
+        assert_eq!(s, 200);
+        let (_, v) = send(&app, Method::POST, &format!("/sessions/{sid}/matches"), &key, json!({})).await;
+        let mid = v["id"].as_i64().unwrap();
+        let (_, v) = send(&app, Method::GET, &format!("/sessions/{sid}"), &key, json!({})).await;
+        let m = v["matches"].as_array().unwrap().iter().find(|m| m["id"] == mid).unwrap().clone();
+        assert_eq!(position_of(&m["team1"], "Alice"), "defence");
+        // Editing a match with positions stores them.
+        let (s, v) = send(&app, Method::PUT, &format!("/sessions/{sid}/matches/{mid}"), &key, json!({
+            "team1": ["Alice", "Bob"],
+            "team2": [{"name": "Carl", "position": "defence"}, {"name": "Dan", "position": "attack"}]
+        })).await;
+        assert_eq!(s, 200, "{v}");
+        assert_eq!(position_of(&v["team2"], "Dan"), "attack");
+        assert_eq!(position_of(&v["team1"], "Alice"), Value::Null);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[actix_web::test]
+    async fn players_list_has_last_played() {
+        let (_g, path) = db::test_env_db("playpos_last_played");
+        let app = test_app().await;
+        let conn = db::open(path.to_str().unwrap()).unwrap();
+        let (_, key) = create_key(&conn, "U", Role::User, None).unwrap();
+        let sid = positioned_session(&app, &key).await;
+        let (_, sess) = send(&app, Method::GET, &format!("/sessions/{sid}"), &key, json!({})).await;
+        let (s, v) = send(&app, Method::GET, "/players", &key, json!({})).await;
+        assert_eq!(s, 200);
+        let alice = v.as_array().unwrap().iter().find(|p| p["name"] == "Alice").unwrap();
+        assert_eq!(alice["last_played"], sess["session"]["started_at"]);
+        let _ = std::fs::remove_file(path);
     }
 
     #[actix_web::test]

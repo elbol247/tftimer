@@ -1,5 +1,6 @@
 use crate::models::{self, Player, Session, Match, TeamStat, GlobalStats, EloRating, EloStats};
 use crate::models::{MatchRating, MatchRatings};
+use crate::play_position::{PlayPosition, PositionsById, TeamEntry};
 use crate::daily_summary::get_daily_summary;
 use crate::api_error::{ApiError, Context};
 use crate::auth::AuthUser;
@@ -11,7 +12,6 @@ use utoipa::{IntoParams, OpenApi, ToSchema};
 
 // Import functions we need from models and db
 use crate::models::{
-    insert_session,
     get_matches_for_session,
     player_full_stats, resolve_range,
 };
@@ -104,11 +104,11 @@ pub(crate) fn session_view(s: &Session) -> SessionView {
         started_at: s.started_at.clone(),
         duration_s: s.duration_s,
         duration: fmt_duration(s.duration_s),
-        team1: s.team1.iter().map(player_view).collect(),
-        team2: s.team2.iter().map(player_view).collect(),
+        team1: team_view(&s.team1, &s.positions),
+        team2: team_view(&s.team2, &s.positions),
         lineup: LineupView {
-            team1: s.lineup_team1.iter().map(player_view).collect(),
-            team2: s.lineup_team2.iter().map(player_view).collect(),
+            team1: team_view(&s.lineup_team1, &s.lineup_positions),
+            team2: team_view(&s.lineup_team2, &s.lineup_positions),
         },
         match_count: s.match_count,
         tournament_id: s.tournament_id,
@@ -122,10 +122,10 @@ pub(crate) fn session_view(s: &Session) -> SessionView {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateSession {
-    /// Team 1 player names (at least one).
-    pub team1: Vec<String>,
-    /// Team 2 player names (at least one).
-    pub team2: Vec<String>,
+    /// Team 1 (at least one): names, or `{"name", "position"}` objects.
+    pub team1: Vec<TeamEntry>,
+    /// Team 2 (at least one): names, or `{"name", "position"}` objects.
+    pub team2: Vec<TeamEntry>,
     /// Optional duration string, e.g. "45m", "1h30m", or "90" (minutes).
     /// Omit when the session starts; set it later via PATCH /sessions/{id}.
     #[serde(default)]
@@ -149,14 +149,14 @@ pub struct UpdateSession {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateMatch {
-    /// Team 1 player names. If empty or not specified, uses session defaults.
+    /// Team 1: names, or `{"name", "position"}` objects. If empty or not
+    /// specified, the session's current lineup (with its positions) is used.
     /// You must specify ALL players in a team if you specify that team.
     #[serde(default)]
-    pub team1: Vec<String>,
-    /// Team 2 player names. If empty or not specified, uses session defaults.
-    /// You must specify ALL players in a team if you specify that team.
+    pub team1: Vec<TeamEntry>,
+    /// Team 2, like team 1.
     #[serde(default)]
-    pub team2: Vec<String>,
+    pub team2: Vec<TeamEntry>,
     /// Optional score, e.g. { "team1": 5, "team2": 3 }.
     #[serde(default)]
     pub score: Option<MatchScore>,
@@ -167,12 +167,13 @@ pub struct CreateMatch {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateMatch {
-    /// Team 1 player names. If empty, teams remain unchanged.
+    /// Team 1: names, or `{"name", "position"}` objects. If empty, the team
+    /// (and its positions) remains unchanged.
     #[serde(default)]
-    pub team1: Vec<String>,
-    /// Team 2 player names. If empty, teams remain unchanged.
+    pub team1: Vec<TeamEntry>,
+    /// Team 2, like team 1.
     #[serde(default)]
-    pub team2: Vec<String>,
+    pub team2: Vec<TeamEntry>,
     /// Optional score, e.g. { "team1": 5, "team2": 3 }.
     #[serde(default)]
     pub score: Option<MatchScore>,
@@ -241,8 +242,8 @@ pub struct SessionView {
     pub duration_s: Option<i64>,
     pub duration: String,
     /// Starting teams (as the session was created).
-    pub team1: Vec<Player>,
-    pub team2: Vec<Player>,
+    pub team1: Vec<TeamPlayer>,
+    pub team2: Vec<TeamPlayer>,
     /// Current lineup: who is on which side right now. New matches with no
     /// teams use it.
     pub lineup: LineupView,
@@ -257,25 +258,33 @@ pub struct SessionView {
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct LineupView {
-    pub team1: Vec<Player>,
-    pub team2: Vec<Player>,
+    pub team1: Vec<TeamPlayer>,
+    pub team2: Vec<TeamPlayer>,
 }
 
 /// Request body for `PUT /sessions/{id}/lineup`. Both teams are required.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct SetLineup {
-    /// Team 1 player names (at least one).
-    pub team1: Vec<String>,
-    /// Team 2 player names (at least one).
-    pub team2: Vec<String>,
+    /// Team 1 (at least one): names, or `{"name", "position"}` objects.
+    pub team1: Vec<TeamEntry>,
+    /// Team 2 (at least one), like team 1.
+    pub team2: Vec<TeamEntry>,
+}
+
+/// A team member with the position played; `null` when unknown.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct TeamPlayer {
+    pub id: i64,
+    pub name: String,
+    pub position: Option<PlayPosition>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct MatchView {
     pub id: i64,
     pub session_id: i64,
-    pub team1: Vec<Player>,
-    pub team2: Vec<Player>,
+    pub team1: Vec<TeamPlayer>,
+    pub team2: Vec<TeamPlayer>,
     pub score: Option<MatchScore>,
     pub winner: Option<i64>,
     /// Team 1's pre-match Elo win probability (0..1); null when the match is unrated.
@@ -419,6 +428,21 @@ fn player_view(p: &Player) -> Player {
     p.clone()
 }
 
+fn team_view(team: &[Player], positions: &PositionsById) -> Vec<TeamPlayer> {
+    team.iter()
+        .map(|p| TeamPlayer { id: p.id, name: p.name.clone(), position: positions.get(&p.id).copied() })
+        .collect()
+}
+
+/// Split request teams into names and positions; a team naming one position
+/// twice is a 400.
+fn split_teams(
+    team1: &[TeamEntry],
+    team2: &[TeamEntry],
+) -> Result<(Vec<String>, Vec<String>, crate::play_position::PositionsByName), ApiError> {
+    crate::play_position::collect(team1, team2).map_err(ApiError::BadRequest)
+}
+
 fn match_view(m: &Match, team1_win_prob: Option<f64>) -> MatchView {
     let score = match (m.team1_score, m.team2_score) {
         (Some(a), Some(b)) => Some(MatchScore { team1: Some(a), team2: Some(b) }),
@@ -427,8 +451,8 @@ fn match_view(m: &Match, team1_win_prob: Option<f64>) -> MatchView {
     MatchView {
         id: m.id,
         session_id: m.session_id,
-        team1: m.team1.iter().map(player_view).collect(),
-        team2: m.team2.iter().map(player_view).collect(),
+        team1: team_view(&m.team1, &m.positions),
+        team2: team_view(&m.team2, &m.positions),
         score,
         winner: m.winner,
         team1_win_prob,

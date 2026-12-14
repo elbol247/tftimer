@@ -13,9 +13,15 @@ pub async fn list_players() -> Result<HttpResponse, ApiError> {
     let conn = connect()?;
     let players = models_list_players(&conn).ctx("Failed to list players")?;
     let positions = models::player_positions(&conn).ctx("Failed to load positions")?;
+    let mut last_played = models::player_last_played(&conn).ctx("Failed to load when players last played")?;
     let items: Vec<PlayerListItem> = players
         .iter()
-        .map(|p| PlayerListItem { id: p.id, name: p.name.clone(), position: positions.get(&p.id).copied() })
+        .map(|p| PlayerListItem {
+            id: p.id,
+            name: p.name.clone(),
+            position: positions.get(&p.id).copied(),
+            last_played: last_played.remove(&p.id),
+        })
         .collect();
     Ok(HttpResponse::Ok().json(items))
 }
@@ -26,6 +32,8 @@ pub struct PlayerListItem {
     pub name: String,
     /// Preferred position, if the player has set one.
     pub position: Option<Position>,
+    /// Start time of the latest session the player took part in; null if none.
+    pub last_played: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -66,7 +74,8 @@ pub async fn set_player_position(
         return Err(ApiError::NotFound(format!("Player #{id} not found.")));
     };
     models::set_player_position(&conn, id, data.position).ctx("Failed to save position")?;
-    Ok(HttpResponse::Ok().json(PlayerListItem { id, name: player.name, position: data.position }))
+    let last_played = models::player_last_played(&conn).ctx("Failed to load when players last played")?.remove(&id);
+    Ok(HttpResponse::Ok().json(PlayerListItem { id, name: player.name, position: data.position, last_played }))
 }
 
 
@@ -467,7 +476,8 @@ mod tests {
         let app = test_app().await;
         let (s, v) = send(&app, Method::PUT, &format!("/players/{ann}/position"), Some(&ak), json!({"position": "both_attack"})).await;
         assert_eq!(s, 200);
-        assert_eq!(v, json!({"id": ann, "name": "Ann", "position": "both_attack"}));
+        assert_eq!((&v["id"], &v["name"], &v["position"]), (&json!(ann), &json!("Ann"), &json!("both_attack")));
+        assert!(v.as_object().unwrap().contains_key("last_played"));
         let (_, list) = send(&app, Method::GET, "/players", None, json!({})).await;
         assert_eq!(position_in_list(&list, ann), "both_attack");
         drop(conn);

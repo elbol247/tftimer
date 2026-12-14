@@ -79,8 +79,9 @@ pub(crate) fn compute_elapsed_duration(conn: &Connection, session_id: i64) -> Re
 )]
 pub async fn create_session(user: AuthUser, data: web::Json<CreateSession>) -> Result<HttpResponse, ApiError> {
     let body = data.into_inner();
+    let (team1, team2, positions) = split_teams(&body.team1, &body.team2)?;
     // Same rules as a lineup: both teams non-empty, valid names, nobody twice.
-    validate_lineup(&body.team1, &body.team2)?;
+    validate_lineup(&team1, &team2)?;
     let dur = match body.duration {
         Some(ref d) => Some(parse_duration(d).ok_or_else(invalid_duration)?),
         None => None,
@@ -106,7 +107,7 @@ pub async fn create_session(user: AuthUser, data: web::Json<CreateSession>) -> R
         })?,
         None => Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
     };
-    let id = insert_session(&mut conn, &started, dur, &body.team1, &body.team2, body.tournament_id)
+    let id = crate::models::insert_session_with_positions(&mut conn, &started, dur, &team1, &team2, body.tournament_id, &positions)
         .ctx("Failed to insert session")?;
     crate::models::set_session_creator(&conn, id, user.id).ctx("Failed to record session creator")?;
     Ok(HttpResponse::Created().json(CreateSessionResponse {
@@ -114,8 +115,8 @@ pub async fn create_session(user: AuthUser, data: web::Json<CreateSession>) -> R
         started_at: started,
         duration_s: dur,
         duration: fmt_duration(dur),
-        team1: body.team1.iter().map(|n| n.trim().to_string()).collect(),
-        team2: body.team2.iter().map(|n| n.trim().to_string()).collect(),
+        team1: team1.iter().map(|n| n.trim().to_string()).collect(),
+        team2: team2.iter().map(|n| n.trim().to_string()).collect(),
         tournament_id: body.tournament_id,
         tournament_name,
     }))
@@ -371,7 +372,8 @@ fn session_detail(id: i64) -> Result<SessionDetail, ApiError> {
 pub async fn set_session_lineup(_user: AuthUser, path: web::Path<i64>, data: web::Json<SetLineup>) -> Result<HttpResponse, ApiError> {
     let session_id = path.into_inner();
     let body = data.into_inner();
-    validate_lineup(&body.team1, &body.team2)?;
+    let (team1, team2, positions) = split_teams(&body.team1, &body.team2)?;
+    validate_lineup(&team1, &team2)?;
     let mut conn = connect()?;
     if !crate::db::session_exists(&conn, session_id).ctx("Failed to look up session")? {
         return Err(ApiError::NotFound(format!("Session #{session_id} does not exist.")));
@@ -380,7 +382,7 @@ pub async fn set_session_lineup(_user: AuthUser, path: web::Path<i64>, data: web
     // No Elo impact: the lineup is only the default for future matches.
     conn.transaction()
         .and_then(|tx| {
-            crate::lineup::set_lineup(&tx, session_id, &body.team1, &body.team2)?;
+            crate::lineup::set_lineup_with_positions(&tx, session_id, &team1, &team2, &positions)?;
             tx.commit()
         })
         .ctx("Failed to save lineup")?;
@@ -394,6 +396,7 @@ pub async fn set_session_lineup(_user: AuthUser, path: web::Path<i64>, data: web
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::insert_session;
     use actix_web::http::StatusCode;
 
     fn s(v: &[&str]) -> Vec<String> {
@@ -431,8 +434,8 @@ mod tests {
         // Point connect() at a throwaway file in case validation is skipped.
         let (_guard, tmp) = crate::db::test_env_db("create_dup");
         let body = CreateSession {
-            team1: s(&["Alice"]),
-            team2: s(&["alice"]),
+            team1: vec!["Alice".into()],
+            team2: vec!["alice".into()],
             duration: None,
             started_at: None,
             tournament_id: None,

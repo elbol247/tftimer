@@ -241,6 +241,7 @@ pub fn update_match(
 /// Rows for every player being placed are cleared first, whichever side they
 /// were on, so moving a player across sides can't hit the
 /// (match_id, player_id) primary key.
+#[cfg(test)]
 pub fn replace_match_teams(
     conn: &rusqlite::Connection,
     match_id: i64,
