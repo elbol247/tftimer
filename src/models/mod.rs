@@ -60,9 +60,13 @@ pub struct Session {
     /// Starting teams (as the session was created).
     pub team1: Vec<Player>,
     pub team2: Vec<Player>,
+    /// Positions played on the starting teams (players without one absent).
+    pub positions: crate::play_position::PositionsById,
     /// Current lineup (who is on which side right now).
     pub lineup_team1: Vec<Player>,
     pub lineup_team2: Vec<Player>,
+    /// Positions in the current lineup.
+    pub lineup_positions: crate::play_position::PositionsById,
     /// Number of matches recorded in the session.
     pub match_count: i64,
     /// Tournament this session is attached to, if any.
@@ -80,6 +84,8 @@ pub struct Match {
     pub winner: Option<i64>,
     pub team1: Vec<Player>,
     pub team2: Vec<Player>,
+    /// Positions played (players without one absent).
+    pub positions: crate::play_position::PositionsById,
     /// API key that entered the match (None for legacy matches).
     pub entered_by_id: Option<i64>,
     pub entered_by_name: Option<String>,

@@ -6,6 +6,7 @@
 //! is the default for new matches. It never affects Elo.
 
 use crate::models::{get_or_create_player, Player};
+use crate::play_position::{name_key, positions_by, PositionsById, PositionsByName};
 use rusqlite::{Connection, Result};
 
 /// The session's current lineup as (team1, team2), each ordered by player id.
@@ -25,6 +26,11 @@ pub fn get_lineup(conn: &Connection, session_id: i64) -> Result<(Vec<Player>, Ve
         if team == 1 { t1.push(p) } else { t2.push(p) }
     }
     Ok((t1, t2))
+}
+
+/// Positions in the session's current lineup, by player id.
+pub fn lineup_positions(conn: &Connection, session_id: i64) -> Result<PositionsById> {
+    Ok(positions_by(conn, "session_lineup", "session_id", &[session_id])?.remove(&session_id).unwrap_or_default())
 }
 
 /// The teams a new match is played with. A side left empty comes from the
@@ -52,6 +58,18 @@ pub fn resolve_teams(
 /// Opens no transaction of its own: callers that need atomicity with other
 /// writes run it inside theirs.
 pub fn set_lineup(conn: &Connection, session_id: i64, team1: &[String], team2: &[String]) -> Result<()> {
+    set_lineup_with_positions(conn, session_id, team1, team2, &PositionsByName::new())
+}
+
+/// [`set_lineup`], storing each player's position from `positions` (keyed by
+/// `play_position::name_key`); players not in it get none.
+pub fn set_lineup_with_positions(
+    conn: &Connection,
+    session_id: i64,
+    team1: &[String],
+    team2: &[String],
+    positions: &PositionsByName,
+) -> Result<()> {
     conn.execute("DELETE FROM session_lineup WHERE session_id = ?1", [session_id])?;
     for (team, names) in [(1, team1), (2, team2)] {
         for name in names {
@@ -59,8 +77,8 @@ pub fn set_lineup(conn: &Connection, session_id: i64, team1: &[String], team2: &
             conn.execute(
                 // Plain INSERT: a player on both sides fails loudly instead
                 // of being silently moved.
-                "INSERT INTO session_lineup (session_id, player_id, team) VALUES (?1, ?2, ?3)",
-                (session_id, p.id, team),
+                "INSERT INTO session_lineup (session_id, player_id, team, position) VALUES (?1, ?2, ?3, ?4)",
+                (session_id, p.id, team, positions.get(&name_key(name))),
             )?;
         }
     }

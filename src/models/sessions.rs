@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::db;
+use crate::play_position::{name_key, positions_by, PositionsById, PositionsByName};
 use rusqlite::{params, types::Value, OptionalExtension, Result};
 
 /// Insert a session with its players and (optional) matches.
@@ -18,6 +19,20 @@ pub fn insert_session(
     team1: &[String],
     team2: &[String],
     tournament_id: Option<i64>,
+) -> Result<i64> {
+    insert_session_with_positions(conn, started_at, duration_s, team1, team2, tournament_id, &PositionsByName::new())
+}
+
+/// [`insert_session`], storing the positions played (keyed by
+/// `play_position::name_key`) on the starting teams and the initial lineup.
+pub fn insert_session_with_positions(
+    conn: &mut rusqlite::Connection,
+    started_at: &str,
+    duration_s: Option<i64>,
+    team1: &[String],
+    team2: &[String],
+    tournament_id: Option<i64>,
+    positions: &PositionsByName,
 ) -> Result<i64> {
     let tx = conn.transaction()?;
     let duration_val = match duration_s {
@@ -36,19 +51,19 @@ pub fn insert_session(
     for name in team1 {
         let p = get_or_create_player(&tx, name)?;
         tx.execute(
-            "INSERT OR IGNORE INTO session_players (session_id, player_id, team) VALUES (?1, ?2, 1)",
-            (session_id, p.id),
+            "INSERT OR IGNORE INTO session_players (session_id, player_id, team, position) VALUES (?1, ?2, 1, ?3)",
+            (session_id, p.id, positions.get(&name_key(name))),
         )?;
     }
     for name in team2 {
         let p = get_or_create_player(&tx, name)?;
         tx.execute(
-            "INSERT OR IGNORE INTO session_players (session_id, player_id, team) VALUES (?1, ?2, 2)",
-            (session_id, p.id),
+            "INSERT OR IGNORE INTO session_players (session_id, player_id, team, position) VALUES (?1, ?2, 2, ?3)",
+            (session_id, p.id, positions.get(&name_key(name))),
         )?;
     }
     // The current lineup starts out as the starting teams.
-    crate::lineup::set_lineup(&tx, session_id, team1, team2)?;
+    crate::lineup::set_lineup_with_positions(&tx, session_id, team1, team2, positions)?;
 
     tx.commit()?;
     Ok(session_id)
@@ -146,7 +161,17 @@ pub fn get_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Optio
     let (team1, team2) = db::get_session_teams(conn, id)?;
 
     let (lineup_team1, lineup_team2) = crate::lineup::get_lineup(conn, id)?;
-    Ok(Some(Session { id, started_at, duration_s, team1, team2, lineup_team1, lineup_team2, match_count, tournament_id, tournament_name }))
+    let positions = session_positions(conn, id)?;
+    let lineup_positions = crate::lineup::lineup_positions(conn, id)?;
+    Ok(Some(Session {
+        id, started_at, duration_s, team1, team2, positions, lineup_team1, lineup_team2, lineup_positions,
+        match_count, tournament_id, tournament_name,
+    }))
+}
+
+/// Positions on the session's starting teams, by player id.
+pub fn session_positions(conn: &rusqlite::Connection, session_id: i64) -> Result<PositionsById> {
+    Ok(positions_by(conn, "session_players", "session_id", &[session_id])?.remove(&session_id).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -202,11 +227,19 @@ pub fn list_sessions_page(conn: &rusqlite::Connection, f: &SessionFilter) -> Res
     let ids: Vec<i64> = metas.iter().map(|m| m.0).collect();
     let mut rosters = sides_by_session(conn, "session_players", &ids)?;
     let mut lineups = sides_by_session(conn, "session_lineup", &ids)?;
+    let mut roster_pos = positions_by(conn, "session_players", "session_id", &ids)?;
+    let mut lineup_pos = positions_by(conn, "session_lineup", "session_id", &ids)?;
     let mut out = Vec::new();
     for (id, started_at, duration_s, tournament_id, tournament_name, match_count) in metas {
         let (team1, team2) = rosters.remove(&id).unwrap_or_default();
         let (lineup_team1, lineup_team2) = lineups.remove(&id).unwrap_or_default();
-        out.push(Session { id, started_at, duration_s, team1, team2, lineup_team1, lineup_team2, match_count, tournament_id, tournament_name });
+        out.push(Session {
+            id, started_at, duration_s, team1, team2,
+            positions: roster_pos.remove(&id).unwrap_or_default(),
+            lineup_team1, lineup_team2,
+            lineup_positions: lineup_pos.remove(&id).unwrap_or_default(),
+            match_count, tournament_id, tournament_name,
+        });
     }
     Ok((out, total))
 }

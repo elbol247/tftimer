@@ -545,7 +545,7 @@ mod tests {
                 "INSERT INTO matches (id, session_id, team1_score, team2_score, winner) VALUES (?1, 1, ?2, ?3, ?4)",
                 (id, s1, s2, w),
             ).unwrap();
-            conn.execute("INSERT INTO match_players VALUES (?1, 1, 1), (?1, 2, 2)", [id]).unwrap();
+            conn.execute("INSERT INTO match_players (match_id, player_id, team) VALUES (?1, 1, 1), (?1, 2, 2)", [id]).unwrap();
         }
     }
 
@@ -681,7 +681,7 @@ mod tests {
         seed_1v1(&conn, &[(10, 0, Some(1)), (10, 0, Some(1))]);
         conn.execute("INSERT INTO sessions (started_at, duration_s) VALUES ('2026-02-01 00:00:00', 600)", []).unwrap();
         conn.execute("INSERT INTO matches (id, session_id, team1_score, team2_score, winner) VALUES (3, 2, 10, 9, 1)", []).unwrap();
-        conn.execute("INSERT INTO match_players VALUES (3, 1, 1), (3, 2, 2)", []).unwrap();
+        conn.execute("INSERT INTO match_players (match_id, player_id, team) VALUES (3, 1, 1), (3, 2, 2)", []).unwrap();
 
         let r = competition_ratings(&conn, &[2]).unwrap();
         assert_eq!(rating_of(&r, 1), INITIAL_RATING + K_FACTOR / 2.0);
@@ -707,7 +707,7 @@ mod tests {
         // Match 1: Alice beats Bob; match 2: rematch; match 3: Bob alone (no opponent).
         seed_1v1(&conn, &[(10, 5, Some(1)), (10, 8, Some(1))]);
         conn.execute("INSERT INTO matches (id, session_id) VALUES (3, 1)", []).unwrap();
-        conn.execute("INSERT INTO match_players VALUES (3, 2, 1)", []).unwrap();
+        conn.execute("INSERT INTO match_players (match_id, player_id, team) VALUES (3, 2, 1)", []).unwrap();
         recalculate_and_save_ratings(&mut conn).unwrap();
 
         let probs = session_win_probabilities(&conn, 1).unwrap();
@@ -731,7 +731,7 @@ mod tests {
         seed_1v1(conn, &[(10, 0, Some(1)), (10, 0, Some(1))]);
         conn.execute("INSERT INTO sessions (started_at, duration_s) VALUES ('2026-02-01 00:00:00', 600)", []).unwrap();
         conn.execute("INSERT INTO matches (id, session_id, team1_score, team2_score, winner) VALUES (3, 2, 10, 9, 1)", []).unwrap();
-        conn.execute("INSERT INTO match_players VALUES (3, 1, 1), (3, 2, 2)", []).unwrap();
+        conn.execute("INSERT INTO match_players (match_id, player_id, team) VALUES (3, 1, 1), (3, 2, 2)", []).unwrap();
         crate::competitions::create(conn, crate::competitions::Kind::Season, "S1", "2026-01-15").unwrap();
         recalculate_and_save_ratings(conn).unwrap();
     }

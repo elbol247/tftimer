@@ -1,6 +1,7 @@
 //! Matches: insert, update, delete, teams and entry attribution.
 
 use super::*;
+use crate::play_position::{name_key, positions_by, PositionsById, PositionsByName};
 use rusqlite::Result;
 
 /// Insert a match into a session.
@@ -20,10 +21,43 @@ pub fn insert_match(
     team2_score: Option<i64>,
     winner: Option<i64>,
 ) -> Result<i64> {
+    insert_match_with_positions(tx, session_id, team1, team2, team1_score, team2_score, winner, &PositionsByName::new())
+}
+
+/// [`insert_match`] with positions: a side given explicitly takes its
+/// players' positions from `positions` (keyed by `play_position::name_key`);
+/// a side taken from the lineup keeps the lineup's positions. The lineup then
+/// becomes the match's teams with those positions.
+#[allow(clippy::too_many_arguments)]
+pub fn insert_match_with_positions(
+    tx: &rusqlite::Connection,
+    session_id: i64,
+    team1: &[String],
+    team2: &[String],
+    team1_score: Option<i64>,
+    team2_score: Option<i64>,
+    winner: Option<i64>,
+    positions: &PositionsByName,
+) -> Result<i64> {
     let lineup = crate::lineup::get_lineup(tx, session_id)?;
     // The handler checks this first and answers 400; this is the backstop.
     let (resolved_team1, resolved_team2) = crate::lineup::resolve_teams(&lineup, team1, team2)
         .ok_or_else(|| rusqlite::Error::InvalidParameterName("a team would have no players".into()))?;
+
+    // Positions of lineup players, by name key, for sides taken from it.
+    let lineup_ids = crate::lineup::lineup_positions(tx, session_id)?;
+    let from_lineup: PositionsByName = lineup.0.iter().chain(&lineup.1)
+        .filter_map(|p| lineup_ids.get(&p.id).map(|pos| (name_key(&p.name), *pos)))
+        .collect();
+    let mut effective = PositionsByName::new();
+    for (given, resolved) in [(team1, &resolved_team1), (team2, &resolved_team2)] {
+        let source = if given.is_empty() { &from_lineup } else { positions };
+        for name in resolved {
+            if let Some(pos) = source.get(&name_key(name)) {
+                effective.insert(name_key(name), *pos);
+            }
+        }
+    }
 
     tx.execute(
         "INSERT INTO matches (session_id, team1_score, team2_score, winner) VALUES (?1, ?2, ?3, ?4)",
@@ -35,8 +69,8 @@ pub fn insert_match(
     for name in &resolved_team1 {
         let p = get_or_create_player(tx, name)?;
         tx.execute(
-            "INSERT OR IGNORE INTO match_players (match_id, player_id, team) VALUES (?1, ?2, 1)",
-            (match_id, p.id),
+            "INSERT OR IGNORE INTO match_players (match_id, player_id, team, position) VALUES (?1, ?2, 1, ?3)",
+            (match_id, p.id, effective.get(&name_key(name))),
         )?;
     }
 
@@ -44,12 +78,12 @@ pub fn insert_match(
     for name in &resolved_team2 {
         let p = get_or_create_player(tx, name)?;
         tx.execute(
-            "INSERT OR IGNORE INTO match_players (match_id, player_id, team) VALUES (?1, ?2, 2)",
-            (match_id, p.id),
+            "INSERT OR IGNORE INTO match_players (match_id, player_id, team, position) VALUES (?1, ?2, 2, ?3)",
+            (match_id, p.id, effective.get(&name_key(name))),
         )?;
     }
 
-    crate::lineup::set_lineup(tx, session_id, &resolved_team1, &resolved_team2)?;
+    crate::lineup::set_lineup_with_positions(tx, session_id, &resolved_team1, &resolved_team2, &effective)?;
 
     Ok(match_id)
 }
@@ -121,6 +155,14 @@ pub fn match_sides(
     Ok(out)
 }
 
+/// Positions played in each listed match (matches without any are absent).
+pub fn match_positions(
+    conn: &rusqlite::Connection,
+    match_ids: &[i64],
+) -> Result<std::collections::HashMap<i64, PositionsById>> {
+    positions_by(conn, "match_players", "match_id", match_ids)
+}
+
 pub fn get_matches_for_session(conn: &rusqlite::Connection, session_id: i64) -> Result<Vec<Match>> {
     let mut stmt = conn.prepare(
         "SELECT m.id, m.session_id, m.team1_score, m.team2_score, m.winner, m.entered_by, k.name
@@ -139,12 +181,18 @@ pub fn get_matches_for_session(conn: &rusqlite::Connection, session_id: i64) -> 
         ))
     })?.collect::<Result<Vec<_>>>()?;
 
-    let mut sides = match_sides(conn, &rows.iter().map(|r| r.0).collect::<Vec<_>>())?;
+    let ids = rows.iter().map(|r| r.0).collect::<Vec<_>>();
+    let mut sides = match_sides(conn, &ids)?;
+    let mut positions = match_positions(conn, &ids)?;
 
     let mut out = Vec::new();
     for (id, session_id, t1, t2, w, entered_by_id, entered_by_name) in rows {
         let (team1, team2) = sides.remove(&id).unwrap_or_default();
-        out.push(Match { id, session_id, team1_score: t1, team2_score: t2, winner: w, team1, team2, entered_by_id, entered_by_name });
+        let positions = positions.remove(&id).unwrap_or_default();
+        out.push(Match {
+            id, session_id, team1_score: t1, team2_score: t2, winner: w, team1, team2, positions,
+            entered_by_id, entered_by_name,
+        });
     }
     Ok(out)
 }
@@ -199,6 +247,18 @@ pub fn replace_match_teams(
     team1: &[String],
     team2: &[String],
 ) -> Result<()> {
+    replace_match_teams_with_positions(conn, match_id, team1, team2, &PositionsByName::new())
+}
+
+/// [`replace_match_teams`], giving every placed player the position from
+/// `positions` (keyed by `play_position::name_key`) or none.
+pub fn replace_match_teams_with_positions(
+    conn: &rusqlite::Connection,
+    match_id: i64,
+    team1: &[String],
+    team2: &[String],
+    positions: &PositionsByName,
+) -> Result<()> {
     let mut placed = Vec::new();
     for (team, names) in [(1i64, team1), (2, team2)] {
         if names.is_empty() {
@@ -214,13 +274,13 @@ pub fn replace_match_teams(
                 "DELETE FROM match_players WHERE match_id = ?1 AND player_id = ?2",
                 (match_id, p.id),
             )?;
-            placed.push((p.id, team));
+            placed.push((p.id, team, positions.get(&name_key(name)).copied()));
         }
     }
-    for (player_id, team) in placed {
+    for (player_id, team, position) in placed {
         conn.execute(
-            "INSERT INTO match_players (match_id, player_id, team) VALUES (?1, ?2, ?3)",
-            (match_id, player_id, team),
+            "INSERT INTO match_players (match_id, player_id, team, position) VALUES (?1, ?2, ?3, ?4)",
+            (match_id, player_id, team, position),
         )?;
     }
     Ok(())
@@ -236,6 +296,86 @@ mod match_team_tests {
 
     fn names(team: &[Player]) -> Vec<String> {
         team.iter().map(|p| p.name.clone()).collect()
+    }
+
+    use crate::play_position::{PlayPosition, PositionsByName};
+
+    fn pos(v: &[(&str, PlayPosition)]) -> PositionsByName {
+        v.iter().map(|(n, p)| (n.to_lowercase(), *p)).collect()
+    }
+
+    fn by_name(conn: &rusqlite::Connection, m: &crate::play_position::PositionsById) -> Vec<(String, PlayPosition)> {
+        let mut v: Vec<_> = m
+            .iter()
+            .map(|(id, p)| (conn.query_row("SELECT name FROM players WHERE id = ?1", [id], |r| r.get(0)).unwrap(), *p))
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn paired_session(conn: &mut rusqlite::Connection) -> i64 {
+        insert_session_with_positions(
+            conn, "2026-12-14 10:00:00", None, &s(&["A", "B"]), &s(&["C", "D"]), None,
+            &pos(&[("A", PlayPosition::Attack), ("B", PlayPosition::Defence)]),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn session_positions_round_trip() {
+        let (path, mut conn) = crate::db::open_temp("playpos_session");
+        let sid = paired_session(&mut conn);
+        let want = vec![("A".to_string(), PlayPosition::Attack), ("B".to_string(), PlayPosition::Defence)];
+        assert_eq!(by_name(&conn, &session_positions(&conn, sid).unwrap()), want);
+        assert_eq!(by_name(&conn, &crate::lineup::lineup_positions(&conn, sid).unwrap()), want);
+        let sess = get_session(&conn, sid).unwrap().unwrap();
+        assert_eq!(by_name(&conn, &sess.positions), want);
+        assert_eq!(by_name(&conn, &sess.lineup_positions), want);
+        let listed = list_sessions(&conn).unwrap().pop().unwrap();
+        assert_eq!(by_name(&conn, &listed.lineup_positions), want);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn blank_match_carries_lineup_positions() {
+        let (path, mut conn) = crate::db::open_temp("playpos_blank");
+        let sid = paired_session(&mut conn);
+        let mid = insert_match(&conn, sid, &[], &[], Some(10), Some(5), Some(1)).unwrap();
+        let want = vec![("A".to_string(), PlayPosition::Attack), ("B".to_string(), PlayPosition::Defence)];
+        assert_eq!(by_name(&conn, &match_positions(&conn, &[mid]).unwrap()[&mid]), want);
+        assert_eq!(by_name(&conn, &crate::lineup::lineup_positions(&conn, sid).unwrap()), want);
+        let m = get_matches_for_session(&conn, sid).unwrap().pop().unwrap();
+        assert_eq!(by_name(&conn, &m.positions), want);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn explicit_side_uses_given_positions() {
+        let (path, mut conn) = crate::db::open_temp("playpos_explicit");
+        let sid = paired_session(&mut conn);
+        let mid = insert_match_with_positions(
+            &conn, sid, &s(&["B", "A"]), &[], Some(10), Some(5), Some(1),
+            &pos(&[("B", PlayPosition::Attack), ("A", PlayPosition::Defence)]),
+        )
+        .unwrap();
+        let want = vec![("A".to_string(), PlayPosition::Defence), ("B".to_string(), PlayPosition::Attack)];
+        assert_eq!(by_name(&conn, &match_positions(&conn, &[mid]).unwrap()[&mid]), want);
+        assert_eq!(by_name(&conn, &crate::lineup::lineup_positions(&conn, sid).unwrap()), want);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn moving_player_drops_stale_position() {
+        let (path, mut conn) = crate::db::open_temp("playpos_move");
+        let sid = paired_session(&mut conn);
+        let mid = insert_match(&conn, sid, &[], &[], Some(10), Some(5), Some(1)).unwrap();
+        replace_match_teams_with_positions(&conn, mid, &s(&["A", "C"]), &s(&["B", "D"]), &PositionsByName::new()).unwrap();
+        assert!(match_positions(&conn, &[mid]).unwrap().get(&mid).is_none_or(|m| m.is_empty()));
+        drop(conn);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

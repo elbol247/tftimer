@@ -88,6 +88,7 @@ pub fn migrate(path: &str) -> Result<()> {
     migrate_add_player_position(&conn)?;
     migrate_add_events(&conn)?;
     migrate_add_api_key_event(&conn)?;
+    migrate_add_play_positions(&conn)?;
     ensure_indexes(&conn)?;
     if !had_lineup_table {
         crate::lineup::backfill(&conn)?;
@@ -279,6 +280,23 @@ fn migrate_add_attribution(conn: &Connection) -> Result<()> {
             .unwrap_or(false);
         if !has_column {
             conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty};"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Add the nullable `position` ('attack' | 'defence') played to starting
+/// teams, lineups and match players. Additive and only if missing, safe with
+/// foreign keys off; existing rows stay NULL (unknown).
+fn migrate_add_play_positions(conn: &Connection) -> Result<()> {
+    for table in ["session_players", "session_lineup", "match_players"] {
+        let has_column: bool = conn
+            .query_row("SELECT 1 FROM pragma_table_info(?1) WHERE name = 'position'", [table], |_| Ok(true))
+            .unwrap_or(false);
+        if !has_column {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN position TEXT CHECK (position IN ('attack','defence'));"
+            ))?;
         }
     }
     Ok(())
@@ -680,5 +698,27 @@ mod backup_tests {
         assert!(snapshot(src, &dest).is_err());
         let _ = fs::remove_file(&dest);
         let _ = fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod play_position_tests {
+    use super::*;
+
+    #[test]
+    fn migrate_adds_position_columns_idempotently() {
+        let path = std::env::temp_dir().join(format!("tftimer_test_playpos_{}.db", std::process::id()));
+        let _ = fs::remove_file(&path);
+        migrate(path.to_str().unwrap()).unwrap();
+        migrate(path.to_str().unwrap()).unwrap();
+        let conn = open(path.to_str().unwrap()).unwrap();
+        for table in ["match_players", "session_lineup", "session_players"] {
+            let has: bool = conn
+                .query_row("SELECT 1 FROM pragma_table_info(?1) WHERE name = 'position'", [table], |_| Ok(true))
+                .unwrap_or(false);
+            assert!(has, "{table} has no position column");
+        }
+        drop(conn);
+        let _ = fs::remove_file(&path);
     }
 }

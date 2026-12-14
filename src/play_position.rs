@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use utoipa::ToSchema;
 
 /// The rod a player played in a match: attack (front) or defence (back).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PlayPosition {
     Attack,
@@ -114,6 +114,33 @@ pub fn collect(
     }
     let names = |t: &[TeamEntry]| t.iter().map(|e| e.name().to_string()).collect();
     Ok((names(team1), names(team2), positions))
+}
+
+/// Stored positions per `key_col` value (session or match id) from a table
+/// with `player_id` and `position` columns (`session_players`,
+/// `session_lineup`, `match_players`). Keys without any position are absent.
+pub fn positions_by(
+    conn: &rusqlite::Connection,
+    table: &str,
+    key_col: &str,
+    ids: &[i64],
+) -> rusqlite::Result<HashMap<i64, PositionsById>> {
+    let mut out: HashMap<i64, PositionsById> = HashMap::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    // Integer ids and fixed identifiers only, so inlining them is safe.
+    let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {key_col}, player_id, position FROM {table}
+         WHERE {key_col} IN ({list}) AND position IS NOT NULL"
+    ))?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, PlayPosition>(2)?)))?;
+    for row in rows {
+        let (key, player, pos) = row?;
+        out.entry(key).or_default().insert(player, pos);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
