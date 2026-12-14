@@ -7,6 +7,11 @@ All notable changes to tftimer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Self-hosting: when the auto-updater cannot reach Docker (e.g. its user is
+  not in the `docker` group) it now stops before changing anything, instead
+  of marking the new release as failed so that it is never retried.
+
 ## [1.5.0] - 2026-12-14
 
 ### Added

@@ -82,6 +82,16 @@ main() {
 
     [ -e "$state/paused" ] && return 0
 
+    # Without docker access nothing can be built or rolled back: stop before
+    # touching the checkout or the state (a tag is never marked failed for
+    # this). E.g. a system timer whose User= is not in the docker group.
+    if ! docker info > /dev/null 2>&1; then
+        log "cannot reach docker as $(id -un) (not in the 'docker' group," \
+            "or DOCKER_HOST/context not set for this run): nothing done." \
+            "Run this script as a user for which 'docker ps' works."
+        return 1
+    fi
+
     # Only release tags, force-updated: a plain `git fetch --tags` refuses to
     # update a tag that was moved on GitHub and would then fail on every run.
     if ! git fetch --quiet --no-tags origin \
