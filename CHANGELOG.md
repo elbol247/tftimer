@@ -28,6 +28,18 @@ All notable changes to tftimer are recorded here. The format follows
   instead of silently showing all-time stats.
 - Player names with accented letters could hit the 50-character limit early
   (it counted bytes, not characters).
+- Events: a score sent at the same moment the play-off was created, the
+  event was closed or a later play-off match started could still be saved
+  against the old state. These checks now happen under the database write
+  lock, together with the score itself.
+- Events: deleting a third-place or final result now resets its sides in
+  the same step, so a failure can no longer leave stale sides behind.
+- An event's tournament can no longer be marked ended (or un-ended) through
+  the Seasons & Tournaments API while the event is open; close or reopen the
+  event instead.
+- Two API keys with the same name could be created by simultaneous requests.
+- Server errors (500/503) no longer show internal database messages to the
+  client; the details are written to the server log instead.
 
 ### Removed
 - `run-dev.sh` and `run-stable.sh`: run locally with `cargo run`.

@@ -1549,6 +1549,27 @@ mod tests {
     }
 
     #[actix_web::test]
+    async fn open_event_tournament_cannot_be_ended_via_competitions() {
+        let (_guard, tmp) = db::test_env_db("ev_comp_end");
+        let conn = db::open(tmp.to_str().unwrap()).unwrap();
+        let (_, admin) = create_key(&conn, "Adm", Role::Admin, None).unwrap();
+        let app = test_app().await;
+        let (id, _) = make_event(&app, &admin).await;
+        let url = format!("/competitions/{id}");
+        for ended in [json!("2026-12-01 20:00:00"), Value::Null] {
+            let (status, _) = send(&app, Method::PATCH, &url, Some(&admin), json!({"ended_at": ended})).await;
+            assert_eq!(status, 409, "ended_at {ended}");
+        }
+        let ended: Option<String> = conn
+            .query_row("SELECT ended_at FROM competitions WHERE id = ?1", [id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ended, None);
+        // Renaming is still fine.
+        let (status, _) = send(&app, Method::PATCH, &url, Some(&admin), json!({"name": "New"})).await;
+        assert_eq!(status, 200);
+    }
+
+    #[actix_web::test]
     async fn reopen_records_who() {
         let (_guard, tmp) = db::test_env_db("ev_reopen");
         let conn = db::open(tmp.to_str().unwrap()).unwrap();

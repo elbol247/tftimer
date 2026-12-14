@@ -757,7 +757,7 @@ pub fn score_fixture(
         Some(g) => *g = (a, b),
         None => after.push((a, b)),
     }
-    if f.stage == "semi" {
+    let semi_flips = if f.stage == "semi" {
         let before = tie_state(&games, f.best_of as u8);
         let flips = match (before, tie_state(&after, f.best_of as u8)) {
             (TieState::Decided { winner: w0, .. }, TieState::Decided { winner: w1, .. }) => w0 != w1,
@@ -769,7 +769,10 @@ pub fn score_fixture(
                 return Err(semi_locked(seq));
             }
         }
-    }
+        flips
+    } else {
+        false
+    };
     let started_at = if f.session_id.is_none() && f.status != "dropped" {
         score_only_started_at(conn, event, now)?
     } else {
@@ -783,6 +786,17 @@ pub fn score_fixture(
         std::cmp::Ordering::Equal => None,
     };
     crate::handlers::write_and_rerate(conn, |tx| {
+        // The checks above ran before the write lock: repeat the ones another
+        // writer can invalidate (close, play-off created, later tie started).
+        event_open(tx, event)?;
+        if rr && playoff_exists(tx, event)? {
+            return Err(EventError::Conflict(RR_LOCKED.into()));
+        }
+        if semi_flips {
+            if let Some(seq) = started_later_tie(tx, event)? {
+                return Err(semi_locked(seq));
+            }
+        }
         // Re-read inside the transaction: the view above may be stale.
         let existing: Option<i64> = tx
             .query_row(
@@ -841,15 +855,28 @@ pub fn delete_fixture_result(conn: &mut Connection, event: i64, fixture: i64) ->
                 return Err(semi_locked(seq));
             }
         }
-        crate::handlers::write_and_rerate(conn, |tx| models::delete_session(tx, session, true).map(|_| ()))?;
-        if stage == "third" || stage == "final" {
-            // Sides fixed when the tie started are resolved from the semis again.
-            conn.execute(
-                "UPDATE event_fixtures SET team_a = NULL, team_b = NULL
-                 WHERE id = ?1 AND EXISTS (SELECT 1 FROM event_fixtures s WHERE s.competition_id = ?2 AND s.stage = 'semi')",
-                params![fixture, event],
-            )?;
-        }
+        crate::handlers::write_and_rerate(conn, |tx| {
+            // Repeat the checks under the write lock (see score_fixture).
+            event_open(tx, event)?;
+            if stage == "rr" && playoff_exists(tx, event)? {
+                return Err(EventError::Conflict(RR_LOCKED.into()));
+            }
+            if stage == "semi" {
+                if let Some(seq) = started_later_tie(tx, event)? {
+                    return Err(semi_locked(seq));
+                }
+            }
+            models::delete_session(tx, session, true)?;
+            if stage == "third" || stage == "final" {
+                // Sides fixed when the tie started are resolved from the semis again.
+                tx.execute(
+                    "UPDATE event_fixtures SET team_a = NULL, team_b = NULL
+                     WHERE id = ?1 AND EXISTS (SELECT 1 FROM event_fixtures s WHERE s.competition_id = ?2 AND s.stage = 'semi')",
+                    params![fixture, event],
+                )?;
+            }
+            Ok::<_, EventError>(())
+        })?;
     }
     Ok(())
 }

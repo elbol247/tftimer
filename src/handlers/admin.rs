@@ -102,8 +102,14 @@ pub async fn list_keys(user: AuthUser) -> Result<HttpResponse, ApiError> {
 )]
 pub async fn create_key(user: AuthUser, data: web::Json<CreateKey>) -> Result<HttpResponse, ApiError> {
     user.require_admin()?;
-    let conn = connect()?;
-    let (key, api_key) = crate::auth::create_key(&conn, &data.name, data.role, data.player_id)?;
+    let mut conn = connect()?;
+    // Write lock first, so two concurrent creates can't both pass the
+    // duplicate-name check.
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .ctx("Failed to start transaction")?;
+    let (key, api_key) = crate::auth::create_key(&tx, &data.name, data.role, data.player_id)?;
+    tx.commit().ctx("Failed to save key")?;
     Ok(HttpResponse::Created().json(CreateKeyResponse { key, api_key }))
 }
 

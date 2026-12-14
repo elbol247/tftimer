@@ -57,7 +57,23 @@ impl ResponseError for ApiError {
     }
 
     fn error_response(&self) -> HttpResponse {
-        HttpResponse::build(self.status_code()).json(serde_json::json!({ "error": self.message() }))
+        HttpResponse::build(self.status_code()).json(serde_json::json!({ "error": self.public_message() }))
+    }
+}
+
+impl ApiError {
+    /// The message sent to the client. Server-side failures (500, 503) are
+    /// written `"<what failed>: <underlying error>"`; the underlying error
+    /// (SQLite text, paths) goes to the log only, the client gets the first
+    /// part. Every other status returns its message unchanged.
+    pub fn public_message(&self) -> &str {
+        match self {
+            ApiError::Internal(m) | ApiError::Unavailable(m) => {
+                eprintln!("tftimer: {} {m}", self.status_code().as_u16());
+                m.split_once(": ").map_or(m.as_str(), |(head, _)| head)
+            }
+            _ => self.message(),
+        }
     }
 }
 
@@ -98,6 +114,19 @@ impl<T, E: fmt::Display> Context<T> for Result<T, E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_errors_hide_the_underlying_detail() {
+        let e = ApiError::Internal("Failed to load session: no such table: sessions".into());
+        assert_eq!(e.public_message(), "Failed to load session");
+        let e = ApiError::Unavailable("Database unavailable: unable to open database file".into());
+        assert_eq!(e.public_message(), "Database unavailable");
+        let e = ApiError::Internal("Ambiguous local time for started_at '2026-10-25 02:30:00'.".into());
+        assert_eq!(e.public_message(), e.message());
+        // Client errors keep their full, user-facing text.
+        let e = ApiError::BadRequest("Invalid range 'x': use all, ...".into());
+        assert_eq!(e.public_message(), "Invalid range 'x': use all, ...");
+    }
 
     #[test]
     fn variants_map_to_statuses() {

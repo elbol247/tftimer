@@ -49,7 +49,7 @@ pub async fn create_match(
     let id = write_and_rerate(&mut conn, |tx| {
         let id = crate::models::insert_match(tx, session_id, &body.team1, &body.team2, t1s, t2s, body.winner)?;
         crate::models::set_match_entry(tx, id, user.id, user.is_admin())?;
-        Ok(id)
+        Ok::<_, rusqlite::Error>(id)
     })
     .ctx("Failed to create match")?;
     Ok(HttpResponse::Created().json(CreateMatchResponse {
@@ -69,10 +69,15 @@ pub async fn create_match(
 /// Run a match write and the full Elo recalculation in ONE transaction, so a
 /// match is never saved without its ratings (or vice versa), and a failure
 /// leaves the database exactly as it was.
-pub(crate) fn write_and_rerate<T>(
+///
+/// The transaction takes the write lock before `write` runs, so checks made
+/// inside `write` (e.g. "is the event still open?") cannot be overtaken by
+/// another writer. `write` may fail with any error a database error converts
+/// into; a failure rolls everything back.
+pub(crate) fn write_and_rerate<T, E: From<rusqlite::Error>>(
     conn: &mut Connection,
-    write: impl FnOnce(&Connection) -> rusqlite::Result<T>,
-) -> rusqlite::Result<T> {
+    write: impl FnOnce(&Connection) -> Result<T, E>,
+) -> Result<T, E> {
     // Immediate: take the write lock up front so concurrent writers wait on
     // busy_timeout instead of failing with SQLITE_BUSY mid-transaction.
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

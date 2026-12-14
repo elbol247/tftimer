@@ -144,6 +144,13 @@ pub async fn update_competition(user: AuthUser, path: web::Path<i64>, data: web:
     let patch = CompetitionPatch { name: body.name, starts_at: body.starts_at, ended_at };
     let conn = connect()?;
     guard_closed_event(&conn, id)?;
+    // An event's tournament ends and restarts with the event (close/reopen);
+    // ending it here would leave a finished tournament with an open event.
+    if patch.ended_at.is_some() && crate::events::store::is_event(&conn, id).ctx("Failed to look up event")? {
+        return Err(ApiError::Conflict(
+            "This tournament belongs to an event: close or reopen the event instead.".into(),
+        ));
+    }
     competitions::update(&conn, id, &patch).map_err(|e| competition_error(e, "Competition", id))?;
     respond_with_competition(&conn, id, actix_web::http::StatusCode::OK)
 }
